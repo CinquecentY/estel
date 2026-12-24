@@ -148,7 +148,7 @@ fn a_planted_colour_is_reported_and_only_this_crates_theme_file_is_exempt() {
             .any(|hit| hit.starts_with(&other_theme.display().to_string()))
     );
 
-    let (_, without) = colours_outside(&[own_theme.clone()], &own_theme);
+    let (_, without) = colours_outside(std::slice::from_ref(&own_theme), &own_theme);
     assert!(without.is_empty());
 }
 
