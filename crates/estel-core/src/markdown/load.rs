@@ -36,10 +36,10 @@ pub(crate) fn reads_back(inline: &str, block: &Block, heading: bool) -> bool {
     };
     // Markdown cannot style the blanks at the edge of a run.
     let expected: Vec<Mark> = block
-        .marks
+        .marks()
         .iter()
         .filter_map(|mark| {
-            let run = &block.text[mark.range.clone()];
+            let run = &block.text()[mark.range.clone()];
             let lead = run.len() - run.trim_start().len();
             let trail = run.len() - run.trim_end().len();
             (lead < run.len()).then(|| Mark {
@@ -49,7 +49,7 @@ pub(crate) fn reads_back(inline: &str, block: &Block, heading: bool) -> bool {
         })
         .collect();
     match body_blocks(&source).as_slice() {
-        [read] => read.text == block.text && read.marks == expected,
+        [read] => read.text() == block.text() && read.marks() == expected,
         _ => false,
     }
 }
@@ -68,8 +68,7 @@ fn body_blocks(body: &str) -> Vec<Block> {
     let mut blocks: Vec<Block> = Vec::new();
     let mut next_id = 0;
     let mut push = |blocks: &mut Vec<Block>, piece: Piece, verbatim: Option<String>| {
-        let mut block = Block::new(BlockId(next_id), piece.kind, piece.text);
-        block.marks = piece.marks;
+        let mut block = Block::from_parts(BlockId(next_id), piece.kind, piece.text, piece.marks);
         if let Some(source) = verbatim {
             block.keep_source(source);
         }
@@ -132,10 +131,12 @@ fn body_blocks(body: &str) -> Vec<Block> {
 
 /// A block to compare with the source; its id does not matter.
 fn trial_block(piece: &Piece) -> Block {
-    Block {
-        marks: piece.marks.clone(),
-        ..Block::new(BlockId(0), piece.kind, piece.text.clone())
-    }
+    Block::from_parts(
+        BlockId(0),
+        piece.kind,
+        piece.text.clone(),
+        piece.marks.clone(),
+    )
 }
 
 /// Drops the blank lines in front and behind. Only what Markdown counts as

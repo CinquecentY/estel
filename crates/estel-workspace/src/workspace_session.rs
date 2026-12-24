@@ -69,10 +69,10 @@ pub fn estimate_scene_height(doc: &SceneDoc) -> f64 {
     let rows: usize = doc
         .blocks
         .iter()
-        .map(|block| match block.kind {
+        .map(|block| match block.kind() {
             BlockKind::SceneDivider => 1,
             _ => block
-                .text
+                .text()
                 .split('\n')
                 .map(|line| line.chars().count().div_ceil(CHARACTERS_PER_ROW).max(1))
                 .sum(),

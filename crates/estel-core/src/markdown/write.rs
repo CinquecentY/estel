@@ -40,10 +40,10 @@ pub(crate) fn blocks(blocks: &[Block]) -> String {
     let mut parts: Vec<String> = Vec::new();
     let mut index = 0;
     while index < blocks.len() {
-        if matches!(blocks[index].kind, BlockKind::ListItem { .. }) {
+        if matches!(blocks[index].kind(), BlockKind::ListItem { .. }) {
             let run = blocks[index..]
                 .iter()
-                .take_while(|block| matches!(block.kind, BlockKind::ListItem { .. }))
+                .take_while(|block| matches!(block.kind(), BlockKind::ListItem { .. }))
                 .count();
             parts.push(list(&blocks[index..index + run], true));
             index += run;
@@ -62,13 +62,15 @@ pub(crate) fn blocks(blocks: &[Block]) -> String {
 /// A block in the serializer's own style. With `check` off the inline text is
 /// not tried against the reader (the reader itself uses it that way).
 pub(crate) fn canonical(block: &Block, check: bool) -> String {
-    match block.kind {
+    match block.kind() {
         BlockKind::Paragraph => inline(block, false, check),
         BlockKind::Heading(level) => {
-            let text = Block {
-                text: block.text.replace('\n', " "),
-                ..block.clone()
-            };
+            let text = Block::from_parts(
+                block.id,
+                block.kind(),
+                block.text().replace('\n', " "),
+                block.marks().to_vec(),
+            );
             format!(
                 "{} {}",
                 "#".repeat(usize::from(level)),
@@ -81,7 +83,7 @@ pub(crate) fn canonical(block: &Block, check: bool) -> String {
             .collect::<Vec<_>>()
             .join("\n"),
         BlockKind::SceneDivider => "---".to_owned(),
-        BlockKind::RawPassthrough => block.text.clone(),
+        BlockKind::RawPassthrough => block.text().to_owned(),
         BlockKind::ListItem { .. } => list(std::slice::from_ref(block), check),
     }
 }
@@ -96,7 +98,7 @@ pub(crate) fn list(items: &[Block], check: bool) -> String {
             ordered,
             index,
             depth,
-        } = item.kind
+        } = item.kind()
         else {
             continue;
         };
@@ -139,18 +141,15 @@ fn inline(block: &Block, heading: bool, check: bool) -> String {
     }
     // Some mixes of adjacent styles cannot be written in Markdown. The words
     // matter more than the style, so the style is dropped.
-    let plain = Block {
-        marks: Vec::new(),
-        ..block.clone()
-    };
+    let plain = Block::from_parts(block.id, block.kind(), block.text().to_owned(), Vec::new());
     inline_with_marks(&plain, heading)
 }
 
 fn inline_with_marks(block: &Block, heading: bool) -> String {
-    let text = block.text.as_str();
+    let text = block.text();
     let mut pieces: Vec<(std::ops::Range<usize>, MarkFlags)> = Vec::new();
     let mut position = 0;
-    for Mark { range, flags } in &block.marks {
+    for Mark { range, flags } in block.marks() {
         if range.start > position {
             pieces.push((position..range.start, MarkFlags::NONE));
         }

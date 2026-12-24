@@ -86,26 +86,29 @@ pub enum BlockKind {
 }
 
 /// One block of a scene.
+///
+/// The kind, the words and the marks can only be changed through the
+/// `set_*` methods, and each of them counts a revision when it really changes
+/// something. Whatever caches by `(id, rev)` can therefore trust the pair.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Block {
     pub id: BlockId,
-    /// Counts the changes made to the block.
-    pub rev: u64,
-    pub kind: BlockKind,
+    rev: u64,
+    kind: BlockKind,
     /// The visible text, without any Markdown symbols.
-    pub text: String,
+    text: String,
     /// Sorted and not overlapping.
-    pub marks: Vec<Mark>,
+    marks: Vec<Mark>,
     /// The block's own Markdown, kept when the file wrote it in a style the
     /// serializer does not use (`__bold__`, an underlined heading). It holds
     /// what the block was when it was read, and the writer uses it only
     /// while the block still is that.
-    pub(crate) verbatim: Option<Verbatim>,
+    verbatim: Option<Verbatim>,
 }
 
 /// A block's source text and the block as it was when that text was read.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Verbatim {
+struct Verbatim {
     source: String,
     kind: BlockKind,
     text: String,
@@ -114,27 +117,69 @@ pub(crate) struct Verbatim {
 
 impl Block {
     pub fn new(id: BlockId, kind: BlockKind, text: impl Into<String>) -> Self {
+        Self::from_parts(id, kind, text.into(), Vec::new())
+    }
+
+    /// A block with its marks, at revision 0.
+    pub(crate) fn from_parts(id: BlockId, kind: BlockKind, text: String, marks: Vec<Mark>) -> Self {
         Self {
             id,
             rev: 0,
             kind,
-            text: text.into(),
-            marks: Vec::new(),
+            text,
+            marks,
             verbatim: None,
         }
     }
 
-    /// Replaces the text and the marks and counts a revision.
-    pub fn set_text(&mut self, text: impl Into<String>, marks: Vec<Mark>) {
-        self.text = text.into();
-        self.marks = marks;
-        self.rev += 1;
+    /// How many times the block's content has changed.
+    pub fn rev(&self) -> u64 {
+        self.rev
     }
 
-    /// Changes what the block is and counts a revision.
+    pub fn kind(&self) -> BlockKind {
+        self.kind
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn marks(&self) -> &[Mark] {
+        &self.marks
+    }
+
+    /// Whether `other` is the same kind with the same words and marks. Ids,
+    /// revisions and the kept source text do not count.
+    pub fn same_content(&self, other: &Self) -> bool {
+        self.kind == other.kind && self.text == other.text && self.marks == other.marks
+    }
+
+    /// Replaces the text and the marks. Counts a revision unless both are
+    /// what they were.
+    pub fn set_text(&mut self, text: impl Into<String>, marks: Vec<Mark>) {
+        let text = text.into();
+        if self.text != text || self.marks != marks {
+            self.text = text;
+            self.marks = marks;
+            self.rev += 1;
+        }
+    }
+
+    /// Replaces the marks. Counts a revision unless they are what they were.
+    pub fn set_marks(&mut self, marks: Vec<Mark>) {
+        if self.marks != marks {
+            self.marks = marks;
+            self.rev += 1;
+        }
+    }
+
+    /// Changes what the block is. Counts a revision unless it is that already.
     pub fn set_kind(&mut self, kind: BlockKind) {
-        self.kind = kind;
-        self.rev += 1;
+        if self.kind != kind {
+            self.kind = kind;
+            self.rev += 1;
+        }
     }
 
     /// Remembers `source` as the block's own text, for a block read from a
@@ -149,8 +194,7 @@ impl Block {
     }
 
     /// The text the block was read from, as long as the block still is what
-    /// that text said. Any change to the kind, the words or the marks, by
-    /// whatever means, ends it.
+    /// that text said. Any change to the kind, the words or the marks ends it.
     pub(crate) fn source(&self) -> Option<&str> {
         self.verbatim
             .as_ref()

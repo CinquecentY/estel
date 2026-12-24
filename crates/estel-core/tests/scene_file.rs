@@ -11,7 +11,7 @@ fn write(doc: &SceneDoc) -> String {
 }
 
 fn kinds(doc: &SceneDoc) -> Vec<BlockKind> {
-    doc.blocks.iter().map(|block| block.kind).collect()
+    doc.blocks.iter().map(|block| block.kind()).collect()
 }
 
 /// Loading and saving gives `text` back, and saving again changes nothing.
@@ -30,13 +30,15 @@ fn paragraph(text: &str) -> Block {
 
 fn marked(text: &str, marks: &[(std::ops::Range<usize>, MarkFlags)]) -> Block {
     let mut block = paragraph(text);
-    block.marks = marks
-        .iter()
-        .map(|(range, flags)| Mark {
-            range: range.clone(),
-            flags: *flags,
-        })
-        .collect();
+    block.set_marks(
+        marks
+            .iter()
+            .map(|(range, flags)| Mark {
+                range: range.clone(),
+                flags: *flags,
+            })
+            .collect(),
+    );
     block
 }
 
@@ -71,7 +73,7 @@ fn a_file_not_starting_with_a_fence_is_all_prose() {
 fn a_file_with_a_blank_first_line_is_all_prose() {
     let doc = parse("\n---\nid: a\n---\n\nText\n");
     assert!(doc.frontmatter.is_none());
-    assert_eq!(doc.blocks[0].kind, BlockKind::SceneDivider);
+    assert_eq!(doc.blocks[0].kind(), BlockKind::SceneDivider);
 }
 
 #[test]
@@ -133,7 +135,7 @@ fn a_scene_that_begins_with_a_scene_break_keeps_its_frontmatter_and_text() {
     let text = "---\nid: a\ntitle: Night\n---\n\n---\n\nAfter the break.\n";
     let doc = parse(text);
     assert_eq!(doc.id(), Some("a"));
-    assert_eq!(doc.blocks[0].kind, BlockKind::SceneDivider);
+    assert_eq!(doc.blocks[0].kind(), BlockKind::SceneDivider);
     assert_unchanged(text);
 }
 
@@ -206,7 +208,7 @@ fn a_list_is_one_run_of_items_with_depths() {
     let depths: Vec<u8> = doc
         .blocks
         .iter()
-        .map(|block| match block.kind {
+        .map(|block| match block.kind() {
             BlockKind::ListItem { depth, .. } => depth,
             other => panic!("not a list item: {other:?}"),
         })
@@ -218,11 +220,11 @@ fn a_list_is_one_run_of_items_with_depths() {
 fn marks_are_read_with_their_text_ranges() {
     let doc = parse("A **bold** and *it* ~~gone~~ ***all***\n");
     let block = &doc.blocks[0];
-    assert_eq!(block.text, "A bold and it gone all");
+    assert_eq!(block.text(), "A bold and it gone all");
     let found: Vec<(&str, MarkFlags)> = block
-        .marks
+        .marks()
         .iter()
-        .map(|mark| (&block.text[mark.range.clone()], mark.flags))
+        .map(|mark| (&block.text()[mark.range.clone()], mark.flags))
         .collect();
     assert_eq!(
         found,
@@ -251,10 +253,10 @@ fn markdown_in_another_style_keeps_its_own_text_until_it_changes() {
         assert_unchanged(text);
     }
     let doc = parse("A __bold__ word.\n");
-    assert_eq!(doc.blocks[0].marks[0].flags, BOLD);
-    assert_eq!(doc.blocks[0].text, "A bold word.");
+    assert_eq!(doc.blocks[0].marks()[0].flags, BOLD);
+    assert_eq!(doc.blocks[0].text(), "A bold word.");
     let mut edited = doc.clone();
-    let marks = edited.blocks[0].marks.clone();
+    let marks = edited.blocks[0].marks().to_vec();
     edited.blocks[0].set_text("A bold thing.", marks);
     assert_eq!(write(&edited), "A **bold** thing.\n");
 }
@@ -292,7 +294,7 @@ fn raw_blocks_hold_their_source_and_the_blocks_around_them_stay_structured() {
             BlockKind::Paragraph
         ]
     );
-    assert_eq!(doc.blocks[1].text, "```\ncode\n```");
+    assert_eq!(doc.blocks[1].text(), "```\ncode\n```");
 }
 
 #[test]
@@ -373,10 +375,14 @@ fn text_that_looks_like_markdown_survives_in_every_kind_of_block() {
             let saved = write(&doc);
             let back = parse(&saved);
             assert_eq!(back.blocks.len(), 1, "{kind:?} {text:?} became {saved:?}");
-            assert_eq!(back.blocks[0].kind, kind, "{kind:?} {text:?} in {saved:?}");
-            assert_eq!(back.blocks[0].text, *text, "{kind:?} in {saved:?}");
+            assert_eq!(
+                back.blocks[0].kind(),
+                kind,
+                "{kind:?} {text:?} in {saved:?}"
+            );
+            assert_eq!(back.blocks[0].text(), *text, "{kind:?} in {saved:?}");
             assert!(
-                back.blocks[0].marks.is_empty(),
+                back.blocks[0].marks().is_empty(),
                 "{kind:?} {text:?} in {saved:?}"
             );
             assert_eq!(write(&back), saved);
@@ -406,8 +412,8 @@ fn marks_in_every_mix_survive_a_save() {
         let saved = write(&doc);
         let back = parse(&saved);
         assert_eq!(back.blocks.len(), 1, "{saved:?}");
-        assert_eq!(back.blocks[0].text, block.text, "{saved:?}");
-        assert_eq!(back.blocks[0].marks, block.marks, "{saved:?}");
+        assert_eq!(back.blocks[0].text(), block.text(), "{saved:?}");
+        assert_eq!(back.blocks[0].marks(), block.marks(), "{saved:?}");
     }
 }
 
@@ -418,7 +424,7 @@ fn a_mix_markdown_cannot_write_keeps_the_words_and_drops_the_style() {
         &[(0..1, BOLD), (1..2, BOLD | ITALIC), (2..3, ITALIC)],
     )]);
     let back = parse(&write(&doc));
-    assert_eq!(back.blocks[0].text, "abc");
+    assert_eq!(back.blocks[0].text(), "abc");
 }
 
 #[test]
@@ -427,7 +433,7 @@ fn blanks_at_the_edge_of_a_marked_run_go_outside_the_delimiters() {
     let saved = write(&doc);
     assert_eq!(saved, "a **bold**  b\n");
     let back = parse(&saved);
-    assert_eq!(back.blocks[0].text, "a bold  b");
+    assert_eq!(back.blocks[0].text(), "a bold  b");
 }
 
 // Characters Markdown does not treat as blank.
@@ -454,7 +460,7 @@ fn a_line_of_only_a_no_break_space_is_a_paragraph_not_a_blank_line() {
             ],
             "{text:?}"
         );
-        assert_eq!(doc.blocks[1].text, blank);
+        assert_eq!(doc.blocks[1].text(), blank);
         survives_two_saves(&text);
     }
 }
@@ -497,7 +503,7 @@ fn a_no_break_space_at_the_edge_of_a_marked_run_is_kept() {
     let doc = scene(vec![marked(text, &[(run, BOLD)])]);
     let saved = write(&doc);
     let back = parse(&saved);
-    assert_eq!(back.blocks[0].text, text);
+    assert_eq!(back.blocks[0].text(), text);
     survives_two_saves(&saved);
 }
 
@@ -529,23 +535,58 @@ fn a_changed_block_is_written_from_its_new_words_not_its_old_source() {
 }
 
 #[test]
-fn a_block_whose_fields_were_set_directly_is_not_written_from_old_source() {
+fn a_block_changed_by_its_marks_or_kind_is_not_written_from_old_source() {
     let mut doc = parse("A __bold__ word.\n");
-    doc.blocks[0].text = "Plain now.".to_owned();
-    doc.blocks[0].marks.clear();
-    assert_eq!(write(&doc), "Plain now.\n");
+    doc.blocks[0].set_marks(Vec::new());
+    assert_eq!(write(&doc), "A bold word.\n");
 
     let mut doc = parse("Title\n=====\n");
-    doc.blocks[0].kind = BlockKind::Heading(2);
+    doc.blocks[0].set_kind(BlockKind::Heading(2));
     assert_eq!(write(&doc), "## Title\n");
 }
 
 #[test]
 fn changing_a_block_counts_a_revision() {
     let mut doc = parse("A __bold__ word.\n");
-    let before = doc.blocks[0].rev;
-    doc.blocks[0].set_text("New.", Vec::new());
-    assert_eq!(doc.blocks[0].rev, before + 1);
+    let block = &mut doc.blocks[0];
+    assert_eq!(block.rev(), 0);
+    block.set_text("New.", Vec::new());
+    assert_eq!(block.rev(), 1);
+    block.set_marks(vec![Mark {
+        range: 0..3,
+        flags: BOLD,
+    }]);
+    assert_eq!(block.rev(), 2);
+    block.set_kind(BlockKind::Blockquote);
+    assert_eq!(block.rev(), 3);
+}
+
+#[test]
+fn setting_what_a_block_already_has_does_not_count_a_revision() {
+    let mut doc = parse("A __bold__ word.\n");
+    let block = &mut doc.blocks[0];
+    let (text, marks, kind) = (
+        block.text().to_owned(),
+        block.marks().to_vec(),
+        block.kind(),
+    );
+    block.set_text(text.clone(), marks.clone());
+    block.set_marks(marks);
+    block.set_kind(kind);
+    assert_eq!(block.rev(), 0);
+    // Nothing changed, so the style the file used is still written.
+    assert_eq!(write(&doc), "A __bold__ word.\n");
+}
+
+#[test]
+fn blocks_are_compared_by_their_content_without_the_kept_source() {
+    let loaded = parse("A __bold__ word.\n");
+    let built = marked("A bold word.", &[(2..6, BOLD)]);
+    assert!(loaded.blocks[0].same_content(&built));
+    assert_ne!(loaded.blocks[0], built, "== compares the whole block");
+    let other = marked("A bold word.", &[(2..6, ITALIC)]);
+    assert!(!loaded.blocks[0].same_content(&other));
+    assert!(!loaded.blocks[0].same_content(&paragraph("A bold word.")));
 }
 
 // Spaces and tabs at the end of a line that carries words.
