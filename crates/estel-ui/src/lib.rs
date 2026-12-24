@@ -112,6 +112,15 @@ fn bind_driver_chords(cx: &mut App) {
     ]);
 }
 
+/// Everything the program sets up before its first window: the toolkit, the
+/// bundled fonts and, in a build for the verification driver only, the keys.
+pub fn prepare_app(cx: &mut App) {
+    gpui_kit::init(cx);
+    install_fonts(cx);
+    #[cfg(feature = "driver")]
+    bind_driver_chords(cx);
+}
+
 /// What the window opens: the folder named on the command line, or a fresh
 /// copy of the sample scenes. Anything that goes wrong is written to standard
 /// error and the window opens with nothing in it.
@@ -144,10 +153,7 @@ pub fn run() {
     gpui_kit::application()
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
-            gpui_kit::init(cx);
-            install_fonts(cx);
-            #[cfg(feature = "driver")]
-            bind_driver_chords(cx);
+            prepare_app(cx);
             open_main_window(cx, options.theme, session).detach_and_log_err(cx);
         });
 }

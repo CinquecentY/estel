@@ -1,5 +1,5 @@
 use estel_ui::theme::{ActiveTheme, ThemeName};
-use estel_ui::{MainWindow, Options, SaveAll, SetTheme, open_main_window};
+use estel_ui::{MainWindow, Options, SaveAll, SetTheme, open_main_window, prepare_app};
 use estel_workspace::WorkspaceSession;
 use gpui_kit::test::{TestQueryExt, TestWindowExt};
 use gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext};
@@ -90,4 +90,69 @@ async fn the_save_action_writes_every_open_scene_through_the_save_path(cx: &mut 
         .expect("the folder")
         .collect();
     assert_eq!(leftovers.len(), 1);
+}
+
+#[cfg(not(feature = "driver"))]
+const THEME_AND_SAVE_CHORDS: &str = "ctrl-shift-f1 ctrl-shift-f2 ctrl-shift-f3 ctrl-shift-f4";
+
+/// The scenes of a folder as `(name, bytes)`, in name order.
+#[cfg(not(feature = "driver"))]
+fn folder_files(folder: &std::path::Path) -> Vec<(String, Vec<u8>)> {
+    let mut files: Vec<_> = std::fs::read_dir(folder)
+        .expect("the folder")
+        .map(|entry| {
+            let path = entry.expect("an entry").path();
+            let name = path
+                .file_name()
+                .expect("a name")
+                .to_string_lossy()
+                .into_owned();
+            (name, std::fs::read(&path).expect("a file"))
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+#[cfg(not(feature = "driver"))]
+#[gpui_kit::test]
+async fn the_chords_of_the_driver_build_do_nothing_in_the_program_people_use(
+    cx: &mut TestAppContext,
+) {
+    // Text a save would change: Windows line endings and another bold style.
+    let folder = throwaway_folder(&[("a.md", "One __bold__ word.\r\n\r\n\r\nNext.\r\n")]);
+    let before = folder_files(folder.path());
+    let (session, _) = WorkspaceSession::open_folder(folder.path()).expect("a folder");
+
+    cx.update(prepare_app);
+    let (handle, _) = cx
+        .update(|cx| open_main_window(cx, ThemeName::SlateDark, session))
+        .await
+        .expect("the main window opens");
+    cx.simulate_keystrokes(handle, THEME_AND_SAVE_CHORDS);
+
+    assert_eq!(running_theme(cx), ThemeName::SlateDark);
+    assert_eq!(folder_files(folder.path()), before);
+}
+
+#[cfg(feature = "driver")]
+#[gpui_kit::test]
+async fn the_chords_of_the_driver_build_choose_the_theme_and_save(cx: &mut TestAppContext) {
+    let folder = throwaway_folder(&[("a.md", "One __bold__ word.\r\n\r\n\r\nNext.\r\n")]);
+    let (session, _) = WorkspaceSession::open_folder(folder.path()).expect("a folder");
+
+    cx.update(prepare_app);
+    let (handle, _) = cx
+        .update(|cx| open_main_window(cx, ThemeName::SlateDark, session))
+        .await
+        .expect("the main window opens");
+    cx.simulate_keystrokes(handle, "ctrl-shift-f2");
+    assert_eq!(running_theme(cx), ThemeName::WarmLight);
+    cx.simulate_keystrokes(handle, "ctrl-shift-f3");
+    assert_eq!(running_theme(cx), ThemeName::SepiaDark);
+    cx.simulate_keystrokes(handle, "ctrl-shift-f1");
+    assert_eq!(running_theme(cx), ThemeName::SlateDark);
+    cx.simulate_keystrokes(handle, "ctrl-shift-f4");
+    let saved = std::fs::read_to_string(folder.path().join("a.md")).expect("the file");
+    assert_eq!(saved, "One __bold__ word.\n\nNext.\n");
 }
