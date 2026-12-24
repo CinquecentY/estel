@@ -1,28 +1,72 @@
 //! The Estel program: its window and the views inside it.
 
+// GPUI's macros name the library `gpui`; this program reaches it as `gpui_kit`.
+extern crate gpui_kit as gpui;
+
+mod actions;
+mod options;
+pub mod theme;
+
 use std::borrow::Cow;
 
+use estel_workspace::WorkspaceSession;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Context, Entity, IntoElement, QuitMode, Render, Task,
-    TaskExt, TitlebarOptions, Window, WindowOptions, div,
+    AnyWindowHandle, App, AppContext, Context, Entity, FocusHandle, InteractiveElement,
+    IntoElement, QuitMode, Render, Styled, Task, TaskExt, TitlebarOptions, Window, WindowOptions,
+    div,
 };
+
+pub use actions::{SaveAll, SetTheme};
+pub use options::Options;
+use theme::{ActiveTheme, Theme, ThemeName, Token};
 
 /// The title the system shows for the main window.
 pub const WINDOW_TITLE: &str = "Estel";
 
-/// The main window's content. It is empty for now.
-pub struct MainWindow;
+/// The family all interface text is set in.
+pub const UI_FONT: &str = "Inter";
 
-impl Render for MainWindow {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
+/// The main window. It shows the theme's background and nothing else yet; the
+/// scenes it holds are not drawn.
+pub struct MainWindow {
+    session: WorkspaceSession,
+    focus: FocusHandle,
+}
+
+impl MainWindow {
+    pub fn session(&self) -> &WorkspaceSession {
+        &self.session
     }
 }
 
-/// Opens the main window.
+impl Render for MainWindow {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let background = cx.global::<ActiveTheme>().0.color(Token::BgApp).rgba();
+        div()
+            .key_context("EstelWindow")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|_, action: &SetTheme, _, cx| {
+                cx.set_global(ActiveTheme(Theme::new(action.0)));
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &SaveAll, _, _| {
+                for (_, error) in this.session.save_all() {
+                    eprintln!("estel: {error}");
+                }
+            }))
+            .size_full()
+            .font_family(UI_FONT)
+            .bg(background)
+    }
+}
+
+/// Opens the main window in `theme`, holding `session`.
 pub fn open_main_window(
     cx: &mut App,
+    theme: ThemeName,
+    session: WorkspaceSession,
 ) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<MainWindow>)>> {
+    cx.set_global(ActiveTheme(Theme::new(theme)));
     gpui_kit::open_window(
         WindowOptions {
             titlebar: Some(TitlebarOptions {
@@ -32,7 +76,15 @@ pub fn open_main_window(
             ..Default::default()
         },
         cx,
-        |_, cx| cx.new(|_| MainWindow),
+        |window, cx| {
+            let view = cx.new(|cx| MainWindow {
+                session,
+                focus: cx.focus_handle(),
+            });
+            let focus = view.read(cx).focus.clone();
+            window.focus(&focus, cx);
+            view
+        },
     )
 }
 
@@ -47,13 +99,55 @@ pub fn install_fonts(cx: &App) {
         .expect("the bundled fonts are valid TrueType files");
 }
 
+/// Keys for the theme and save actions. Only a build for the verification
+/// driver has them; the program people use binds nothing.
+#[cfg(feature = "driver")]
+fn bind_driver_chords(cx: &mut App) {
+    use gpui_kit::KeyBinding;
+    cx.bind_keys([
+        KeyBinding::new("ctrl-shift-f1", SetTheme(ThemeName::SlateDark), None),
+        KeyBinding::new("ctrl-shift-f2", SetTheme(ThemeName::WarmLight), None),
+        KeyBinding::new("ctrl-shift-f3", SetTheme(ThemeName::SepiaDark), None),
+        KeyBinding::new("ctrl-shift-f4", SaveAll, None),
+    ]);
+}
+
+/// What the window opens: the folder named on the command line, or a fresh
+/// copy of the sample scenes. Anything that goes wrong is written to standard
+/// error and the window opens with nothing in it.
+fn open_scenes(options: &Options) -> WorkspaceSession {
+    let opened = match &options.folder {
+        Some(folder) => WorkspaceSession::open_folder(folder),
+        None => WorkspaceSession::open_sample().map(|(session, _, skipped)| (session, skipped)),
+    };
+    match opened {
+        Ok((session, skipped)) => {
+            for file in skipped {
+                eprintln!("estel: {}", file.reason);
+            }
+            session
+        }
+        Err(error) => {
+            eprintln!("estel: {error}");
+            WorkspaceSession::empty()
+        }
+    }
+}
+
 /// Starts the program and returns when the last window has closed.
 pub fn run() {
+    let options = Options::parse(std::env::args().skip(1));
+    for problem in &options.problems {
+        eprintln!("estel: {problem}");
+    }
+    let session = open_scenes(&options);
     gpui_kit::application()
         .with_quit_mode(QuitMode::LastWindowClosed)
-        .run(|cx| {
+        .run(move |cx| {
             gpui_kit::init(cx);
             install_fonts(cx);
-            open_main_window(cx).detach_and_log_err(cx);
+            #[cfg(feature = "driver")]
+            bind_driver_chords(cx);
+            open_main_window(cx, options.theme, session).detach_and_log_err(cx);
         });
 }

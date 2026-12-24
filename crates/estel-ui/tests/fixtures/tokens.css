@@ -1,0 +1,174 @@
+:root,
+[data-theme="slate-dark"] {
+  /* Surfaces */
+  --bg-app: #0F1115;
+  --bg-sidebar: #14171D;
+  --bg-canvas: #181B22;
+  --bg-elevated: #1E222B;
+  --bg-hover: #232833;
+  --bg-active: #272D3A;
+  --bg-overlay: #232833;
+  --bg-overlay-hover: #2A3140;
+  /* Borders */
+  --border-subtle: #262B36;
+  --border-strong: #384152;
+  --border-overlay: #384152;
+  /* Text */
+  --text-primary: #E4E7EE;
+  --text-secondary: #A1AAB8;
+  --text-muted: #8A94A5;
+  /* Brand and accent */
+  --brand: #D9A35B;
+  --accent-primary: #5E8BFF;
+  --accent-hover: #759CFF;
+  --accent-strong: #3F6FE0;
+  --accent-subtle: rgba(94, 139, 255, 0.16);
+  --on-accent: #FFFFFF;
+  --selection-bg: rgba(94, 139, 255, 0.28);
+  /* Canon type palette (8 swatches) */
+  --canon-character: #6FA3F7;
+  --canon-location: #64B88E;
+  --canon-item: #D9A756;
+  --canon-lore: #A78BFA;
+  --canon-faction: #E07A7A;
+  --swatch-teal: #58B8C2;
+  --swatch-rose: #D676A8;
+  --swatch-neutral: #8B95A7;
+  /* Markers and signals */
+  --marker-todo: #D9A24B;
+  --marker-retcon: #E07070;
+  --milestone: #D9A24B;
+  --diag-error: #E56B6F;
+  --diag-error-bg: rgba(229, 107, 111, 0.10);
+  --diag-warn: #E0A44E;
+  --diag-warn-bg: rgba(224, 164, 78, 0.10);
+  --diag-info: #58B8C2;
+  --diag-info-bg: rgba(88, 184, 194, 0.10);
+  --diag-continuity: #A78BFA;
+  --diag-continuity-bg: rgba(167, 139, 250, 0.10);
+  /* Comments and diffs */
+  --comment-anchor-bg: rgba(228, 231, 238, 0.10);
+  --diff-add-text: #7FD9A2;
+  --diff-add-bg: rgba(72, 187, 120, 0.16);
+  --diff-del-text: #F08A8A;
+  --diff-del-bg: rgba(229, 107, 111, 0.16);
+  /* Elevation */
+  --shadow-overlay: 0 8px 24px rgba(0, 0, 0, 0.42);
+  --backdrop-dim: rgba(8, 10, 14, 0.56);
+}
+
+[data-theme="warm-light"] {
+  /* Surfaces */
+  --bg-app: #EAE5DC;
+  --bg-sidebar: #F2EEE6;
+  --bg-canvas: #FAF7F1;
+  --bg-elevated: #FFFDF9;
+  --bg-hover: #E9E4DA;
+  --bg-active: #E1DBD0;
+  --bg-overlay: #FFFFFF;
+  --bg-overlay-hover: #F3EFE8;
+  /* Borders */
+  --border-subtle: #DDD6CA;
+  --border-strong: #C4BBAE;
+  --border-overlay: #B0A596;
+  /* Text */
+  --text-primary: #221F1B;
+  --text-secondary: #544E46;
+  --text-muted: #676057;
+  /* Brand and accent */
+  --brand: #A8711F;
+  --accent-primary: #3A66C2;
+  --accent-hover: #2E56AB;
+  --accent-strong: #3A66C2;
+  --accent-subtle: rgba(58, 102, 194, 0.12);
+  --on-accent: #FFFFFF;
+  --selection-bg: rgba(58, 102, 194, 0.22);
+  /* Canon type palette (8 swatches) */
+  --canon-character: #2E66B8;
+  --canon-location: #2A7D56;
+  --canon-item: #A16B17;
+  --canon-lore: #6D4CC2;
+  --canon-faction: #B84242;
+  --swatch-teal: #1E7E8A;
+  --swatch-rose: #B0447E;
+  --swatch-neutral: #6B6358;
+  /* Markers and signals */
+  --marker-todo: #9E6810;
+  --marker-retcon: #B83838;
+  --milestone: #9E6810;
+  --diag-error: #C93B42;
+  --diag-error-bg: rgba(201, 59, 66, 0.09);
+  --diag-warn: #B57414;
+  --diag-warn-bg: rgba(181, 116, 20, 0.09);
+  --diag-info: #1E7E8A;
+  --diag-info-bg: rgba(30, 126, 138, 0.09);
+  --diag-continuity: #6D4CC2;
+  --diag-continuity-bg: rgba(109, 76, 194, 0.09);
+  /* Comments and diffs */
+  --comment-anchor-bg: rgba(34, 31, 27, 0.07);
+  --diff-add-text: #1B6B3A;
+  --diff-add-bg: rgba(34, 139, 76, 0.14);
+  --diff-del-text: #A6262C;
+  --diff-del-bg: rgba(201, 59, 66, 0.12);
+  /* Elevation */
+  --shadow-overlay: 0 8px 24px rgba(24, 20, 15, 0.14);
+  --backdrop-dim: rgba(24, 20, 15, 0.32);
+}
+
+[data-theme="sepia-dark"] {
+  /* Surfaces */
+  --bg-app: #14100E;
+  --bg-sidebar: #1A1512;
+  --bg-canvas: #201A17;
+  --bg-elevated: #28211D;
+  --bg-hover: #2F2722;
+  --bg-active: #362D27;
+  --bg-overlay: #2F2722;
+  --bg-overlay-hover: #372E28;
+  /* Borders */
+  --border-subtle: #332A24;
+  --border-strong: #4A3E36;
+  --border-overlay: #4A3E36;
+  /* Text */
+  --text-primary: #E8DFD3;
+  --text-secondary: #B3A697;
+  --text-muted: #A19485;
+  /* Brand and accent */
+  --brand: #D9A35B;
+  --accent-primary: #D49B54;
+  --accent-hover: #E0AC69;
+  --accent-strong: #D49B54;
+  --accent-subtle: rgba(212, 155, 84, 0.16);
+  --on-accent: #14100E;
+  --selection-bg: rgba(212, 155, 84, 0.26);
+  /* Canon type palette (8 swatches) */
+  --canon-character: #7AA3D9;
+  --canon-location: #75B38E;
+  --canon-item: #D9A552;
+  --canon-lore: #B094E0;
+  --canon-faction: #D97C73;
+  --swatch-teal: #6FB5B0;
+  --swatch-rose: #D4859F;
+  --swatch-neutral: #9A8C7E;
+  /* Markers and signals */
+  --marker-todo: #E5844F;
+  --marker-retcon: #E07070;
+  --milestone: #D9A24B;
+  --diag-error: #E56B6F;
+  --diag-error-bg: rgba(229, 107, 111, 0.10);
+  --diag-warn: #E5844F;
+  --diag-warn-bg: rgba(229, 132, 79, 0.10);
+  --diag-info: #58B8C2;
+  --diag-info-bg: rgba(88, 184, 194, 0.10);
+  --diag-continuity: #B094E0;
+  --diag-continuity-bg: rgba(176, 148, 224, 0.10);
+  /* Comments and diffs */
+  --comment-anchor-bg: rgba(232, 223, 211, 0.10);
+  --diff-add-text: #7FD9A2;
+  --diff-add-bg: rgba(72, 187, 120, 0.16);
+  --diff-del-text: #F08A8A;
+  --diff-del-bg: rgba(229, 107, 111, 0.16);
+  /* Elevation */
+  --shadow-overlay: 0 8px 24px rgba(0, 0, 0, 0.48);
+  --backdrop-dim: rgba(12, 9, 7, 0.58);
+}

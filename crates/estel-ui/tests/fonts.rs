@@ -54,3 +54,34 @@ fn a_family_that_does_not_exist_is_reported_as_missing() {
     unknown.weight = FontWeight(400.0);
     assert!(text_system.font_id(&unknown).is_err());
 }
+
+#[test]
+fn the_interface_font_resolves_to_the_bundled_inter_files() {
+    let text_system = current_platform(false).text_system();
+    text_system
+        .add_fonts(
+            estel_assets::FONTS
+                .iter()
+                .map(|font| Cow::Borrowed(font.bytes))
+                .collect(),
+        )
+        .expect("the bundled fonts install");
+
+    let bundled: Vec<&estel_assets::BundledFont> = estel_assets::FONTS
+        .iter()
+        .filter(|font| font.family == estel_ui::UI_FONT)
+        .collect();
+    assert_eq!(bundled.len(), 4, "Inter is bundled as four static files");
+
+    let mut resolved = Vec::new();
+    for file in bundled {
+        let id = text_system
+            .font_id(&requested(file))
+            .unwrap_or_else(|error| panic!("Inter {} did not resolve: {error}", file.weight));
+        resolved.push(id);
+    }
+    // Four different files, so no request fell back to one stand-in font.
+    resolved.sort_by_key(|id| id.0);
+    resolved.dedup();
+    assert_eq!(resolved.len(), 4);
+}
