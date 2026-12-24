@@ -97,10 +97,19 @@ pub struct Block {
     /// Sorted and not overlapping.
     pub marks: Vec<Mark>,
     /// The block's own Markdown, kept when the file wrote it in a style the
-    /// serializer does not use (`__bold__`, an underlined heading). It is
-    /// written as it is until the block changes; whatever changes a block
-    /// must clear it.
-    pub verbatim: Option<String>,
+    /// serializer does not use (`__bold__`, an underlined heading). It holds
+    /// what the block was when it was read, and the writer uses it only
+    /// while the block still is that.
+    pub(crate) verbatim: Option<Verbatim>,
+}
+
+/// A block's source text and the block as it was when that text was read.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Verbatim {
+    source: String,
+    kind: BlockKind,
+    text: String,
+    marks: Vec<Mark>,
 }
 
 impl Block {
@@ -113,6 +122,42 @@ impl Block {
             marks: Vec::new(),
             verbatim: None,
         }
+    }
+
+    /// Replaces the text and the marks and counts a revision.
+    pub fn set_text(&mut self, text: impl Into<String>, marks: Vec<Mark>) {
+        self.text = text.into();
+        self.marks = marks;
+        self.rev += 1;
+    }
+
+    /// Changes what the block is and counts a revision.
+    pub fn set_kind(&mut self, kind: BlockKind) {
+        self.kind = kind;
+        self.rev += 1;
+    }
+
+    /// Remembers `source` as the block's own text, for a block read from a
+    /// file in a style the serializer does not write.
+    pub(crate) fn keep_source(&mut self, source: String) {
+        self.verbatim = Some(Verbatim {
+            source,
+            kind: self.kind,
+            text: self.text.clone(),
+            marks: self.marks.clone(),
+        });
+    }
+
+    /// The text the block was read from, as long as the block still is what
+    /// that text said. Any change to the kind, the words or the marks, by
+    /// whatever means, ends it.
+    pub(crate) fn source(&self) -> Option<&str> {
+        self.verbatim
+            .as_ref()
+            .filter(|kept| {
+                kept.kind == self.kind && kept.text == self.text && kept.marks == self.marks
+            })
+            .map(|kept| kept.source.as_str())
     }
 }
 

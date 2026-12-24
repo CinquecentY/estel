@@ -254,8 +254,9 @@ fn markdown_in_another_style_keeps_its_own_text_until_it_changes() {
     assert_eq!(doc.blocks[0].marks[0].flags, BOLD);
     assert_eq!(doc.blocks[0].text, "A bold word.");
     let mut edited = doc.clone();
-    edited.blocks[0].verbatim = None;
-    assert_eq!(write(&edited), "A **bold** word.\n");
+    let marks = edited.blocks[0].marks.clone();
+    edited.blocks[0].set_text("A bold thing.", marks);
+    assert_eq!(write(&edited), "A **bold** thing.\n");
 }
 
 #[test]
@@ -427,6 +428,124 @@ fn blanks_at_the_edge_of_a_marked_run_go_outside_the_delimiters() {
     assert_eq!(saved, "a **bold**  b\n");
     let back = parse(&saved);
     assert_eq!(back.blocks[0].text, "a bold  b");
+}
+
+// Characters Markdown does not treat as blank.
+
+/// Loading and saving twice gives `text` back both times, byte for byte.
+fn survives_two_saves(text: &str) {
+    let first = write(&parse(text));
+    assert_eq!(first, text, "first save");
+    let second = write(&parse(&first));
+    assert_eq!(second, text, "second save");
+}
+
+#[test]
+fn a_line_of_only_a_no_break_space_is_a_paragraph_not_a_blank_line() {
+    for blank in ["\u{a0}", "\u{2003}", "\u{3000}"] {
+        let text = format!("One.\n\n{blank}\n\nTwo.\n");
+        let doc = parse(&text);
+        assert_eq!(
+            kinds(&doc),
+            [
+                BlockKind::Paragraph,
+                BlockKind::Paragraph,
+                BlockKind::Paragraph
+            ],
+            "{text:?}"
+        );
+        assert_eq!(doc.blocks[1].text, blank);
+        survives_two_saves(&text);
+    }
+}
+
+#[test]
+fn a_lone_no_break_space_paragraph_survives_two_saves() {
+    survives_two_saves("\u{a0}\n");
+    survives_two_saves("---\nid: a\n---\n\n\u{a0}\n");
+}
+
+#[test]
+fn a_space_that_ends_a_paragraph_is_not_trimmed_when_markdown_keeps_it() {
+    for text in [
+        "Word\u{a0}\n",
+        "\u{6bb5}\u{843d}\u{3002}\u{3000}\n",
+        "Line one\u{a0}\nline two\u{3000}\n",
+        "# Heading\u{a0}\n",
+        "> Quote\u{2003}\n",
+        "- item\u{a0}\n",
+    ] {
+        survives_two_saves(text);
+    }
+}
+
+#[test]
+fn a_no_break_space_after_the_opening_dashes_is_not_a_fence() {
+    for text in ["---\u{a0}\nid: x\n---\n\nText\n", "---\u{2003}\nText\n"] {
+        let doc = parse(text);
+        assert!(doc.frontmatter.is_none(), "{text:?}");
+        survives_two_saves(text);
+    }
+}
+
+#[test]
+fn a_no_break_space_at_the_edge_of_a_marked_run_is_kept() {
+    // Markdown's flanking rules count it as a space, so it goes outside the
+    // delimiters; the text itself must not change.
+    let text = "x\u{a0}word\u{a0}y";
+    let run = 1..text.len() - 1;
+    let doc = scene(vec![marked(text, &[(run, BOLD)])]);
+    let saved = write(&doc);
+    let back = parse(&saved);
+    assert_eq!(back.blocks[0].text, text);
+    survives_two_saves(&saved);
+}
+
+// A block that was changed is written from its new words, never from the
+// source text it was read from.
+
+#[test]
+fn a_changed_block_is_written_from_its_new_words_not_its_old_source() {
+    // The heading keeps its kind; the divider becomes a paragraph.
+    let cases: [(&str, Option<BlockKind>, &str, &str); 3] = [
+        ("Title\n=====\n", None, "New title", "# New title\n"),
+        ("A __bold__ word.\n", None, "Other words.", "Other words.\n"),
+        (
+            "* * *\n",
+            Some(BlockKind::Paragraph),
+            "After the break.",
+            "After the break.\n",
+        ),
+    ];
+    for (source, new_kind, words, expected) in cases {
+        let mut doc = parse(source);
+        assert_eq!(write(&doc), source, "unchanged: {source:?}");
+        if let Some(kind) = new_kind {
+            doc.blocks[0].set_kind(kind);
+        }
+        doc.blocks[0].set_text(words, Vec::new());
+        assert_eq!(write(&doc), expected, "changed: {source:?}");
+    }
+}
+
+#[test]
+fn a_block_whose_fields_were_set_directly_is_not_written_from_old_source() {
+    let mut doc = parse("A __bold__ word.\n");
+    doc.blocks[0].text = "Plain now.".to_owned();
+    doc.blocks[0].marks.clear();
+    assert_eq!(write(&doc), "Plain now.\n");
+
+    let mut doc = parse("Title\n=====\n");
+    doc.blocks[0].kind = BlockKind::Heading(2);
+    assert_eq!(write(&doc), "## Title\n");
+}
+
+#[test]
+fn changing_a_block_counts_a_revision() {
+    let mut doc = parse("A __bold__ word.\n");
+    let before = doc.blocks[0].rev;
+    doc.blocks[0].set_text("New.", Vec::new());
+    assert_eq!(doc.blocks[0].rev, before + 1);
 }
 
 // Reserved keys.

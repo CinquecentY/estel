@@ -8,7 +8,7 @@
 use std::ops::Range;
 
 use estel_io::frontmatter::{Frontmatter, split};
-use estel_io::text::normalize;
+use estel_io::text::{is_blank, normalize, trim_blanks_end};
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 use super::write;
@@ -70,7 +70,9 @@ fn body_blocks(body: &str) -> Vec<Block> {
     let mut push = |blocks: &mut Vec<Block>, piece: Piece, verbatim: Option<String>| {
         let mut block = Block::new(BlockId(next_id), piece.kind, piece.text);
         block.marks = piece.marks;
-        block.verbatim = verbatim;
+        if let Some(source) = verbatim {
+            block.keep_source(source);
+        }
         next_id += 1;
         blocks.push(block);
     };
@@ -95,7 +97,7 @@ fn body_blocks(body: &str) -> Vec<Block> {
         if !gap.is_empty() {
             push(&mut blocks, raw(gap), None);
         }
-        let source = body[line_start..range.end].trim_end();
+        let source = trim_blanks_end(&body[line_start..range.end]);
         let is_list = matches!(events[index].0, Event::Start(Tag::List(_)));
         match convert(&events[index..=last]) {
             Some(pieces) if is_list => {
@@ -135,16 +137,17 @@ fn trial_block(piece: &Piece) -> Block {
     }
 }
 
-/// Drops the blank lines in front and all blanks at the end.
+/// Drops the blank lines in front and all blanks at the end. Only what
+/// Markdown counts as blank goes; a line of no-break spaces is text.
 fn trim_blank_lines(text: &str) -> &str {
     let mut rest = text;
     while let Some((line, after)) = rest.split_once('\n') {
-        if !line.trim().is_empty() {
+        if !is_blank(line) {
             break;
         }
         rest = after;
     }
-    rest.trim_end()
+    trim_blanks_end(rest)
 }
 
 /// The index of the last event of the top-level block that starts at `from`.

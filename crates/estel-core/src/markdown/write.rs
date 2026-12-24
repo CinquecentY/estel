@@ -4,6 +4,7 @@
 //! `\n\n---\n\n` and can never turn the paragraph above it into a heading.
 
 use estel_io::frontmatter::is_fence;
+use estel_io::text::is_blank;
 
 use crate::scene::{Block, BlockKind, Mark, MarkFlags, SceneDoc, SceneError};
 
@@ -23,7 +24,7 @@ pub(crate) fn document(doc: &SceneDoc) -> Result<String, SceneError> {
         None if body.is_empty() => {}
         None => {
             // A first line of `---` would be read back as frontmatter.
-            if body.lines().next().is_some_and(is_fence) {
+            if body.split('\n').next().is_some_and(is_fence) {
                 out.push('\n');
             }
             out.push_str(&body);
@@ -48,8 +49,8 @@ pub(crate) fn blocks(blocks: &[Block]) -> String {
             index += run;
         } else {
             let block = &blocks[index];
-            parts.push(match &block.verbatim {
-                Some(source) => source.clone(),
+            parts.push(match block.source() {
+                Some(source) => source.to_owned(),
                 None => canonical(block, true),
             });
             index += 1;
@@ -216,7 +217,7 @@ fn escape(out: &mut String, text: &str, range: std::ops::Range<usize>, heading: 
             '<' => after.is_some_and(|next| next.is_alphabetic() || "/!?".contains(next)),
             '&' => starts_entity(rest),
             ']' => after.is_some_and(|next| "([:".contains(next)),
-            '#' if heading => rest.trim().is_empty(),
+            '#' if heading => is_blank(rest),
             '#' => line_start && (blank_after || after == Some('#')),
             '>' => line_start,
             '-' => line_start && (blank_after || after == Some('-')),
