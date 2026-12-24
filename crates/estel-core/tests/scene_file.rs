@@ -652,6 +652,39 @@ fn blanks_after_the_dashes_of_a_fence_are_written_as_plain_dashes() {
     );
 }
 
+// A byte-order mark at the start of a file, however many there are.
+
+#[test]
+fn every_mark_at_the_start_of_the_file_is_dropped_on_the_first_load() {
+    saved_as("\u{feff}\u{feff}word", "word\n");
+    saved_as("\n\u{feff}\u{200b}", "\u{200b}\n");
+    saved_as("\u{feff}\n\u{feff}\n\u{feff}Text.\n", "Text.\n");
+    // A mark anywhere else is the writer's text.
+    saved_as("Text \u{feff}here.\n", "Text \u{feff}here.\n");
+    saved_as(
+        "---\nid: a\n---\n\n\u{feff}Text.\n",
+        "---\nid: a\n---\n\n\u{feff}Text.\n",
+    );
+}
+
+#[test]
+fn a_scene_after_several_marks_has_its_frontmatter_on_the_first_load() {
+    let text = "\u{feff}\u{feff}---\nid: x\n---\n\nText.\n";
+    let doc = parse(text);
+    assert_eq!(doc.id(), Some("x"));
+    saved_as(text, "---\nid: x\n---\n\nText.\n");
+}
+
+#[test]
+fn an_unclosed_fence_after_several_marks_is_damaged_on_the_first_load() {
+    for text in ["\u{feff}\u{feff}---", "\u{feff}\u{feff}---\nid: x\n"] {
+        assert!(
+            matches!(SceneDoc::parse(text), Err(SceneError::Damaged(_))),
+            "{text:?}"
+        );
+    }
+}
+
 // Reserved keys.
 
 const RESERVED: &str = "---\n\

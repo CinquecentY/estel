@@ -2,15 +2,29 @@
 
 use std::borrow::Cow;
 
-/// Removes one leading byte-order mark and turns Windows line endings into
-/// `\n`. Estel always writes `\n` and no mark, so a file that had either is
-/// converted by its first save; no word changes.
+/// Removes the byte-order marks at the start of the file and turns Windows
+/// line endings into `\n`. Estel always writes `\n` and no mark, so a file
+/// that had either is converted by its first save; no word changes.
+///
+/// A byte-order mark is U+FEFF in front of the first other character, however
+/// many there are and also when blank lines come before them. Taking all of
+/// them away on the first load means every later load sees the same text.
+/// U+FEFF anywhere else is the writer's text.
 pub fn normalize(raw: &str) -> Cow<'_, str> {
-    let raw = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    let start = raw
+        .find(|ch: char| ch != '\u{feff}' && !BLANKS.contains(&ch))
+        .unwrap_or(raw.len());
+    let raw: Cow<str> = if raw[..start].contains('\u{feff}') {
+        let mut text = raw[..start].replace('\u{feff}', "");
+        text.push_str(&raw[start..]);
+        Cow::Owned(text)
+    } else {
+        Cow::Borrowed(raw)
+    };
     if raw.contains("\r\n") {
         Cow::Owned(raw.replace("\r\n", "\n"))
     } else {
-        Cow::Borrowed(raw)
+        raw
     }
 }
 
@@ -32,6 +46,16 @@ pub fn is_blank(line: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{is_blank, normalize, trim_blanks_end};
+
+    #[test]
+    fn every_mark_at_the_start_of_the_file_is_removed_and_no_other() {
+        assert_eq!(normalize("\u{feff}\u{feff}word"), "word");
+        assert_eq!(normalize("\n\u{feff}\u{200b}"), "\n\u{200b}");
+        assert_eq!(normalize(" \u{feff}\n\u{feff}x"), " \nx");
+        assert_eq!(normalize("a\u{feff}b"), "a\u{feff}b");
+        assert_eq!(normalize("\u{200b}\u{feff}b"), "\u{200b}\u{feff}b");
+        assert_eq!(normalize("\u{feff}"), "");
+    }
 
     #[test]
     fn only_spaces_tabs_and_line_ends_are_blank() {
