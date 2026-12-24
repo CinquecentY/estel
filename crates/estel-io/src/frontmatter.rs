@@ -10,6 +10,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::text::trim_blanks_end;
+
 /// A file starts with a fence but its YAML block cannot be used. Such a file is
 /// never rewritten.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -29,9 +31,10 @@ pub struct Split<'a> {
     pub body: &'a str,
 }
 
-/// A fence is a line that is `---`, with blanks allowed after it.
+/// A fence is a line that is `---`, with spaces and tabs allowed after it.
+/// Other space characters belong to the text, so they make it no fence.
 pub fn is_fence(line: &str) -> bool {
-    line.trim_end() == "---"
+    trim_blanks_end(line) == "---"
 }
 
 /// Splits `text` (already normalized) at the frontmatter boundary.
@@ -132,6 +135,17 @@ mod tests {
             assert_eq!(parts.yaml, None, "{text:?}");
             assert_eq!(parts.body, text);
         }
+    }
+
+    #[test]
+    fn only_spaces_and_tabs_may_follow_a_fence() {
+        for text in ["---\u{a0}\nid: x\n---\n", "---\u{2003}\nid: x\n---\n"] {
+            let parts = split(text).unwrap();
+            assert_eq!(parts.yaml, None, "{text:?}");
+            assert_eq!(parts.body, text);
+        }
+        let parts = split("---\nid: a\n---\u{a0}\nbody\n---\n");
+        assert_eq!(parts.unwrap().yaml, Some("id: a\n---\u{a0}\nbody\n"));
     }
 
     #[test]
