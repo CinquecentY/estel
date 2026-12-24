@@ -22,6 +22,5 @@ gpui-kit = { workspace = true }
 gpui-kit = { workspace = true, features = ["x11"] }
 
 [dev-dependencies]
-estel-io = { path = "../estel-io" }
 tempfile = "3"
 gpui-kit = { workspace = true, features = ["test-support"] }
