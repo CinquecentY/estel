@@ -166,6 +166,15 @@ fn known_exception(pair: &Checked) -> Option<f64> {
         .map(|(_, _, _, listed)| *listed)
 }
 
+/// The pairs that are below their tier and are not a known exception.
+fn pairs_below_their_tier(pairs: &[Checked]) -> Vec<String> {
+    pairs
+        .iter()
+        .filter(|pair| pair.ratio < pair.needed && known_exception(pair).is_none())
+        .map(|pair| format!("{} {} {:.3}", pair.theme.slug(), pair.label, pair.ratio))
+        .collect()
+}
+
 #[test]
 fn text_and_controls_meet_aa_in_all_three_themes() {
     let mut below: Vec<String> = Vec::new();
@@ -187,10 +196,8 @@ fn text_and_controls_meet_aa_in_all_three_themes() {
                 pair.ratio,
                 pair.needed
             );
-            if pair.ratio < pair.needed && known_exception(pair).is_none() {
-                below.push(format!("{} {} {:.3}", name.slug(), pair.label, pair.ratio));
-            }
         }
+        below.extend(pairs_below_their_tier(&pairs));
     }
     assert!(below.is_empty(), "pairs below AA: {below:#?}");
 }
@@ -240,7 +247,35 @@ fn the_ratio_matches_known_values() {
 }
 
 #[test]
-fn a_pair_below_its_tier_would_be_found() {
-    let grey = [200.0; 3];
-    assert!(ratio([210.0; 3], grey) < TIER_TWO);
+fn a_pair_below_its_tier_is_reported_by_the_real_check() {
+    let mut pairs = checked_pairs(ThemeName::SlateDark);
+    assert!(
+        pairs_below_their_tier(&pairs).is_empty(),
+        "the real pairs are clean apart from the known exceptions"
+    );
+
+    // One planted pair: a text ink on a surface at 2:1, below tier one.
+    pairs.push(Checked {
+        theme: ThemeName::SlateDark,
+        ink: Token::TextPrimary,
+        ground: Token::BgApp,
+        label: "planted pair".to_owned(),
+        ratio: 2.0,
+        needed: TIER_ONE,
+    });
+    let reported = pairs_below_their_tier(&pairs);
+    assert_eq!(reported.len(), 1, "{reported:?}");
+    assert!(reported[0].contains("planted pair"), "{reported:?}");
+
+    // The same ratio on a pair that is a known exception stays quiet; the
+    // other test pins the exception's exact ratio.
+    pairs.push(Checked {
+        theme: ThemeName::SlateDark,
+        ink: Token::TextMuted,
+        ground: Token::BgOverlayHover,
+        label: "listed pair".to_owned(),
+        ratio: 4.256,
+        needed: TIER_ONE,
+    });
+    assert_eq!(pairs_below_their_tier(&pairs).len(), 1);
 }
