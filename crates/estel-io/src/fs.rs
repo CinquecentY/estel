@@ -57,9 +57,22 @@ pub fn write_atomic(path: &Path, contents: &str) -> Result<(), FileError> {
     Ok(())
 }
 
+/// Makes a new, empty folder with a name that has not been used, under the
+/// system's temporary folder, and keeps it after the program ends.
+pub fn new_temp_folder(prefix: &str) -> Result<PathBuf, FileError> {
+    tempfile::Builder::new()
+        .prefix(prefix)
+        .tempdir()
+        .map(tempfile::TempDir::keep)
+        .map_err(|source| FileError::Write {
+            path: std::env::temp_dir(),
+            source,
+        })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{FileError, read_text, write_atomic};
+    use super::{FileError, new_temp_folder, read_text, write_atomic};
 
     fn names(folder: &std::path::Path) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(folder)
@@ -98,7 +111,10 @@ mod tests {
         let error = write_atomic(&path, "new").unwrap_err();
         assert!(matches!(error, FileError::Write { .. }));
         assert_eq!(names(folder.path()), ["scene.md"]);
-        assert_eq!(std::fs::read_to_string(path.join("inside.md")).unwrap(), "keep");
+        assert_eq!(
+            std::fs::read_to_string(path.join("inside.md")).unwrap(),
+            "keep"
+        );
     }
 
     #[test]
@@ -108,6 +124,16 @@ mod tests {
         std::fs::write(&path, [0x66, 0xff, 0x6f]).unwrap();
         assert!(matches!(read_text(&path), Err(FileError::NotUtf8 { .. })));
         assert_eq!(std::fs::read(&path).unwrap(), [0x66, 0xff, 0x6f]);
+    }
+
+    #[test]
+    fn a_new_temp_folder_is_empty_and_different_each_time() {
+        let first = new_temp_folder("estel-test-").unwrap();
+        let second = new_temp_folder("estel-test-").unwrap();
+        assert_ne!(first, second);
+        assert_eq!(std::fs::read_dir(&first).unwrap().count(), 0);
+        std::fs::remove_dir(&first).unwrap();
+        std::fs::remove_dir(&second).unwrap();
     }
 
     #[test]

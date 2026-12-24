@@ -227,7 +227,10 @@ mod tests {
 
     #[test]
     fn a_block_with_no_keys_is_written_empty() {
-        assert_eq!(Frontmatter::new(SceneMeta::default()).to_yaml().unwrap(), "");
+        assert_eq!(
+            Frontmatter::new(SceneMeta::default()).to_yaml().unwrap(),
+            ""
+        );
     }
 
     #[test]

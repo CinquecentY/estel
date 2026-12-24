@@ -1,4 +1,4 @@
-//! Files compiled into the program: the static fonts.
+//! Files compiled into the program: the static fonts and the sample scenes.
 
 /// One bundled static font file.
 pub struct BundledFont {
@@ -34,6 +34,21 @@ pub const FONTS: [BundledFont; 11] = [
     font!("JetBrains Mono", 400, false, "JetBrainsMono-Regular.ttf"),
     font!("JetBrains Mono", 500, false, "JetBrainsMono-Medium.ttf"),
     font!("Fraunces 72pt", 400, false, "Fraunces-Regular.ttf"),
+];
+
+/// A few scenes for a start without a folder: a file name and its text, in the
+/// order they are read.
+pub const SAMPLE_SCENES: [(&str, &str); 4] = [
+    ("01-the-lamp.md", include_str!("../sample/01-the-lamp.md")),
+    (
+        "02-the-ledger.md",
+        include_str!("../sample/02-the-ledger.md"),
+    ),
+    (
+        "03-the-signal.md",
+        include_str!("../sample/03-the-signal.md"),
+    ),
+    ("04-morning.md", include_str!("../sample/04-morning.md")),
 ];
 
 #[cfg(test)]

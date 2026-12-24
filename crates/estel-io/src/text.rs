@@ -25,7 +25,10 @@ mod tests {
 
     #[test]
     fn plain_text_is_returned_as_it_is() {
-        assert!(matches!(normalize("a\nb\n"), std::borrow::Cow::Borrowed("a\nb\n")));
+        assert!(matches!(
+            normalize("a\nb\n"),
+            std::borrow::Cow::Borrowed("a\nb\n")
+        ));
     }
 
     #[test]
