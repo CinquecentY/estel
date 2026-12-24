@@ -1,0 +1,8 @@
+# Rust build outputs and generated local test fixtures
+/target/
+**/*.rs.bk
+
+# OS metadata files
+.DS_Store
+Thumbs.db
+Desktop.ini
