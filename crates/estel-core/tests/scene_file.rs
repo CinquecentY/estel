@@ -1,0 +1,473 @@
+//! Reading a scene file and writing it back.
+
+use estel_core::{Block, BlockId, BlockKind, Mark, MarkFlags, SceneDoc, SceneError};
+
+fn parse(text: &str) -> SceneDoc {
+    SceneDoc::parse(text).expect("a readable scene")
+}
+
+fn write(doc: &SceneDoc) -> String {
+    doc.to_markdown().expect("a writable scene")
+}
+
+fn kinds(doc: &SceneDoc) -> Vec<BlockKind> {
+    doc.blocks.iter().map(|block| block.kind).collect()
+}
+
+/// Loading and saving gives `text` back, and saving again changes nothing.
+fn assert_unchanged(text: &str) {
+    let doc = parse(text);
+    let saved = write(&doc);
+    assert_eq!(saved, text, "saved text differs");
+    let again = parse(&saved);
+    assert_eq!(again, doc, "reading the saved text gives another scene");
+    assert_eq!(write(&again), saved);
+}
+
+fn paragraph(text: &str) -> Block {
+    Block::new(BlockId(0), BlockKind::Paragraph, text)
+}
+
+fn marked(text: &str, marks: &[(std::ops::Range<usize>, MarkFlags)]) -> Block {
+    let mut block = paragraph(text);
+    block.marks = marks
+        .iter()
+        .map(|(range, flags)| Mark {
+            range: range.clone(),
+            flags: *flags,
+        })
+        .collect();
+    block
+}
+
+fn scene(blocks: Vec<Block>) -> SceneDoc {
+    SceneDoc {
+        frontmatter: None,
+        blocks,
+    }
+}
+
+const BOLD: MarkFlags = MarkFlags::BOLD;
+const ITALIC: MarkFlags = MarkFlags::ITALIC;
+const STRIKE: MarkFlags = MarkFlags::STRIKE;
+
+// The frontmatter boundary.
+
+#[test]
+fn a_file_not_starting_with_a_fence_is_all_prose() {
+    let doc = parse("Once upon a time.\n\n---\n\nThe next day.\n");
+    assert!(doc.frontmatter.is_none());
+    assert_eq!(
+        kinds(&doc),
+        [
+            BlockKind::Paragraph,
+            BlockKind::SceneDivider,
+            BlockKind::Paragraph
+        ]
+    );
+}
+
+#[test]
+fn a_file_with_a_blank_first_line_is_all_prose() {
+    let doc = parse("\n---\nid: a\n---\n\nText\n");
+    assert!(doc.frontmatter.is_none());
+    assert_eq!(doc.blocks[0].kind, BlockKind::SceneDivider);
+}
+
+#[test]
+fn a_rule_in_the_body_is_a_scene_break_not_frontmatter() {
+    let doc = parse("---\nid: a\n---\n\nOne\n\n---\n\nTwo\n");
+    assert_eq!(doc.id(), Some("a"));
+    assert_eq!(
+        kinds(&doc),
+        [
+            BlockKind::Paragraph,
+            BlockKind::SceneDivider,
+            BlockKind::Paragraph
+        ]
+    );
+}
+
+#[test]
+fn an_opening_fence_without_a_closing_fence_is_damaged() {
+    assert!(matches!(
+        SceneDoc::parse("---\nid: a\n\nText of the scene.\n"),
+        Err(SceneError::Damaged(_))
+    ));
+}
+
+#[test]
+fn yaml_that_is_not_a_mapping_is_damaged() {
+    assert!(matches!(
+        SceneDoc::parse("---\n- one\n- two\n---\n\nText\n"),
+        Err(SceneError::Damaged(_))
+    ));
+}
+
+// What the serializer writes around the body.
+
+#[test]
+fn one_blank_line_follows_the_closing_fence() {
+    for source in [
+        "---\nid: a\n---\nText\n",
+        "---\nid: a\n---\n\nText\n",
+        "---\nid: a\n---\n\n\n\nText\n",
+    ] {
+        assert_eq!(
+            write(&parse(source)),
+            "---\nid: a\n---\n\nText\n",
+            "{source:?}"
+        );
+    }
+}
+
+#[test]
+fn an_empty_body_is_the_block_and_one_blank_line() {
+    let doc = parse("---\nid: a\n---\n");
+    assert_eq!(write(&doc), "---\nid: a\n---\n\n");
+    assert_unchanged("---\nid: a\n---\n\n");
+}
+
+#[test]
+fn a_scene_that_begins_with_a_scene_break_keeps_its_frontmatter_and_text() {
+    let text = "---\nid: a\ntitle: Night\n---\n\n---\n\nAfter the break.\n";
+    let doc = parse(text);
+    assert_eq!(doc.id(), Some("a"));
+    assert_eq!(doc.blocks[0].kind, BlockKind::SceneDivider);
+    assert_unchanged(text);
+}
+
+#[test]
+fn without_frontmatter_a_leading_scene_break_gets_a_blank_line_first() {
+    let doc = scene(vec![
+        Block::new(BlockId(0), BlockKind::SceneDivider, ""),
+        paragraph("Text."),
+    ]);
+    let saved = write(&doc);
+    assert_eq!(saved, "\n---\n\nText.\n");
+    let again = parse(&saved);
+    assert!(again.frontmatter.is_none());
+    assert_eq!(kinds(&again), kinds(&doc));
+    assert_eq!(write(&again), saved);
+}
+
+#[test]
+fn a_scene_break_never_makes_a_setext_heading() {
+    let doc = scene(vec![
+        paragraph("A line above."),
+        Block::new(BlockId(1), BlockKind::SceneDivider, ""),
+        paragraph("A line below."),
+    ]);
+    let saved = write(&doc);
+    assert_eq!(saved, "A line above.\n\n---\n\nA line below.\n");
+    assert_eq!(kinds(&parse(&saved)), kinds(&doc));
+}
+
+#[test]
+fn files_from_another_editor_differ_only_in_blank_lines_line_endings_and_the_mark() {
+    let theirs = "\u{feff}---\r\nid: a\r\n---\r\n\r\n\r\nFirst paragraph.\r\n\r\n\r\n\r\n## Heading\r\n\r\nLast one.\r\n\r\n\r\n";
+    let ours = "---\nid: a\n---\n\nFirst paragraph.\n\n## Heading\n\nLast one.\n";
+    assert_eq!(write(&parse(theirs)), ours);
+}
+
+#[test]
+fn a_written_scene_is_a_short_yaml_block_and_plain_text() {
+    let mut doc = parse("---\nid: a\ntitle: Dawn\n---\n\nThe **sun** rose.\n");
+    doc.blocks.push(paragraph("Nothing else."));
+    let saved = write(&doc);
+    let lines: Vec<&str> = saved.lines().collect();
+    assert_eq!(lines[..4], ["---", "id: a", "title: Dawn", "---"]);
+    assert_eq!(lines[4], "");
+    assert_eq!(&lines[5..], ["The **sun** rose.", "", "Nothing else."]);
+}
+
+// The block types.
+
+#[test]
+fn text_in_the_serializers_own_style_comes_back_byte_for_byte() {
+    assert_unchanged(
+        "---\nid: s1\ntitle: Test\n---\n\n\
+         # Title\n\n\
+         ## Smaller\n\n\
+         ### Smallest\n\n\
+         A paragraph with **bold**, *italic*, ~~struck~~ and ***both***.\n\
+         It has a second line.\n\n\
+         > A quote\n> over two lines.\n\n\
+         - one\n- two\n  - inner\n    - innermost\n- three\n\n\
+         3. third\n4. fourth\n\n\
+         ---\n\n\
+         After the break.\n",
+    );
+}
+
+#[test]
+fn a_list_is_one_run_of_items_with_depths() {
+    let doc = parse("- a\n  - b\n    - c\n- d\n");
+    let depths: Vec<u8> = doc
+        .blocks
+        .iter()
+        .map(|block| match block.kind {
+            BlockKind::ListItem { depth, .. } => depth,
+            other => panic!("not a list item: {other:?}"),
+        })
+        .collect();
+    assert_eq!(depths, [0, 1, 2, 0]);
+}
+
+#[test]
+fn marks_are_read_with_their_text_ranges() {
+    let doc = parse("A **bold** and *it* ~~gone~~ ***all***\n");
+    let block = &doc.blocks[0];
+    assert_eq!(block.text, "A bold and it gone all");
+    let found: Vec<(&str, MarkFlags)> = block
+        .marks
+        .iter()
+        .map(|mark| (&block.text[mark.range.clone()], mark.flags))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("bold", BOLD),
+            ("it", ITALIC),
+            ("gone", STRIKE),
+            ("all", BOLD | ITALIC)
+        ]
+    );
+}
+
+#[test]
+fn markdown_in_another_style_keeps_its_own_text_until_it_changes() {
+    for text in [
+        "A __bold__ word and _italic_ ones.\n",
+        "Title\n=====\n",
+        "Smaller\n-------\n",
+        "# Title #\n",
+        "***\n",
+        "* star item\n* second\n",
+        "+ plus item\n",
+        "1) paren item\n",
+        "1. one\n1. one again\n",
+    ] {
+        assert_unchanged(text);
+    }
+    let doc = parse("A __bold__ word.\n");
+    assert_eq!(doc.blocks[0].marks[0].flags, BOLD);
+    assert_eq!(doc.blocks[0].text, "A bold word.");
+    let mut edited = doc.clone();
+    edited.blocks[0].verbatim = None;
+    assert_eq!(write(&edited), "A **bold** word.\n");
+}
+
+#[test]
+fn markdown_the_model_does_not_represent_is_kept_exactly() {
+    for text in [
+        "```rust\nlet x = 1;\n```\n",
+        "    indented code\n",
+        "<!-- a note to self -->\n",
+        "<div>html</div>\n",
+        "See [the page](http://example.com) now.\n",
+        "![a picture](a.png)\n",
+        "Some `code` inside.\n",
+        "Line one  \nline two after a hard break.\n",
+        "[a]: http://example.com\n\nText that follows.\n",
+        "#### A fourth level\n",
+        "> first\n>\n> second paragraph\n",
+        "- loose one\n\n- loose two\n",
+        "- a\n  - b\n    - c\n      - too deep\n",
+        "- item\n\n  second paragraph of the item\n",
+    ] {
+        assert_unchanged(text);
+    }
+}
+
+#[test]
+fn raw_blocks_hold_their_source_and_the_blocks_around_them_stay_structured() {
+    let doc = parse("Before.\n\n```\ncode\n```\n\nAfter.\n");
+    assert_eq!(
+        kinds(&doc),
+        [
+            BlockKind::Paragraph,
+            BlockKind::RawPassthrough,
+            BlockKind::Paragraph
+        ]
+    );
+    assert_eq!(doc.blocks[1].text, "```\ncode\n```");
+}
+
+#[test]
+fn two_lists_in_a_row_are_not_merged() {
+    assert_unchanged("- a\n- b\n\n<!-- split -->\n\n- c\n");
+    let doc = parse("- a\n\n1. b\n");
+    assert_eq!(write(&doc), "- a\n\n1. b\n");
+}
+
+// Text that looks like Markdown but is only text.
+
+const TRICKY: &[&str] = &[
+    "2 * 3 * 4",
+    "a_b_c and _lead and trail_",
+    "snake_case_name",
+    "a `tick` and ``double``",
+    "back\\slash and C:\\folder and end\\",
+    "~wave~ and ~~two~~",
+    "<b>not html</b> and <https://x.y>",
+    "5 < 6 and 7 > 6",
+    "Tom & Jerry and &amp; and &#35; and &copy;",
+    "[TODO] a bracketed word",
+    "[text](target) and [a][b] and [a]: b",
+    "# not a heading",
+    "#hashtag stays",
+    "## two",
+    "> not a quote",
+    "- not a list",
+    "+ not a list",
+    "-5 degrees",
+    "1. not a list",
+    "12) not a list",
+    "123456789. still a number",
+    "1.5 is a number",
+    "===",
+    "---",
+    "--",
+    "***",
+    "___",
+    "first line\n# second line\n> third\n- fourth\n+ fifth\n1. sixth\n===\n---",
+    "```fence```",
+    "~~~",
+    "unicode: caf\u{e9}, \u{65e5}\u{672c}\u{8a9e}, \u{1f600}",
+    "ends with a hash #",
+    "!not an image",
+    "a | b | c",
+];
+
+#[test]
+fn text_that_looks_like_markdown_survives_in_every_kind_of_block() {
+    for text in TRICKY {
+        let single_line = !text.contains('\n');
+        let mut cases: Vec<(BlockKind, bool)> = vec![
+            (BlockKind::Paragraph, true),
+            (BlockKind::Blockquote, true),
+            (
+                BlockKind::ListItem {
+                    ordered: false,
+                    index: 0,
+                    depth: 0,
+                },
+                true,
+            ),
+            (
+                BlockKind::ListItem {
+                    ordered: true,
+                    index: 7,
+                    depth: 0,
+                },
+                true,
+            ),
+        ];
+        if single_line {
+            cases.push((BlockKind::Heading(2), true));
+        }
+        for (kind, _) in cases {
+            let doc = scene(vec![Block::new(BlockId(0), kind, *text)]);
+            let saved = write(&doc);
+            let back = parse(&saved);
+            assert_eq!(back.blocks.len(), 1, "{kind:?} {text:?} became {saved:?}");
+            assert_eq!(back.blocks[0].kind, kind, "{kind:?} {text:?} in {saved:?}");
+            assert_eq!(back.blocks[0].text, *text, "{kind:?} in {saved:?}");
+            assert!(
+                back.blocks[0].marks.is_empty(),
+                "{kind:?} {text:?} in {saved:?}"
+            );
+            assert_eq!(write(&back), saved);
+        }
+    }
+}
+
+#[test]
+fn marks_in_every_mix_survive_a_save() {
+    let cases: Vec<Block> = vec![
+        marked("bold", &[(0..4, BOLD)]),
+        marked("italic", &[(0..6, ITALIC)]),
+        marked("struck", &[(0..6, STRIKE)]),
+        marked("all three", &[(0..9, BOLD | ITALIC | STRIKE)]),
+        marked("a bold b", &[(2..6, BOLD)]),
+        marked("one two", &[(0..3, BOLD), (4..7, ITALIC)]),
+        marked("onetwo", &[(0..3, BOLD), (3..6, ITALIC)]),
+        marked("onetwo", &[(0..3, BOLD), (3..6, BOLD | ITALIC)]),
+        marked("x*y and z", &[(0..3, BOLD)]),
+        marked(
+            "caf\u{e9} \u{65e5}\u{672c}",
+            &[(0..5, ITALIC), (6..12, BOLD)],
+        ),
+    ];
+    for block in cases {
+        let doc = scene(vec![block.clone()]);
+        let saved = write(&doc);
+        let back = parse(&saved);
+        assert_eq!(back.blocks.len(), 1, "{saved:?}");
+        assert_eq!(back.blocks[0].text, block.text, "{saved:?}");
+        assert_eq!(back.blocks[0].marks, block.marks, "{saved:?}");
+    }
+}
+
+#[test]
+fn a_mix_markdown_cannot_write_keeps_the_words_and_drops_the_style() {
+    let doc = scene(vec![marked(
+        "abc",
+        &[(0..1, BOLD), (1..2, BOLD | ITALIC), (2..3, ITALIC)],
+    )]);
+    let back = parse(&write(&doc));
+    assert_eq!(back.blocks[0].text, "abc");
+}
+
+#[test]
+fn blanks_at_the_edge_of_a_marked_run_go_outside_the_delimiters() {
+    let doc = scene(vec![marked("a bold  b", &[(1..7, BOLD)])]);
+    let saved = write(&doc);
+    assert_eq!(saved, "a **bold**  b\n");
+    let back = parse(&saved);
+    assert_eq!(back.blocks[0].text, "a bold  b");
+}
+
+// Reserved keys.
+
+const RESERVED: &str = "---\n\
+id: s-7\n\
+title: Night watch\n\
+exclude_from_story: true\n\
+ai_exclude: true\n\
+ai_visibility: hidden\n\
+known_by:\n- Mara\n- Joss\n\
+observable_tells:\n  Mara: twists her ring\n\
+exclude_from_recursion: false\n\
+visual_caption: A harbour at dusk\n\
+---\n\n\
+The lamp was lit.\n";
+
+#[test]
+fn reserved_keys_survive_a_save() {
+    let doc = parse(RESERVED);
+    let before = doc.frontmatter.clone().expect("frontmatter").meta;
+    for key in [
+        "exclude_from_story",
+        "ai_exclude",
+        "ai_visibility",
+        "known_by",
+        "observable_tells",
+        "exclude_from_recursion",
+        "visual_caption",
+    ] {
+        assert!(before.extra.contains_key(key), "{key} was not read");
+    }
+    assert_eq!(write(&doc), RESERVED);
+
+    // Also when the file's own keys change and the block is written afresh.
+    let mut edited = doc.clone();
+    edited.frontmatter.as_mut().expect("frontmatter").meta.title = Some("Late watch".into());
+    let saved = write(&edited);
+    let after = parse(&saved).frontmatter.expect("frontmatter").meta;
+    assert_eq!(after.title.as_deref(), Some("Late watch"));
+    assert_eq!(after.id, before.id);
+    assert_eq!(after.extra, before.extra);
+    assert!(saved.ends_with("\n\nThe lamp was lit.\n"));
+}
