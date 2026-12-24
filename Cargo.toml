@@ -1,0 +1,19 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/estel-assets",
+    "crates/estel-io",
+    "crates/estel-core",
+    "crates/estel-workspace",
+    "crates/estel-ui",
+    "crates/xtask",
+]
+
+[workspace.package]
+version = "0.5.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[workspace.dependencies]
+gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre"] }

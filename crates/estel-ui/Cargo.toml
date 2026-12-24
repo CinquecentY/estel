@@ -1,0 +1,27 @@
+[package]
+name = "estel-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "estel_ui"
+
+[[bin]]
+name = "estel"
+path = "src/main.rs"
+
+[features]
+# Lets a test run drive the real window. Never on by default, never in a release.
+driver = ["gpui-kit/driver"]
+
+[dependencies]
+estel-assets = { path = "../estel-assets" }
+gpui-kit = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui-kit = { workspace = true, features = ["x11"] }
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
