@@ -15,10 +15,13 @@ driver = ["gpui-kit/driver"]
 
 [dependencies]
 estel-assets = { path = "../estel-assets" }
+estel-workspace = { path = "../estel-workspace" }
 gpui-kit = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gpui-kit = { workspace = true, features = ["x11"] }
 
 [dev-dependencies]
+estel-io = { path = "../estel-io" }
+tempfile = "3"
 gpui-kit = { workspace = true, features = ["test-support"] }

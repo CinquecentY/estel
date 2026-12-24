@@ -4,3 +4,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+
+[dependencies]
+estel-assets = { path = "../estel-assets" }
+estel-core = { path = "../estel-core" }
+estel-io = { path = "../estel-io" }
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"
