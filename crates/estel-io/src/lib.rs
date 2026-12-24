@@ -1,1 +1,5 @@
-//! Pure file and storage operations. Nothing lives here yet.
+//! Pure file work: how text gets in and out of a scene file without harm.
+
+pub mod frontmatter;
+pub mod fs;
+pub mod text;
