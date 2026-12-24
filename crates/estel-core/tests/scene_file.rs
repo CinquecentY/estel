@@ -548,6 +548,110 @@ fn changing_a_block_counts_a_revision() {
     assert_eq!(doc.blocks[0].rev, before + 1);
 }
 
+// Spaces and tabs at the end of a line that carries words.
+
+/// Loading and saving gives `expected` and saving that again changes nothing.
+fn saved_as(text: &str, expected: &str) {
+    let first = write(&parse(text));
+    assert_eq!(first, expected, "first save of {text:?}");
+    let second = write(&parse(&first));
+    assert_eq!(second, expected, "second save of {text:?}");
+}
+
+#[test]
+fn spaces_and_tabs_at_the_end_of_a_paragraph_are_kept() {
+    for text in [
+        "Para ends with one space \n\nNext.\n",
+        "Para ends with two spaces  \n\nNext.\n",
+        "Para ends with a tab\t\n\nNext.\n",
+        "Para ends with a mix \t \n\nNext.\n",
+        "Before.\n\nPara at the end  \n",
+    ] {
+        saved_as(text, text);
+        let framed = format!("---\nid: a\n---\n\n{text}");
+        saved_as(&framed, &framed);
+    }
+}
+
+#[test]
+fn spaces_and_tabs_at_the_end_of_a_heading_quote_or_list_item_are_kept() {
+    for text in [
+        "# Heading  \n\nNext.\n",
+        "## Heading\t\n\nNext.\n",
+        "### Heading \t\n",
+        "> Quote line  \n\nNext.\n",
+        "> Quote line\t\n",
+        "- item  \n- item two\t\n",
+        "1. one  \n2. two \n",
+        "Intro.\n\n---  \n\nText.\n\n***\t\n",
+    ] {
+        saved_as(text, text);
+        let framed = format!("---\nid: a\n---\n\n{text}");
+        saved_as(&framed, &framed);
+    }
+}
+
+#[test]
+fn the_last_line_of_a_file_keeps_its_spaces_with_or_without_a_final_newline() {
+    for line in [
+        "Last line  ",
+        "Last line\t",
+        "# Last  ",
+        "> Last \t",
+        "- last  ",
+    ] {
+        saved_as(line, &format!("{line}\n"));
+        saved_as(&format!("{line}\n"), &format!("{line}\n"));
+        let framed = format!("---\nid: a\n---\n\n{line}");
+        saved_as(&framed, &format!("{framed}\n"));
+    }
+}
+
+#[test]
+fn a_paragraph_with_a_hard_break_keeps_every_line_end() {
+    for text in [
+        "First line  \nsecond line  \n\nNext.\n",
+        "First line  \nsecond line\t\n",
+        "a  \nb \nc  \n",
+    ] {
+        saved_as(text, text);
+        let framed = format!("---\nid: a\n---\n\n{text}");
+        saved_as(&framed, &framed);
+    }
+    saved_as("a  \nb  ", "a  \nb  \n");
+}
+
+#[test]
+fn a_block_that_was_changed_is_written_in_the_canonical_form() {
+    let cases: [(&str, &str, &str); 4] = [
+        ("Para  \n\nNext.\n", "Changed.", "Changed.\n\nNext.\n"),
+        ("# Heading  \n", "New heading", "# New heading\n"),
+        ("> Quote  \n", "New quote", "> New quote\n"),
+        ("a  \nb  \n", "One line", "One line\n"),
+    ];
+    for (text, words, expected) in cases {
+        let mut doc = parse(text);
+        assert_eq!(write(&doc), text);
+        doc.blocks[0].set_text(words, Vec::new());
+        assert_eq!(write(&doc), expected, "{text:?}");
+    }
+}
+
+#[test]
+fn a_line_of_only_spaces_or_tabs_between_blocks_is_written_empty() {
+    saved_as("One.\n \t \nTwo.\n", "One.\n\nTwo.\n");
+    saved_as("One.\n\n   \n\t\nTwo.\n", "One.\n\nTwo.\n");
+    saved_as("One.\n\nTwo.\n  \n", "One.\n\nTwo.\n");
+}
+
+#[test]
+fn blanks_after_the_dashes_of_a_fence_are_written_as_plain_dashes() {
+    saved_as(
+        "---  \nid: x\n---\t\n\nText.\n",
+        "---\nid: x\n---\n\nText.\n",
+    );
+}
+
 // Reserved keys.
 
 const RESERVED: &str = "---\n\

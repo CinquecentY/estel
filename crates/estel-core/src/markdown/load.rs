@@ -8,7 +8,7 @@
 use std::ops::Range;
 
 use estel_io::frontmatter::{Frontmatter, split};
-use estel_io::text::{is_blank, normalize, trim_blanks_end};
+use estel_io::text::{is_blank, normalize};
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 use super::write;
@@ -97,7 +97,8 @@ fn body_blocks(body: &str) -> Vec<Block> {
         if !gap.is_empty() {
             push(&mut blocks, raw(gap), None);
         }
-        let source = trim_blanks_end(&body[line_start..range.end]);
+        // Spaces and tabs at the end of the last line are the writer's text.
+        let source = body[line_start..range.end].trim_end_matches('\n');
         let is_list = matches!(events[index].0, Event::Start(Tag::List(_)));
         match convert(&events[index..=last]) {
             Some(pieces) if is_list => {
@@ -137,8 +138,9 @@ fn trial_block(piece: &Piece) -> Block {
     }
 }
 
-/// Drops the blank lines in front and all blanks at the end. Only what
-/// Markdown counts as blank goes; a line of no-break spaces is text.
+/// Drops the blank lines in front and behind. Only what Markdown counts as
+/// blank goes, and only whole lines: a line of no-break spaces is text, and
+/// the spaces at the end of the last line of words are kept.
 fn trim_blank_lines(text: &str) -> &str {
     let mut rest = text;
     while let Some((line, after)) = rest.split_once('\n') {
@@ -147,7 +149,17 @@ fn trim_blank_lines(text: &str) -> &str {
         }
         rest = after;
     }
-    trim_blanks_end(rest)
+    loop {
+        rest = rest.trim_end_matches('\n');
+        let line_start = rest.rfind('\n').map_or(0, |newline| newline + 1);
+        if !is_blank(&rest[line_start..]) {
+            return rest;
+        }
+        if line_start == 0 {
+            return "";
+        }
+        rest = &rest[..line_start];
+    }
 }
 
 /// The index of the last event of the top-level block that starts at `from`.
