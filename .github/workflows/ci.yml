@@ -33,6 +33,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             pkg-config \
+            xvfb \
             libvulkan-dev \
             mesa-vulkan-drivers \
             libwayland-dev \
@@ -47,9 +48,9 @@ jobs:
             libfontconfig1-dev \
             libfreetype6-dev
 
-      - name: Ensure Rust components
-        run: |
-          rustup component add rustfmt clippy
+      # Installs the version and components named in rust-toolchain.toml.
+      - name: Install Rust toolchain
+        run: rustup toolchain install
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -57,10 +58,80 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
+      # RUSTFLAGS in the environment replaces the rustflags of .cargo/config.toml,
+      # which carry the static C runtime on Windows. So the warnings flag is set
+      # on these two steps only, and never on the release build below.
       - name: Run clippy
         env:
           RUSTFLAGS: "-D warnings"
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Run tests
+      - name: Run tests (Windows)
+        if: runner.os == 'Windows'
+        env:
+          RUSTFLAGS: "-D warnings"
         run: cargo test --workspace
+
+      - name: Run tests (Linux)
+        if: runner.os == 'Linux'
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: xvfb-run -a cargo test --workspace
+
+      - name: Build release program
+        run: cargo build --release -p estel-ui --locked
+
+      - name: Check the Windows program
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $bytes = [System.IO.File]::ReadAllBytes("target/release/estel.exe")
+          $text = [System.Text.Encoding]::Latin1.GetString($bytes)
+          if ($text.IndexOf("vcruntime140", [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            throw "estel.exe depends on the Visual C++ runtime"
+          }
+          $header = [BitConverter]::ToInt32($bytes, 0x3c)
+          $subsystem = [BitConverter]::ToUInt16($bytes, $header + 24 + 68)
+          if ($subsystem -ne 2) {
+            throw "estel.exe is not a windowed program (subsystem $subsystem)"
+          }
+
+      - name: Collect the Windows download
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path estel-windows-x64
+          Copy-Item target/release/estel.exe, LICENSE, crates/estel-assets/fonts/OFL-*.txt -Destination estel-windows-x64
+
+      - name: Upload Windows download
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          name: estel-windows-x64
+          path: estel-windows-x64
+          if-no-files-found: error
+
+      - name: Collect the Linux download
+        if: runner.os == 'Linux'
+        run: |
+          mkdir estel-linux-x64
+          cp target/release/estel LICENSE crates/estel-assets/fonts/OFL-*.txt estel-linux-x64/
+
+      - name: Upload Linux download
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v7
+        with:
+          name: estel-linux-x64
+          path: estel-linux-x64
+          if-no-files-found: error
+
+      # The release program has no driver. This builds the same commit with it,
+      # starts it on a virtual display, reads the window list and closes it.
+      - name: Start and close the program (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cargo build -p estel-ui --features driver --locked
+          printf 'wait 2000\nwindows\nquit\n' > "$RUNNER_TEMP/start-and-close.txt"
+          GPUI_KIT_DRIVER=stdin timeout 120 xvfb-run -a target/debug/estel \
+            < "$RUNNER_TEMP/start-and-close.txt" | tee "$RUNNER_TEMP/replies.txt"
+          grep -q '"windows":\[{' "$RUNNER_TEMP/replies.txt"
