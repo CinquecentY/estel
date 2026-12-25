@@ -6,7 +6,7 @@ use estel_ui::prose::flow::{SceneLayout, layout_scene};
 use estel_ui::prose::frame::{FrameBuilder, FrameRows, PaintItem};
 use estel_ui::prose::layout::{LayoutContext, RowKind, layout_block};
 use estel_ui::prose::typography::{ParagraphStyle, Typography};
-use estel_ui::theme::{Theme, ThemeName};
+use estel_ui::theme::{Theme, ThemeName, Token};
 
 use super::common::{
     Cases, arabic, blocks_of, body_line, facts, hebrew, in_byte_order, text_system, tofu,
@@ -106,7 +106,7 @@ fn a_scene_after_the_first_shows_its_divider_with_two_lines_and_a_title() {
                 height,
                 ..
             } => Some((*x, *y, *width, *height)),
-            PaintItem::Text { .. } => None,
+            PaintItem::Text { .. } | PaintItem::Fill { .. } => None,
         })
         .collect();
     assert_eq!(lines.len(), 2);
@@ -132,7 +132,7 @@ fn a_quote_has_a_rule_over_all_its_rows_at_the_columns_left_edge() {
                 height,
                 ..
             } => Some((*x, *y, *width, *height)),
-            PaintItem::Text { .. } => None,
+            PaintItem::Text { .. } | PaintItem::Fill { .. } => None,
         })
         .collect();
     assert_eq!(rules.len(), 1);
@@ -186,7 +186,7 @@ fn glyph_starts(frame: &FrameRows) -> Vec<Vec<f32>> {
                         .collect(),
                 )
             }
-            PaintItem::Rect { .. } => None,
+            PaintItem::Rect { .. } | PaintItem::Fill { .. } => None,
         })
         .collect()
 }
@@ -243,7 +243,7 @@ fn rows_of_left_to_right_text_are_drawn_exactly_where_they_always_were() {
         .iter()
         .filter_map(|item| match item {
             PaintItem::Text { x, .. } => Some(*x),
-            PaintItem::Rect { .. } => None,
+            PaintItem::Rect { .. } | PaintItem::Fill { .. } => None,
         })
         .collect();
     for (row, x) in frame.rows().iter().zip(drawn) {
@@ -585,4 +585,302 @@ fn an_arabic_letter_mark_before_english_moves_no_row_to_the_right() {
         check_mixed_rows(&mut cases, &text, &WIDTHS);
     }
     cases.finish("an_arabic_letter_mark_before_english_moves_no_row_to_the_right");
+}
+
+// Selection fills and the caret bar.
+
+use estel_ui::prose::nav::Pos;
+use estel_ui::prose::place::Selection;
+
+fn marked(
+    scenes: &[(&str, f32)],
+    theme_name: ThemeName,
+    selection: Option<Selection<Pos>>,
+    caret: Option<Pos>,
+) -> (FrameRows, Vec<estel_ui::prose::layout::BlockLayout>) {
+    let system = text_system();
+    let theme = Theme::new(theme_name);
+    let ctx = LayoutContext {
+        text: &system,
+        typography: &Typography::STANDARD,
+        style: ParagraphStyle::WebSerialBlock,
+        theme: &theme,
+        column: COLUMN,
+    };
+    let mut builder = FrameBuilder::new(&ctx, PANE, 4000.0);
+    builder.mark(selection, caret);
+    let mut layouts = Vec::new();
+    for (slot, (markdown, top)) in scenes.iter().enumerate() {
+        let blocks: Vec<_> = blocks_of(markdown)
+            .iter()
+            .map(|block| Rc::new(layout_block(block, &ctx)))
+            .collect();
+        layouts.extend(blocks.iter().map(|block| (**block).clone()));
+        let scene: SceneLayout =
+            layout_scene(blocks, slot == 0, false, &format!("Scene {slot}"), &ctx);
+        builder.add_scene(slot, *top, &scene);
+    }
+    (builder.finish(), layouts)
+}
+
+fn fills(frame: &FrameRows) -> Vec<(f32, f32, f32, f32)> {
+    frame
+        .items()
+        .iter()
+        .filter_map(|item| match item {
+            PaintItem::Fill {
+                left,
+                top,
+                right,
+                bottom,
+                ..
+            } => Some((*left, *top, *right, *bottom)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn pos(scene: usize, block: usize, byte: usize) -> Pos {
+    Pos::at(scene, block, byte)
+}
+
+const LONG: &str = "The lantern was lit by the old road and she remembered the quiet river, \
+    the bridge and the window that gathered the morning light across the empty field.\n";
+
+#[test]
+fn a_selection_inside_one_row_is_one_fill_the_height_of_the_row() {
+    let (frame, _) = marked(
+        &[("Some words here.\n", 40.0)],
+        ThemeName::SlateDark,
+        Some(Selection {
+            anchor: pos(0, 0, 5),
+            head: pos(0, 0, 10),
+        }),
+        None,
+    );
+    let found = fills(&frame);
+    assert_eq!(found.len(), 1);
+    let row = &frame.rows()[0];
+    let (left, top, right, bottom) = found[0];
+    assert!(left > row.x && right > left && right < row.x + row.width);
+    near(top, row.y);
+    near(bottom, row.y + row.height);
+}
+
+#[test]
+fn a_selection_over_several_rows_has_a_fill_for_each_that_meets_the_next_exactly() {
+    let (frame, _) = marked(
+        &[(LONG, 40.0)],
+        ThemeName::SlateDark,
+        Some(Selection {
+            anchor: pos(0, 0, 20),
+            head: pos(0, 0, 150),
+        }),
+        None,
+    );
+    let found = fills(&frame);
+    assert!(found.len() >= 2, "{found:?}");
+    for pair in found.windows(2) {
+        assert_eq!(pair[0].3, pair[1].1, "the rows meet to the last bit");
+        // At every display scale the edges land on the same device pixel.
+        for scale in [1.0_f32, 1.25, 1.5, 2.0] {
+            assert_eq!((pair[0].3 * scale).round(), (pair[1].1 * scale).round());
+        }
+    }
+    // The first row is filled from the start of the selection and the last to
+    // its end; the rows in between from the start of the row.
+    let rows = frame.rows();
+    assert!(found[0].0 > rows[0].x);
+    near(found[1].0, rows[1].x);
+    assert!(
+        found.last().expect("a fill").2 < rows[found.len() - 1].x + rows[found.len() - 1].width
+    );
+}
+
+#[test]
+fn fills_of_one_selection_never_overlap_and_come_before_the_text() {
+    let (frame, _) = marked(
+        &[
+            (LONG, 40.0),
+            ("Second scene text goes here.\n\nAnd more.\n", 400.0),
+        ],
+        ThemeName::WarmLight,
+        Some(Selection {
+            anchor: pos(0, 0, 3),
+            head: pos(1, 1, 3),
+        }),
+        None,
+    );
+    let found = fills(&frame);
+    for (index, a) in found.iter().enumerate() {
+        for b in &found[index + 1..] {
+            let apart = a.2 <= b.0 || b.2 <= a.0 || a.3 <= b.1 || b.3 <= a.1;
+            assert!(apart, "{a:?} overlaps {b:?}");
+        }
+    }
+    let items = frame.items();
+    let last_fill = items
+        .iter()
+        .rposition(|item| matches!(item, PaintItem::Fill { .. }))
+        .expect("a fill");
+    // The text of the last selected row is the first text after its fills.
+    assert!(matches!(
+        items.get(last_fill + 1),
+        Some(PaintItem::Text { .. })
+    ));
+}
+
+#[test]
+fn nothing_is_filled_between_blocks_for_a_divider_or_for_an_empty_block() {
+    let (frame, _) = marked(
+        &[("First.\n\nSecond.\n", 40.0), ("Third.\n", 300.0)],
+        ThemeName::SlateDark,
+        Some(Selection {
+            anchor: pos(0, 0, 0),
+            head: pos(1, 0, 6),
+        }),
+        None,
+    );
+    let found = fills(&frame);
+    let rows = frame.rows();
+    // One fill for each of the three rows of text and none for the divider row.
+    assert_eq!(found.len(), 3, "{found:?}");
+    for (fill, row) in found
+        .iter()
+        .zip(rows.iter().filter(|row| row.block.is_some()))
+    {
+        near(fill.1, row.y);
+        near(fill.3, row.y + row.height);
+    }
+    // The space between the first two blocks has no fill.
+    assert!(found[0].3 < found[1].1);
+}
+
+#[test]
+fn the_fill_takes_the_selection_colour_of_each_theme() {
+    for name in ThemeName::ALL {
+        let (frame, _) = marked(
+            &[("Words.\n", 40.0)],
+            name,
+            Some(Selection {
+                anchor: pos(0, 0, 0),
+                head: pos(0, 0, 4),
+            }),
+            None,
+        );
+        let color = frame.items().iter().find_map(|item| match item {
+            PaintItem::Fill { color, .. } => Some(*color),
+            _ => None,
+        });
+        let expected = gpui_kit::Hsla::from(Theme::new(name).color(Token::SelectionBg).rgba());
+        assert_eq!(color, Some(expected), "{name:?}");
+    }
+}
+
+#[test]
+fn a_caret_is_a_bar_of_the_designed_size_at_the_baseline_of_its_own_row() {
+    let t = Typography::STANDARD;
+    for (markdown, kind) in [
+        ("Body text of a paragraph.\n", RowKind::Paragraph),
+        ("# A heading\n", RowKind::Heading(1)),
+        ("> A quoted line\n", RowKind::Quote),
+    ] {
+        let (frame, layouts) = marked(
+            &[(markdown, 40.0)],
+            ThemeName::SlateDark,
+            None,
+            Some(pos(0, 0, 2)),
+        );
+        let row = &layouts[0].rows[0];
+        assert_eq!(layouts[0].kind, kind);
+        let bars: Vec<_> = frame
+            .items()
+            .iter()
+            .filter_map(|item| match item {
+                PaintItem::Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                    ..
+                } if *width == t.caret_width => Some((*x, *y, *height)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bars.len(), 1, "{kind:?}");
+        let (x, y, height) = bars[0];
+        near(height, t.caret_height_em * row.size);
+        let line = &row.pieces[0].line;
+        let (ascent, descent) = (f32::from(line.ascent), f32::from(line.descent));
+        let baseline = frame.rows()[0].y + (row.height - ascent - descent) / 2.0 + ascent;
+        near(y, baseline - t.caret_above_baseline_em * row.size);
+        near(y + height, baseline + t.caret_below_baseline_em * row.size);
+        assert!(x > frame.rows()[0].x, "after two letters, not at the start");
+    }
+}
+
+#[test]
+fn the_caret_takes_the_text_colour_of_each_theme() {
+    for name in ThemeName::ALL {
+        let (frame, _) = marked(&[("Words.\n", 40.0)], name, None, Some(pos(0, 0, 0)));
+        let color = frame.items().iter().find_map(|item| match item {
+            PaintItem::Rect { color, .. } => Some(*color),
+            _ => None,
+        });
+        let expected = gpui_kit::Hsla::from(Theme::new(name).color(Token::TextPrimary).rgba());
+        assert_eq!(color, Some(expected), "{name:?}");
+    }
+}
+
+#[test]
+fn the_caret_of_an_empty_row_is_at_its_start_and_the_scene_breaks_at_its_mark() {
+    let block =
+        estel_core::Block::new(estel_core::BlockId(1), estel_core::BlockKind::Paragraph, "");
+    let system = text_system();
+    let theme = Theme::new(ThemeName::SlateDark);
+    let ctx = LayoutContext {
+        text: &system,
+        typography: &Typography::STANDARD,
+        style: ParagraphStyle::BookIndent,
+        theme: &theme,
+        column: COLUMN,
+    };
+    let mut builder = FrameBuilder::new(&ctx, PANE, 4000.0);
+    builder.mark(None, Some(pos(0, 0, 0)));
+    let empty = Rc::new(layout_block(&block, &ctx));
+    let row_x = empty.rows[0].x;
+    let scene = layout_scene(vec![empty], true, false, "S", &ctx);
+    builder.add_scene(0, 40.0, &scene);
+    let frame = builder.finish();
+    let bar = frame
+        .items()
+        .iter()
+        .find_map(|item| match item {
+            PaintItem::Rect { x, .. } => Some(*x),
+            _ => None,
+        })
+        .expect("a caret");
+    near(bar, 100.0 + row_x);
+    assert!(row_x > 0.0, "indented");
+
+    let (frame, _) = marked(
+        &[("Before.\n\n---\n\nAfter.\n", 40.0)],
+        ThemeName::SlateDark,
+        None,
+        Some(pos(0, 1, 0)),
+    );
+    let mark = frame
+        .rows()
+        .iter()
+        .find(|row| row.kind == RowKind::SceneBreak)
+        .expect("a scene break");
+    let bar = frame
+        .items()
+        .iter()
+        .find_map(|item| match item {
+            PaintItem::Rect { x, .. } => Some(*x),
+            _ => None,
+        })
+        .expect("a caret");
+    near(bar, mark.x);
 }

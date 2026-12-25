@@ -154,6 +154,25 @@ impl Element for ProseCanvasElement {
                             paint_strike(window, line, origin, *line_height, strike);
                         }
                     }
+                    PaintItem::Fill {
+                        left,
+                        top,
+                        right,
+                        bottom,
+                        color,
+                    } => {
+                        let scale = window.scale_factor();
+                        let edge = |at: f32| (at * scale).round() / scale;
+                        let (origin_x, origin_y) =
+                            (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+                        window.paint_quad(fill(
+                            Bounds::from_corners(
+                                point(px(edge(origin_x + left)), px(edge(origin_y + top))),
+                                point(px(edge(origin_x + right)), px(edge(origin_y + bottom))),
+                            ),
+                            *color,
+                        ));
+                    }
                     PaintItem::Rect {
                         x,
                         y,

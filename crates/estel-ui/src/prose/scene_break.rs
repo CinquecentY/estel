@@ -16,6 +16,12 @@ use crate::theme::Token;
 /// What is drawn.
 pub(super) const MARK: &str = "* * *";
 
+/// Where the caret of the break's one place is drawn: the left edge of the
+/// mark, from the left edge of the column.
+pub(super) fn place_x(row: &VisualRow) -> f32 {
+    row.x
+}
+
 pub(super) fn layout(ctx: &LayoutContext, body: &Face, gap: f32) -> BlockLayout {
     let face = Face {
         color: token_colour(ctx.theme, Token::TextMuted),
@@ -30,6 +36,7 @@ pub(super) fn layout(ctx: &LayoutContext, body: &Face, gap: f32) -> BlockLayout 
         y: 0.0,
         width,
         height: face.line_height,
+        size: face.size,
         color: face.color,
         pieces: vec![Piece {
             range: 0..0,

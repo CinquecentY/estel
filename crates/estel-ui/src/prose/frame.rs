@@ -7,7 +7,11 @@ use std::rc::Rc;
 use gpui_kit::{Hsla, ShapedLine, SharedString};
 
 use super::flow::SceneLayout;
-use super::layout::{LayoutContext, RowKind, token_colour};
+use super::geometry::RowPoints;
+use super::layout::{LayoutContext, RowKind, VisualRow, token_colour};
+use super::nav::{Pos, row_of};
+use super::place::Selection;
+use super::scene_break;
 use crate::theme::Token;
 
 /// One row of the last frame, in pane coordinates: logical pixels from the
@@ -56,11 +60,22 @@ pub enum PaintItem {
         /// own.
         strikes: Vec<Strike>,
     },
+    /// A thin line or bar: its short side is drawn in whole device pixels, at
+    /// least one.
     Rect {
         x: f32,
         y: f32,
         width: f32,
         height: f32,
+        color: Hsla,
+    },
+    /// A stretch of selection behind text: every edge is moved to the
+    /// nearest device pixel, so stretches that share an edge meet exactly.
+    Fill {
+        left: f32,
+        top: f32,
+        right: f32,
+        bottom: f32,
         color: Hsla,
     },
 }
@@ -97,12 +112,22 @@ impl FrameRows {
     }
 }
 
+/// What the page marks on the text besides the text itself.
+#[derive(Clone, Copy, Default)]
+struct Marks {
+    /// The selection, from its start to its end in the order of the page.
+    selection: Option<(Pos, Pos)>,
+    /// Where the caret bar is drawn, if it is shown.
+    caret: Option<Pos>,
+}
+
 /// Collects the scenes of a frame.
 pub struct FrameBuilder<'a, 'b> {
     ctx: &'b LayoutContext<'a>,
     column_left: f32,
     viewport_height: f32,
     frame: FrameRows,
+    marks: Marks,
 }
 
 impl<'a, 'b> FrameBuilder<'a, 'b> {
@@ -112,7 +137,92 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
             column_left: ((pane_width - ctx.column) / 2.0).max(0.0),
             viewport_height,
             frame: FrameRows::default(),
+            marks: Marks::default(),
         }
+    }
+
+    /// Shows `selection` as a fill behind its text, and `caret` as a bar, in
+    /// the scenes added from now on. Either is left out when none.
+    pub fn mark(&mut self, selection: Option<Selection<Pos>>, caret: Option<Pos>) {
+        self.marks = Marks {
+            selection: selection
+                .filter(|selection| !selection.is_empty())
+                .map(|selection| (selection.start_by(Pos::order), selection.end_by(Pos::order))),
+            caret,
+        };
+    }
+
+    /// The bytes of block `block` of scene `slot` that the selection covers,
+    /// to the end of the block when it goes on.
+    fn selected_in(&self, slot: usize, block: usize) -> Option<Range<usize>> {
+        let (start, end) = self.marks.selection?;
+        let here = (slot, block);
+        if here < (start.scene, start.block) || here > (end.scene, end.block) {
+            return None;
+        }
+        let from = if here == (start.scene, start.block) {
+            start.byte
+        } else {
+            0
+        };
+        let to = if here == (end.scene, end.block) {
+            end.byte
+        } else {
+            usize::MAX
+        };
+        Some(from..to)
+    }
+
+    /// The fills behind the selected text of a row, as stretches from the
+    /// row's top to its bottom.
+    fn fill_row(&mut self, selected: &Range<usize>, row: &VisualRow, top: f32, bottom: f32) {
+        let (from, to) = (
+            selected.start.max(row.range.start),
+            selected.end.min(row.range.end),
+        );
+        if from >= to {
+            return;
+        }
+        let color = token_colour(self.ctx.theme, Token::SelectionBg);
+        for (left, right) in RowPoints::new(row).spans(from, to, self.ctx.column) {
+            self.frame.items.push(PaintItem::Fill {
+                left: self.column_left + left,
+                top,
+                right: self.column_left + right,
+                bottom,
+                color,
+            });
+        }
+    }
+
+    /// The caret bar at `byte` of `row`, whose line box starts `y` from the
+    /// top of the pane. The bar is `caret_height_em` of the row's text size
+    /// tall, from `caret_above_baseline_em` above the baseline of the line;
+    /// a line that has no height of its own gets it centred in the box.
+    fn caret_bar(&mut self, row: &VisualRow, byte: usize, y: f32, scene_break: bool) {
+        let t = self.ctx.typography;
+        let x = if scene_break {
+            scene_break::place_x(row)
+        } else {
+            RowPoints::new(row).caret_x(byte, self.ctx.column)
+        };
+        let height = t.caret_height_em * row.size;
+        let (ascent, descent) = row.pieces.first().map_or((0.0, 0.0), |piece| {
+            (f32::from(piece.line.ascent), f32::from(piece.line.descent))
+        });
+        let top = if ascent + descent > 0.0 {
+            let baseline = y + (row.height - ascent - descent) / 2.0 + ascent;
+            baseline - t.caret_above_baseline_em * row.size
+        } else {
+            y + (row.height - height) / 2.0
+        };
+        self.frame.items.push(PaintItem::Rect {
+            x: self.column_left + x,
+            y: top,
+            width: t.caret_width,
+            height,
+            color: token_colour(self.ctx.theme, Token::TextPrimary),
+        });
     }
 
     fn shows(&self, y: f32, height: f32) -> bool {
@@ -175,10 +285,27 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
                     color: token_colour(self.ctx.theme, Token::BorderStrong),
                 });
             }
+            let selected = self.selected_in(slot, index);
+            let caret = self
+                .marks
+                .caret
+                .filter(|at| (at.scene, at.block) == (slot, index));
+            let caret_row = caret.map(|at| {
+                let ranges: Vec<Range<usize>> =
+                    block.rows.iter().map(|row| row.range.clone()).collect();
+                row_of(&ranges, at.byte, at.upstream)
+            });
             for (row_index, row) in block.rows.iter().enumerate() {
                 let y = block_top + row.y;
                 if !self.shows(y, row.height) {
                     continue;
+                }
+                if let Some(selected) = &selected {
+                    // The same expression for the bottom of one row and the
+                    // top of the next, so that they meet to the last bit.
+                    let top = block_top + row_index as f32 * row.height;
+                    let bottom = block_top + (row_index + 1) as f32 * row.height;
+                    self.fill_row(selected, row, top, bottom);
                 }
                 if row_index == 0
                     && let Some(marker) = &block.marker
@@ -220,6 +347,11 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
                             })
                             .collect(),
                     });
+                }
+                if let (Some(at), Some(shown)) = (caret, caret_row)
+                    && shown == row_index
+                {
+                    self.caret_bar(row, at.byte, y, block.kind == RowKind::SceneBreak);
                 }
             }
         }

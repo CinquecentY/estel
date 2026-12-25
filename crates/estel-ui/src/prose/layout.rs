@@ -77,6 +77,9 @@ pub struct VisualRow {
     pub width: f32,
     /// The height of the row: the block's line height.
     pub height: f32,
+    /// The size of the text of the row's block, which the caret's height and
+    /// its place on the line are measured in.
+    pub size: f32,
     /// The colour the row's text is set in.
     pub color: Hsla,
 }
@@ -314,6 +317,7 @@ fn text_rows(
                 y: rows.len() as f32 * face.line_height,
                 width: cut.width,
                 height: face.line_height,
+                size: face.size,
                 color: face.color,
             });
         }
