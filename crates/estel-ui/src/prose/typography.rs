@@ -123,6 +123,9 @@ typography! {
     caret_below_baseline_em: 0.2, Scale,
     caret_blink_s: 1.06, Scale,
     caret_margin_lines: 1.0, Scale,
+    // The text an input method is still composing
+    composition_underline_width: 1.0, Design,
+    composition_underline_offset_em: 0.1, Scale,
 }
 
 impl Typography {
@@ -260,6 +263,12 @@ mod tests {
     }
 
     #[test]
+    fn the_composition_underline_is_as_thin_as_a_strike_and_a_tenth_of_an_em_below_the_baseline() {
+        assert_eq!(T.composition_underline_width, T.strike_width);
+        assert_eq!(T.composition_underline_offset_em, 0.1);
+    }
+
+    #[test]
     fn the_caret_numbers_are_the_ones_the_design_gives() {
         assert_eq!(T.caret_width, 1.5);
         assert_eq!(T.caret_height_em, 1.15);
@@ -308,6 +317,7 @@ mod tests {
                 "focus_ring_width",
                 "divider_line_width",
                 "caret_width",
+                "composition_underline_width",
             ]
         );
     }
@@ -375,6 +385,8 @@ mod tests {
                 "caret_below_baseline_em" => copy.caret_below_baseline_em += 0.05,
                 "caret_blink_s" => copy.caret_blink_s += 0.1,
                 "caret_margin_lines" => copy.caret_margin_lines += 1.0,
+                "composition_underline_width" => copy.composition_underline_width += 1.0,
+                "composition_underline_offset_em" => copy.composition_underline_offset_em += 0.05,
                 other => panic!("{other} is in the table but this test does not know it"),
             }
             assert_ne!(

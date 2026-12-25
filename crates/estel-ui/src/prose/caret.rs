@@ -178,6 +178,30 @@ impl<'a> LivePage<'a> {
         pos_of(self.session, self.slots, place)
     }
 
+    /// Where the caret bar is drawn at `byte` of a row: its left from the
+    /// column's edge, its top from the top of the pane, its width and height.
+    /// `scene_top` is where the row's scene starts in the pane.
+    pub fn caret_rect(
+        &self,
+        scene: usize,
+        block: usize,
+        row: usize,
+        byte: usize,
+        scene_top: f32,
+    ) -> (f32, f32, f32, f32) {
+        let laid = self.scene(scene);
+        let placed = &laid.blocks[block];
+        let visual = &placed.layout.rows[row];
+        super::frame::caret_rect(
+            self.ctx.typography,
+            visual,
+            byte,
+            scene_top + placed.y + visual.y,
+            self.ctx.column,
+            placed.layout.kind == RowKind::SceneBreak,
+        )
+    }
+
     fn row_points(&self, scene: usize, block: usize, row: usize) -> (RowPoints, bool) {
         let laid = self.scene(scene);
         let layout = &laid.blocks[block].layout;
@@ -317,6 +341,7 @@ impl ProseView {
     /// A caret key: moves the head by `step`, or the whole selection, as the
     /// rules say, and brings the head into view.
     pub fn move_caret(&mut self, step: Step, extend: bool, cx: &mut Context<Self>) {
+        self.finish_composition(cx);
         self.touch_caret(cx);
         let Some(selection) = self.caret.selection else {
             return;
@@ -394,6 +419,7 @@ impl ProseView {
     /// `Ctrl+A`: the scene that holds the caret, or the whole page when that
     /// is selected already.
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.finish_composition(cx);
         self.touch_caret(cx);
         let Some(selection) = self.caret.selection else {
             return;

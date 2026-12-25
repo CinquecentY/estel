@@ -10,6 +10,7 @@ pub mod edit;
 pub mod flow;
 pub mod frame;
 pub mod geometry;
+pub mod ime;
 pub mod layout;
 pub mod nav;
 pub mod paint;

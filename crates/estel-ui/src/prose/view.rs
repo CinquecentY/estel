@@ -227,6 +227,17 @@ pub struct ProseView {
     /// The text system of the window, kept for the keys and the pointer, which
     /// lay scenes out between frames.
     pub(super) text: Option<std::rc::Rc<WindowTextSystem>>,
+    /// The text an input method is composing, if one is.
+    pub(super) composition: Option<super::ime::Composition>,
+    /// The result an input method may still send for text the page finished.
+    pub(super) absorb: Option<super::ime::Absorb>,
+    /// The page refuses text input for a frame or two, so the system ends the
+    /// composition on its side.
+    pub(super) committing: bool,
+    pub(super) committing_frames: u8,
+    /// Where the caret was when the window was last told, so it is told when
+    /// it moves.
+    reported_caret: Option<Selection<super::place::Place>>,
     /// Kept so they end with the view.
     _subscriptions: Vec<Subscription>,
 }
@@ -272,6 +283,11 @@ impl ProseView {
             column: 0.0,
             pane: (0.0, 0.0),
             text: None,
+            composition: None,
+            absorb: None,
+            committing: false,
+            committing_frames: 0,
+            reported_caret: None,
             _subscriptions: vec![watch],
         }
     }
@@ -287,10 +303,14 @@ impl ProseView {
         self._subscriptions
             .push(cx.on_focus_out(&focus, window, |this, _, _, cx| {
                 this.end_drag();
+                this.finish_composition(cx);
                 cx.notify();
             }));
         self._subscriptions
-            .push(cx.observe_window_activation(window, |_, _, cx| {
+            .push(cx.observe_window_activation(window, |this, window, cx| {
+                if !window.is_window_active() {
+                    this.finish_composition(cx);
+                }
                 cx.notify();
             }));
     }
@@ -365,6 +385,12 @@ impl ProseView {
     /// The rows of the last frame, in pane coordinates, top to bottom.
     pub fn rows(&self) -> &[RowGeometry] {
         self.frame.rows()
+    }
+
+    /// What the last frame draws. For tests.
+    #[doc(hidden)]
+    pub fn paint_items(&self) -> &[super::frame::PaintItem] {
+        self.frame.items()
     }
 
     /// The text of the rows of the last frame, one row to a line.
@@ -553,6 +579,7 @@ impl ProseView {
                 .map(|s| s.head)
                 .filter(|_| self.blink.caret_shown()),
         );
+        builder.mark_composition(self.composing_range(session));
         for (slot, top) in visible {
             if !layouts.contains_key(&slot)
                 && let Some(scene) = lay_out_scene(
@@ -598,7 +625,12 @@ impl Render for ProseView {
         );
 
         self.text = Some(text.clone());
+        self.count_frame();
         self.sync_blink(window, cx);
+        if self.reported_caret != self.caret.selection {
+            self.reported_caret = self.caret.selection;
+            window.invalidate_character_coordinates();
+        }
         let ends = self.caret.selection.and_then(|selection| {
             let slots = self.page.slots();
             let selection = Selection {
@@ -615,6 +647,7 @@ impl Render for ProseView {
         });
         let canvas = ProseCanvasElement::new(self.frame.items().to_vec(), ring)
             .pointer(cx.entity())
+            .input(self.focus.clone())
             .test_text(value.clone());
         div()
             .id("prose-editor")

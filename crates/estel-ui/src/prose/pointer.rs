@@ -143,7 +143,7 @@ impl ProseView {
         self.auto_scroll.stop();
     }
 
-    fn hit(&self, x: f32, y: f32) -> Option<Hit> {
+    pub(super) fn hit(&self, x: f32, y: f32) -> Option<Hit> {
         hit_test(&self.page, &self.laid, self.column_left, self.column, x, y)
     }
 
@@ -161,6 +161,7 @@ impl ProseView {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle().clone(), cx);
+        self.finish_composition(cx);
         self.hide_ring();
         self.touch_caret(cx);
         if let Some(hit) = self.hit(x, y) {

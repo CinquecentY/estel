@@ -4,10 +4,10 @@
 use std::panic::Location;
 
 use gpui_kit::{
-    App, BorderStyle, Bounds, ContentMask, DispatchPhase, Element, ElementId, Entity,
-    GlobalElementId, Hsla, InspectorElementId, LayoutId, MouseButton, MouseDownEvent,
-    MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ShapedLine, StrikethroughStyle,
-    Style, TextAlign, Window, fill, outline, point, px, relative,
+    App, BorderStyle, Bounds, ContentMask, DispatchPhase, Element, ElementId, ElementInputHandler,
+    Entity, FocusHandle, GlobalElementId, Hsla, InspectorElementId, LayoutId, MouseButton,
+    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ShapedLine,
+    StrikethroughStyle, Style, TextAlign, Window, fill, outline, point, px, relative,
 };
 
 use super::frame::{PaintItem, Strike};
@@ -84,6 +84,7 @@ pub struct ProseCanvasElement {
     items: Vec<PaintItem>,
     ring: Option<Ring>,
     pointer: Option<Entity<ProseView>>,
+    input: Option<FocusHandle>,
 }
 
 impl ProseCanvasElement {
@@ -92,7 +93,16 @@ impl ProseCanvasElement {
             items,
             ring,
             pointer: None,
+            input: None,
         }
+    }
+
+    /// Makes the page the text input of the window while `focus` has the
+    /// focus: the input method reads and writes through the same view that
+    /// takes the pointer.
+    pub fn input(mut self, focus: FocusHandle) -> Self {
+        self.input = Some(focus);
+        self
     }
 
     /// Hands the left button's presses, moves and releases to `view`, in the
@@ -208,6 +218,9 @@ impl Element for ProseCanvasElement {
         cx: &mut App,
     ) {
         self.listen(bounds, window);
+        if let (Some(view), Some(focus)) = (&self.pointer, &self.input) {
+            window.handle_input(focus, ElementInputHandler::new(bounds, view.clone()), cx);
+        }
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             for item in &self.items {
                 match item {

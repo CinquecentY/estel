@@ -12,6 +12,7 @@ use super::layout::{LayoutContext, RowKind, VisualRow, token_colour};
 use super::nav::{Pos, row_of};
 use super::place::Selection;
 use super::scene_break;
+use super::typography::Typography;
 use crate::theme::Token;
 
 /// One row of the last frame, in pane coordinates: logical pixels from the
@@ -112,13 +113,46 @@ impl FrameRows {
     }
 }
 
+/// The caret bar at `byte` of `row`, whose line box starts `y` from the top of
+/// the pane: its left (from the column's left edge), top, width and height.
+/// The one place that says where a caret is drawn; the input method's
+/// candidate window is put where this says too.
+pub fn caret_rect(
+    typography: &Typography,
+    row: &VisualRow,
+    byte: usize,
+    y: f32,
+    column: f32,
+    scene_break: bool,
+) -> (f32, f32, f32, f32) {
+    let x = if scene_break {
+        scene_break::place_x(row)
+    } else {
+        RowPoints::new(row).caret_x(byte, column)
+    };
+    let height = typography.caret_height_em * row.size;
+    let (ascent, descent) = row.pieces.first().map_or((0.0, 0.0), |piece| {
+        (f32::from(piece.line.ascent), f32::from(piece.line.descent))
+    });
+    let top = if ascent + descent > 0.0 {
+        let baseline = y + (row.height - ascent - descent) / 2.0 + ascent;
+        baseline - typography.caret_above_baseline_em * row.size
+    } else {
+        y + (row.height - height) / 2.0
+    };
+    (x, top, typography.caret_width, height)
+}
+
 /// What the page marks on the text besides the text itself.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct Marks {
     /// The selection, from its start to its end in the order of the page.
     selection: Option<(Pos, Pos)>,
     /// Where the caret bar is drawn, if it is shown.
     caret: Option<Pos>,
+    /// The text an input method is composing: the scene's place on the page,
+    /// the block and the bytes of its text.
+    composing: Option<(usize, usize, Range<usize>)>,
 }
 
 /// Collects the scenes of a frame.
@@ -144,12 +178,49 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
     /// Shows `selection` as a fill behind its text, and `caret` as a bar, in
     /// the scenes added from now on. Either is left out when none.
     pub fn mark(&mut self, selection: Option<Selection<Pos>>, caret: Option<Pos>) {
+        let composing = self.marks.composing.take();
         self.marks = Marks {
+            composing,
             selection: selection
                 .filter(|selection| !selection.is_empty())
                 .map(|selection| (selection.start_by(Pos::order), selection.end_by(Pos::order))),
             caret,
         };
+    }
+
+    /// Underlines the text that is being composed: bytes `range` of block
+    /// `block` of the scene at place `slot`.
+    pub fn mark_composition(&mut self, composing: Option<(usize, usize, Range<usize>)>) {
+        self.marks.composing = composing;
+    }
+
+    /// One thin line under each stretch of the row that holds composed text:
+    /// a tenth of an em below the baseline, never lower than the bottom of the
+    /// row's box.
+    fn underline_row(&mut self, composed: &Range<usize>, row: &VisualRow, y: f32) {
+        let (from, to) = (
+            composed.start.max(row.range.start),
+            composed.end.min(row.range.end),
+        );
+        if from >= to {
+            return;
+        }
+        let t = self.ctx.typography;
+        let (ascent, descent) = row.pieces.first().map_or((0.0, 0.0), |piece| {
+            (f32::from(piece.line.ascent), f32::from(piece.line.descent))
+        });
+        let baseline = y + (row.height - ascent - descent) / 2.0 + ascent;
+        let top = (baseline + t.composition_underline_offset_em * row.size)
+            .min(y + row.height - t.composition_underline_width);
+        for (left, right) in RowPoints::new(row).spans(from, to, self.ctx.column) {
+            self.frame.items.push(PaintItem::Rect {
+                x: self.column_left + left,
+                y: top,
+                width: right - left,
+                height: t.composition_underline_width,
+                color: token_colour(self.ctx.theme, Token::TextPrimary),
+            });
+        }
     }
 
     /// The bytes of block `block` of scene `slot` that the selection covers,
@@ -222,26 +293,18 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
     /// tall, from `caret_above_baseline_em` above the baseline of the line;
     /// a line that has no height of its own gets it centred in the box.
     fn caret_bar(&mut self, row: &VisualRow, byte: usize, y: f32, scene_break: bool) {
-        let t = self.ctx.typography;
-        let x = if scene_break {
-            scene_break::place_x(row)
-        } else {
-            RowPoints::new(row).caret_x(byte, self.ctx.column)
-        };
-        let height = t.caret_height_em * row.size;
-        let (ascent, descent) = row.pieces.first().map_or((0.0, 0.0), |piece| {
-            (f32::from(piece.line.ascent), f32::from(piece.line.descent))
-        });
-        let top = if ascent + descent > 0.0 {
-            let baseline = y + (row.height - ascent - descent) / 2.0 + ascent;
-            baseline - t.caret_above_baseline_em * row.size
-        } else {
-            y + (row.height - height) / 2.0
-        };
+        let (x, top, width, height) = caret_rect(
+            self.ctx.typography,
+            row,
+            byte,
+            y,
+            self.ctx.column,
+            scene_break,
+        );
         self.frame.items.push(PaintItem::Rect {
             x: self.column_left + x,
             y: top,
-            width: t.caret_width,
+            width,
             height,
             color: token_colour(self.ctx.theme, Token::TextPrimary),
         });
@@ -308,6 +371,12 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
                 });
             }
             let selected = self.selected_in(slot, index);
+            let composed = self
+                .marks
+                .composing
+                .as_ref()
+                .filter(|(at_slot, at_block, _)| (*at_slot, *at_block) == (slot, index))
+                .map(|(_, _, range)| range.clone());
             let caret = self
                 .marks
                 .caret
@@ -375,6 +444,9 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
                             })
                             .collect(),
                     });
+                }
+                if let Some(composed) = &composed {
+                    self.underline_row(composed, row, y);
                 }
                 if let (Some(at), Some(shown)) = (caret, caret_row)
                     && shown == row_index

@@ -10,6 +10,7 @@ mod flow;
 mod frame;
 mod generated;
 mod geometry;
+mod ime;
 mod keys;
 mod layout;
 mod nav;

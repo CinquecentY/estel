@@ -130,10 +130,40 @@ pub struct MainWindow {
     session: Entity<WorkspaceSession>,
     prose: Entity<ProseView>,
     focus: FocusHandle,
+    /// A close was refused because changes could not be written. The next
+    /// request closes the window anyway.
+    close_refused: bool,
     _keys: Subscription,
 }
 
 impl MainWindow {
+    /// Ends what an input method is composing, then writes every scene that
+    /// changed. Whatever could not be written is named on standard error and
+    /// stays changed. True when everything is written.
+    fn save_changes(&mut self, cx: &mut Context<Self>) -> bool {
+        self.prose
+            .update(cx, |prose, cx| prose.finish_composition(cx));
+        let failed = self.session.update(cx, |session, _| session.save_dirty());
+        for (_, error) in &failed {
+            eprintln!("estel: {error}");
+        }
+        if failed.is_empty() {
+            self.close_refused = false;
+        }
+        failed.is_empty()
+    }
+
+    /// Whether the window may close: it saves first. If that fails the close
+    /// is refused once, so the writer can see the message and try again, and
+    /// the next request closes the window.
+    fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.save_changes(cx) || self.close_refused {
+            return true;
+        }
+        self.close_refused = true;
+        false
+    }
+
     /// The documents of the folder the window shows.
     pub fn session(&self) -> &Entity<WorkspaceSession> {
         &self.session
@@ -172,9 +202,7 @@ impl Render for MainWindow {
                 });
             }))
             .on_action(cx.listener(|this, _: &SaveAll, _, cx| {
-                for (_, error) in this.session.update(cx, |session, _| session.save_dirty()) {
-                    eprintln!("estel: {error}");
-                }
+                this.save_changes(cx);
             }))
             .size_full()
             .font_family(UI_FONT)
@@ -221,6 +249,7 @@ pub fn open_main_window_styled(
                 session,
                 prose,
                 focus: cx.focus_handle(),
+                close_refused: false,
                 // Tab and Shift+Tab are taken by the window before a view sees
                 // them, so the ring is asked for by watching the keys instead.
                 _keys: cx.observe_keystrokes(|this: &mut MainWindow, event, window, cx| {
@@ -245,6 +274,10 @@ pub fn open_main_window_styled(
                 }
             };
             window.focus(&focus, cx);
+            let closing = view.clone();
+            window.on_window_should_close(cx, move |_, cx| {
+                closing.update(cx, |main, cx| main.may_close(cx))
+            });
             view
         },
     )
