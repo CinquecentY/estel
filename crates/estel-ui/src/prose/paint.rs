@@ -11,6 +11,7 @@ use gpui_kit::{
 };
 
 use super::frame::{PaintItem, Strike};
+use super::typography::Typography;
 use super::view::ProseView;
 
 /// The whole of the room the parent gives, as a fraction of it.
@@ -64,8 +65,7 @@ fn paint_strike(
     // The toolkit rounds a stroke to the nearest device pixel, which makes a
     // one pixel line two pixels thick at 175 %; every other thin line of the
     // page is rounded down, so the strike is asked for in whole device pixels.
-    let scale = window.scale_factor();
-    let thickness = (strike.thickness * scale).floor().max(1.0) / scale;
+    let thickness = Typography::thin_line(strike.thickness, window.scale_factor());
     window.paint_strikethrough(
         point(start, y),
         end - start,

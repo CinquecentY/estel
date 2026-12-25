@@ -887,3 +887,30 @@ fn deleting_a_word_keeps_the_marks_of_the_other_words() {
     assert_eq!(shown(&after), ["p:aa bb "]);
     assert_eq!(after[0].marks(), [marks(0..2, MarkFlags::BOLD)]);
 }
+
+#[test]
+fn a_created_block_never_has_the_revision_of_a_loaded_one_nor_of_another_created_block() {
+    let loaded = Block::new(BlockId(1), BlockKind::Paragraph, "Text");
+    assert_eq!(loaded.rev(), 0);
+    let first = Block::created(BlockId(1), BlockKind::Paragraph, "Text".into(), Vec::new());
+    let second = Block::created(BlockId(1), BlockKind::Paragraph, "Text".into(), Vec::new());
+    assert_ne!(first.rev(), 0);
+    assert_ne!(second.rev(), 0);
+    assert_ne!(first.rev(), second.rev());
+    assert_eq!(
+        first.text(),
+        loaded.text(),
+        "the text is the same, the name is not"
+    );
+}
+
+#[test]
+fn the_virtual_block_has_an_id_no_document_hands_out() {
+    assert_eq!(BlockId::VIRTUAL, BlockId(u64::MAX));
+    let blocks = doc(&["p:a", "p:b"]);
+    assert!(blocks.iter().all(|block| block.id != BlockId::VIRTUAL));
+    // Typing into a scene with no block hands out a real id.
+    let none: Vec<Block> = Vec::new();
+    let after = applied(&none, splice(&none, cs(0, 0), "x", None));
+    assert!(after.iter().all(|block| block.id != BlockId::VIRTUAL));
+}

@@ -59,6 +59,13 @@ macro_rules! typography {
         }
 
         impl Typography {
+    /// A thin line of `logical` pixels on a screen of `scale`, in logical
+    /// pixels that come to whole device pixels: rounded down, never below one
+    /// device pixel, as every other thin line of the page is.
+    pub fn thin_line(logical: f32, scale: f32) -> f32 {
+        (logical * scale).floor().max(1.0) / scale
+    }
+
             /// The values the program uses.
             pub const STANDARD: Typography = Typography { $($field: $value,)* };
 
