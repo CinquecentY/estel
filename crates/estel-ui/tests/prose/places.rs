@@ -102,6 +102,8 @@ struct Seen {
     struck_right_to_left_rows: usize,
     /// Pieces of a row that hold no glyph.
     pieces_without_a_glyph: usize,
+    /// Rows of spaces and controls that draw nothing, and no more.
+    rows_of_spaces: usize,
 }
 
 impl Seen {
@@ -112,6 +114,7 @@ impl Seen {
         self.two_fills_over_a_change += other.two_fills_over_a_change;
         self.struck_right_to_left_rows += other.struck_right_to_left_rows;
         self.pieces_without_a_glyph += other.pieces_without_a_glyph;
+        self.rows_of_spaces += other.rows_of_spaces;
     }
 }
 
@@ -137,7 +140,12 @@ fn struck_in(stretches: &[(&str, bool)]) -> Vec<Range<usize>> {
     }
 }
 
-fn check(stretches: &[(&str, bool)], paragraph_rtl: bool, limit: f32) -> Result<Seen, String> {
+fn check(
+    stretches: &[(&str, bool)],
+    paragraph_rtl: bool,
+    limit: f32,
+    fill_spaces: bool,
+) -> Result<Seen, String> {
     let mut model = model_with(stretches, paragraph_rtl, &|_, c| width_of(c));
     let marks: Vec<usize> = model
         .text
@@ -254,6 +262,10 @@ fn check(stretches: &[(&str, bool)], paragraph_rtl: bool, limit: f32) -> Result<
                     ));
                 }
             }
+            let spaces = row.range.end - shown;
+            if glyphs.is_empty() && spaces > 0 {
+                seen.rows_of_spaces += 1;
+            }
             let pieces: Vec<(Range<usize>, GlyphPoints)> = row
                 .pieces
                 .iter()
@@ -271,6 +283,31 @@ fn check(stretches: &[(&str, bool)], paragraph_rtl: bool, limit: f32) -> Result<
                 "{name}, paragraph rtl {paragraph_rtl}, limit {limit}, row {:?}",
                 row.range
             );
+
+            // A row of nothing that draws but spaces (after controls that
+            // draw nothing, or on its own) holds them in a piece, and every
+            // space is filled in turn from the start of the row.
+            if fill_spaces && glyphs.is_empty() && spaces > 0 {
+                let of_spaces = glyphs_of_row(row, row.range.end);
+                for glyph in &of_spaces {
+                    let want = vec![(glyph.left, glyph.right())];
+                    let got = points.spans(glyph.byte, glyph.byte + 1, WIDE);
+                    if !same_spans(&got, &want) {
+                        wrong.push(format!(
+                            "{what}: the fill of the space at byte {} is {got:?}, not {want:?}",
+                            glyph.byte
+                        ));
+                    }
+                }
+                let want = merged(of_spaces.iter().map(|g| (g.left, g.right())).collect());
+                let got = points.spans(shown, row.range.end, WIDE);
+                if !same_spans(&got, &want) {
+                    wrong.push(format!(
+                        "{what}: the fill of the spaces {shown}..{} is {got:?}, not {want:?}",
+                        row.range.end
+                    ));
+                }
+            }
             let by_byte = |byte: usize| glyphs.iter().find(|glyph| glyph.byte == byte);
             let before_byte = |byte: usize| {
                 let previous = text[..byte].char_indices().next_back()?.0;
@@ -459,6 +496,10 @@ fn check(stretches: &[(&str, bool)], paragraph_rtl: bool, limit: f32) -> Result<
 }
 
 fn run(name: &str, lines: &[Vec<(&str, bool)>]) -> Seen {
+    run_with(name, lines, false)
+}
+
+fn run_with(name: &str, lines: &[Vec<(&str, bool)>], fill_spaces: bool) -> Seen {
     let mut cases = Cases::new();
     let mut seen = Seen::default();
     for stretches in lines {
@@ -466,7 +507,7 @@ fn run(name: &str, lines: &[Vec<(&str, bool)>]) -> Seen {
             for limit in LIMITS {
                 if let Some(more) = cases.case(
                     || format!("{stretches:?}"),
-                    || check(stretches, paragraph_rtl, limit),
+                    || check(stretches, paragraph_rtl, limit, fill_spaces),
                 ) {
                     seen.add(more);
                 }
@@ -615,4 +656,37 @@ fn places_hits_and_fills_are_right_beside_a_mark_that_has_no_glyph_of_its_own() 
         ],
     );
     assert!(seen.pieces_without_a_glyph > 0, "no piece without a glyph");
+}
+
+#[test]
+fn every_space_of_a_row_of_spaces_is_filled() {
+    let seen = run_with(
+        "every_space_of_a_row_of_spaces_is_filled",
+        &[
+            vec![("ab ", false), ("    ", false), ("\u{5d0}\u{5d1} ", true)],
+            vec![
+                ("\u{5d0}\u{5d1}\u{5d2}", true),
+                ("        ", true),
+                ("cd", false),
+            ],
+            vec![
+                ("\u{200f}", true),
+                ("    ", true),
+                ("\u{5d0}\u{5d1}\u{5d2}\u{5d3}", true),
+            ],
+            vec![
+                ("ab\u{200e}    ", false),
+                ("\u{5d0}\u{5d1}\u{5d2}\u{5d3}", true),
+            ],
+            vec![
+                ("\u{5d0}\u{5d1}\u{5d2}\u{5d3}", true),
+                ("\u{200f}  ", true),
+                ("\u{5d0}\u{5d1}", true),
+                ("\u{200e}    ", false),
+                ("xy", false),
+            ],
+        ],
+        true,
+    );
+    assert!(seen.rows_of_spaces > 0, "no row of spaces");
 }

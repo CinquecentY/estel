@@ -615,11 +615,12 @@ fn pieces_of(
             .filter(|&place| range.contains(&drawn.glyphs[place].0))
             .collect();
         // Spaces that hang off the piece's end take room there like any
-        // glyph, so the glyphs of every byte of the piece end it. A piece
-        // that holds none (a mark whose glyph the shaper put with the
-        // character before it, or spaces and nothing else) draws nothing: it
-        // is empty at its own place.
-        let width = match (within.first(), drawn.places(range.start, range.end).last()) {
+        // glyph, so the glyphs of every byte of the piece end it, and a piece
+        // of nothing else but spaces is as wide as they are. A piece that
+        // holds no glyph at all (a mark whose glyph the shaper put with the
+        // character before it) draws nothing: it is empty at its own place.
+        let all = drawn.places(range.start, range.end);
+        let width = match (within.first().or(all.first()), all.last()) {
             (Some(&first), Some(&last)) => drawn.ink(last, first, shift).end,
             _ => shift,
         };
