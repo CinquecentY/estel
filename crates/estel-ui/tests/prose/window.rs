@@ -451,19 +451,26 @@ fn the_page_has_no_motion_and_no_spacing_of_its_own() {
     for file in files {
         let text = std::fs::read_to_string(&file).expect("a source file");
         // The one timer of the page is the caret's blink, in `blink.rs`; no
-        // other file spawns a task or names a timer.
+        // other file starts a task or waits for a time.
         let own = file.ends_with("blink.rs");
         for word in [
             "Animation",
             "with_animation",
             "Transition",
             "request_animation_frame",
-            "cx.spawn",
+            // Any way to start a task or wait for a time: `cx.spawn`,
+            // `window.spawn`, `background_spawn`, `spawn_in`, a timer made with
+            // `.timer(`, an interval or a sleep.
+            "spawn",
             "Timer",
+            ".timer(",
+            "Interval",
+            "interval",
+            "sleep",
             "cursor_style",
             "CursorStyle",
         ] {
-            if own && matches!(word, "cx.spawn" | "Timer") {
+            if own && matches!(word, "spawn" | "Timer" | ".timer(") {
                 continue;
             }
             assert!(!text.contains(word), "{word} in {}", file.display());
