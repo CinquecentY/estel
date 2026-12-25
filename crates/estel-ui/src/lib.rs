@@ -48,6 +48,11 @@ impl MainWindow {
         &self.prose
     }
 
+    /// Starts counting what the frames have to do from nothing.
+    pub fn reset_prose_totals(&mut self) {
+        self.prose.reset_totals();
+    }
+
     fn has_page(&self) -> bool {
         !self.session.multibuffer().slots().is_empty()
     }

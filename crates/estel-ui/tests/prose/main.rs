@@ -6,5 +6,6 @@ mod flow;
 mod frame;
 mod layout;
 mod page;
+mod scroll;
 mod window;
 mod wrap;

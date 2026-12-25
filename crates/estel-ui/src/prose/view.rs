@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
 use estel_workspace::{WorkspaceSession, estimate_scene_height};
 use gpui_kit::{
@@ -30,6 +31,21 @@ pub struct FrameWork {
     pub materialized: Range<usize>,
     /// How many blocks were shaped because the cache did not have them.
     pub blocks_shaped: usize,
+    /// How long laying out the frame took.
+    pub elapsed: Duration,
+}
+
+/// What the frames since the last reset had to do, for measurements.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Totals {
+    pub frames: usize,
+    pub blocks_shaped: usize,
+    /// The most blocks one frame shaped.
+    pub most_blocks_in_a_frame: usize,
+    /// The most scenes one frame had ready.
+    pub most_scenes_in_a_frame: usize,
+    /// The slowest layout of one frame.
+    pub slowest: Duration,
 }
 
 /// The state of the prose page: what was drawn last frame, the layouts kept
@@ -40,6 +56,7 @@ pub struct ProseView {
     last_column: Option<f32>,
     frame: FrameRows,
     work: FrameWork,
+    totals: Totals,
     focus: FocusHandle,
     ring: bool,
 }
@@ -52,6 +69,7 @@ impl ProseView {
             last_column: None,
             frame: FrameRows::default(),
             work: FrameWork::default(),
+            totals: Totals::default(),
             focus: cx.focus_handle().tab_stop(true),
             ring: false,
         }
@@ -83,6 +101,15 @@ impl ProseView {
     /// What the last frame had to lay out.
     pub fn last_work(&self) -> &FrameWork {
         &self.work
+    }
+
+    /// What the frames since the last [`Self::reset_totals`] had to do.
+    pub fn totals(&self) -> &Totals {
+        &self.totals
+    }
+
+    pub fn reset_totals(&mut self) {
+        self.totals = Totals::default();
     }
 
     /// How many laid-out blocks are being kept.
@@ -160,6 +187,7 @@ impl ProseView {
         pane_width: f32,
         pane_height: f32,
     ) -> &FrameWork {
+        let started = Instant::now();
         let typography = Typography::STANDARD;
         let advance = text
             .ch_advance(
@@ -259,6 +287,16 @@ impl ProseView {
         self.frame = builder.finish();
         self.cache.finish_frame();
         self.last_column = Some(column);
+        work.elapsed = started.elapsed();
+        self.totals.frames += 1;
+        self.totals.blocks_shaped += work.blocks_shaped;
+        self.totals.most_blocks_in_a_frame =
+            self.totals.most_blocks_in_a_frame.max(work.blocks_shaped);
+        self.totals.most_scenes_in_a_frame = self
+            .totals
+            .most_scenes_in_a_frame
+            .max(work.materialized.len());
+        self.totals.slowest = self.totals.slowest.max(work.elapsed);
         self.work = work;
         &self.work
     }

@@ -158,6 +158,18 @@ fn a_screen_reader_finds_one_run_for_every_visible_row() {
             value.split('"').next().expect("a closing quote")
         })
         .collect();
+    // The node itself, as a screen reader gets it, not as the test support
+    // reports it.
+    let folder = page
+        .folder
+        .path()
+        .file_name()
+        .expect("a folder name")
+        .to_string_lossy()
+        .into_owned();
+    assert!(tree.contains("\"role\": \"MultilineTextInput\""));
+    assert!(tree.contains(&format!("\"label\": \"{folder}\"")));
+    assert!(tree.contains("\"value\": \"Opening\\nThe first scene begins here.\\nb\\n"));
     let rows = page.rows();
     assert_eq!(runs.len(), rows.len(), "one run to a row");
     for (run, row) in runs.iter().zip(&rows) {
@@ -417,4 +429,124 @@ async fn the_driver_free_window_still_works_with_the_test_platform(cx: &mut Test
         .expect("the main window opens");
     cx.update_window(handle, |_, window, cx| window.render_frame(cx))
         .expect("a frame");
+}
+
+#[test]
+fn a_page_of_every_kind_of_block_shows_all_its_words() {
+    let scene = "Plain **bold** and *italic* and ~~struck~~ words\nafter a forced break.\n\n\
+                 # Heading one\n\n## Heading two\n\n### Heading three\n\n\
+                 > Quoted *words* and **bold** ones.\n\n\
+                 - top bullet\n  - middle bullet\n    - deep bullet\n\n\
+                 Between.\n\n\
+                 100. numbered item\n101. next item\n\n\
+                 ---\n\n\
+                 ```\nlet x = 1;\n```\n\n\
+                 #### Title\n\n\
+                 Setext head\n-----------\n\n\
+                 Last paragraph.\n";
+    let page = open(&[("a.md".to_owned(), scene.to_owned())]);
+    let shown = page.rows_text();
+    let words: Vec<&str> = shown.split_whitespace().collect();
+    assert_eq!(
+        words,
+        [
+            "Plain",
+            "bold",
+            "and",
+            "italic",
+            "and",
+            "struck",
+            "words",
+            "after",
+            "a",
+            "forced",
+            "break.",
+            "Heading",
+            "one",
+            "Heading",
+            "two",
+            "Heading",
+            "three",
+            "Quoted",
+            "words",
+            "and",
+            "bold",
+            "ones.",
+            "top",
+            "bullet",
+            "middle",
+            "bullet",
+            "deep",
+            "bullet",
+            "Between.",
+            "numbered",
+            "item",
+            "next",
+            "item",
+            "*",
+            "*",
+            "*",
+            "```",
+            "let",
+            "x",
+            "=",
+            "1;",
+            "```",
+            "####",
+            "Title",
+            "Setext",
+            "head",
+            "Last",
+            "paragraph."
+        ],
+        "the list markers are drawn beside the rows, so they are not among the words"
+    );
+    let kinds = page.view.read_with(&page.cx, |window, _| {
+        window
+            .prose()
+            .rows()
+            .iter()
+            .map(|row| row.kind)
+            .collect::<Vec<_>>()
+    });
+    use estel_ui::prose::layout::RowKind;
+    assert!(kinds.contains(&RowKind::Heading(1)));
+    assert!(kinds.contains(&RowKind::Heading(2)));
+    assert!(kinds.contains(&RowKind::Heading(3)));
+    let second_level = kinds
+        .iter()
+        .filter(|kind| **kind == RowKind::Heading(2))
+        .count();
+    assert_eq!(second_level, 2, "`## Heading two` and the Setext heading");
+    assert!(kinds.contains(&RowKind::SceneBreak));
+    assert!(kinds.contains(&RowKind::Raw));
+}
+
+#[test]
+fn each_scene_after_the_first_starts_with_its_own_title() {
+    let long = "A very long title that cannot possibly fit on one line of the column however wide \
+                the column is set because it just keeps going and going";
+    let files = vec![
+        ("a.md".to_owned(), "One.\n".to_owned()),
+        (
+            "b.md".to_owned(),
+            "---\ntitle: Chapter Two\n---\nTwo.\n".to_owned(),
+        ),
+        (
+            "c.md".to_owned(),
+            "---\ntitle:   \n---\nThree.\n".to_owned(),
+        ),
+        (
+            "d.md".to_owned(),
+            format!("---\ntitle: {long}\n---\nFour.\n"),
+        ),
+    ];
+    let page = open(&files);
+    let rows = page.rows();
+    let texts: Vec<&str> = rows.iter().map(|row| row.3.as_str()).collect();
+    assert_eq!(texts[..5], ["One.", "Chapter Two", "Two.", "c", "Three."]);
+    assert_eq!(texts.len(), 7, "one row for the long title, not several");
+    assert!(texts[5].ends_with('\u{2026}'), "{:?}", texts[5]);
+    assert!(texts[5].starts_with("A very long title"));
+    assert_eq!(texts[6], "Four.");
 }
