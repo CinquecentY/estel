@@ -22,6 +22,12 @@ pub(super) fn place_x(row: &VisualRow) -> f32 {
     row.x
 }
 
+/// The stretch of the row the drawn mark covers, from the left edge of the
+/// column: what a selection over the break is filled behind.
+pub(super) fn extent(row: &VisualRow) -> (f32, f32) {
+    (row.x, row.x + row.width)
+}
+
 pub(super) fn layout(ctx: &LayoutContext, body: &Face, gap: f32) -> BlockLayout {
     let face = Face {
         color: token_colour(ctx.theme, Token::TextMuted),

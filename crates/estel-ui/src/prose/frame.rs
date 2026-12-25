@@ -175,15 +175,37 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
 
     /// The fills behind the selected text of a row, as stretches from the
     /// row's top to its bottom.
-    fn fill_row(&mut self, selected: &Range<usize>, row: &VisualRow, top: f32, bottom: f32) {
+    fn fill_row(
+        &mut self,
+        selected: &Range<usize>,
+        row: &VisualRow,
+        top: f32,
+        bottom: f32,
+        scene_break: bool,
+    ) {
         let (from, to) = (
             selected.start.max(row.range.start),
             selected.end.min(row.range.end),
         );
+        let color = token_colour(self.ctx.theme, Token::SelectionBg);
+        if scene_break {
+            // A break has no bytes; it is selected when the selection holds
+            // its one place, and then its drawn mark is filled.
+            if selected.start < selected.end {
+                let (left, right) = scene_break::extent(row);
+                self.frame.items.push(PaintItem::Fill {
+                    left: self.column_left + left,
+                    top,
+                    right: self.column_left + right,
+                    bottom,
+                    color,
+                });
+            }
+            return;
+        }
         if from >= to {
             return;
         }
-        let color = token_colour(self.ctx.theme, Token::SelectionBg);
         for (left, right) in RowPoints::new(row).spans(from, to, self.ctx.column) {
             self.frame.items.push(PaintItem::Fill {
                 left: self.column_left + left,
@@ -305,7 +327,13 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
                     // top of the next, so that they meet to the last bit.
                     let top = block_top + row_index as f32 * row.height;
                     let bottom = block_top + (row_index + 1) as f32 * row.height;
-                    self.fill_row(selected, row, top, bottom);
+                    self.fill_row(
+                        selected,
+                        row,
+                        top,
+                        bottom,
+                        block.kind == RowKind::SceneBreak,
+                    );
                 }
                 if row_index == 0
                     && let Some(marker) = &block.marker

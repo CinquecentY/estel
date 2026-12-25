@@ -884,3 +884,84 @@ fn the_caret_of_an_empty_row_is_at_its_start_and_the_scene_breaks_at_its_mark() 
         .expect("a caret");
     near(bar, mark.x);
 }
+
+const WITH_BREAK: &str = "Before the break.\n\n---\n\nAfter the break.\n";
+
+fn break_row(frame: &FrameRows) -> estel_ui::prose::frame::RowGeometry {
+    frame
+        .rows()
+        .iter()
+        .find(|row| row.kind == RowKind::SceneBreak)
+        .expect("a scene break row")
+        .clone()
+}
+
+#[test]
+fn a_selection_over_a_scene_break_fills_the_drawn_mark_for_the_whole_row_pitch() {
+    let (frame, _) = marked(
+        &[(WITH_BREAK, 40.0)],
+        ThemeName::SlateDark,
+        Some(Selection {
+            anchor: pos(0, 0, 3),
+            head: pos(0, 2, 5),
+        }),
+        None,
+    );
+    let row = break_row(&frame);
+    let on_row: Vec<_> = fills(&frame)
+        .into_iter()
+        .filter(|(_, top, _, bottom)| *top >= row.y - 0.01 && *bottom <= row.y + row.height + 0.01)
+        .collect();
+    assert_eq!(on_row.len(), 1, "one fill on the mark's row");
+    let (left, top, right, bottom) = on_row[0];
+    near(left, row.x);
+    near(right, row.x + row.width);
+    near(top, row.y);
+    near(bottom, row.y + row.height);
+    // It is behind the mark, and nothing overlaps.
+    let found = fills(&frame);
+    for (index, a) in found.iter().enumerate() {
+        for b in &found[index + 1..] {
+            let apart = a.2 <= b.0 || b.2 <= a.0 || a.3 <= b.1 || b.3 <= a.1;
+            assert!(apart, "{a:?} overlaps {b:?}");
+        }
+    }
+}
+
+#[test]
+fn a_selection_that_starts_at_the_break_fills_it_and_one_that_ends_at_it_does_not() {
+    let starts = marked(
+        &[(WITH_BREAK, 40.0)],
+        ThemeName::SlateDark,
+        Some(Selection {
+            anchor: pos(0, 1, 0),
+            head: pos(0, 2, 4),
+        }),
+        None,
+    )
+    .0;
+    let row = break_row(&starts);
+    assert!(
+        fills(&starts)
+            .iter()
+            .any(|(left, top, ..)| (*left - row.x).abs() < 0.01 && (*top - row.y).abs() < 0.01),
+        "the mark is filled when the selection starts at it"
+    );
+    let ends = marked(
+        &[(WITH_BREAK, 40.0)],
+        ThemeName::SlateDark,
+        Some(Selection {
+            anchor: pos(0, 0, 3),
+            head: pos(0, 1, 0),
+        }),
+        None,
+    )
+    .0;
+    let row = break_row(&ends);
+    assert!(
+        !fills(&ends)
+            .iter()
+            .any(|(_, top, _, bottom)| *top >= row.y - 0.01 && *bottom <= row.y + row.height + 0.01),
+        "the mark is left out when the selection ends before it"
+    );
+}
