@@ -1,6 +1,7 @@
 //! The scene model: how a scene file's text becomes blocks and back.
 //! No display code lives here.
 
+pub mod edit;
 mod markdown;
 mod scene;
 mod text_breaks;

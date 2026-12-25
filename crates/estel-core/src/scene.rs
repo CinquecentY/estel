@@ -33,6 +33,12 @@ impl From<FrontmatterError> for SceneError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BlockId(pub u64);
 
+impl BlockId {
+    /// The id of the empty paragraph that stands for a scene with no block. It
+    /// is never stored in a scene and no block is ever given it.
+    pub const VIRTUAL: Self = Self(u64::MAX);
+}
+
 /// Bold, italic and strikethrough, any mix of them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MarkFlags(u8);
@@ -49,6 +55,16 @@ impl MarkFlags {
 
     pub fn is_empty(self) -> bool {
         self.0 == 0
+    }
+
+    /// These flags and the ones in `other`.
+    pub fn with(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// These flags without the ones in `other`.
+    pub fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
     }
 }
 
@@ -132,6 +148,15 @@ fn fresh_revision() -> u64 {
 impl Block {
     pub fn new(id: BlockId, kind: BlockKind, text: impl Into<String>) -> Self {
         Self::from_parts(id, kind, text.into(), Vec::new())
+    }
+
+    /// A block that an edit makes. It takes a revision no block has had
+    /// before, so the pair of its id and revision never names two texts, even
+    /// when an id is used again after an undo.
+    pub fn created(id: BlockId, kind: BlockKind, text: String, marks: Vec<Mark>) -> Self {
+        let mut block = Self::from_parts(id, kind, text, marks);
+        block.rev = fresh_revision();
+        block
     }
 
     /// A block with its marks, at revision 0.
