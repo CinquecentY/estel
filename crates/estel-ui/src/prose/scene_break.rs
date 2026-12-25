@@ -14,7 +14,7 @@ use super::wrap::Piece;
 use crate::theme::Token;
 
 /// What is drawn.
-const MARK: &str = "* * *";
+pub(super) const MARK: &str = "* * *";
 
 pub(super) fn layout(ctx: &LayoutContext, body: &Face, gap: f32) -> BlockLayout {
     let face = Face {

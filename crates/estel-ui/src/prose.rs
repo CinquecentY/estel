@@ -3,6 +3,7 @@
 
 pub mod accessibility;
 pub mod cache;
+pub mod copy;
 pub mod flow;
 pub mod frame;
 pub mod geometry;

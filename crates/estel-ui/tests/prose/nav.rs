@@ -656,3 +656,47 @@ fn every_key_on_a_generated_page_lands_on_a_place_that_exists() {
         }
     }
 }
+
+fn copied(page: &Rows, from: Pos, to: Pos) -> String {
+    estel_ui::prose::copy::selected_text(page, from, to)
+}
+
+#[test]
+fn copying_part_of_a_block_gives_those_bytes() {
+    let page = story();
+    assert_eq!(copied(&page, at(0, 0, 2), at(0, 0, 7)), "pha b");
+    assert_eq!(copied(&page, at(0, 0, 4), at(0, 0, 4)), "");
+    // A reversed order is the caller's: the start comes first.
+    assert_eq!(copied(&page, at(0, 0, 7), at(0, 0, 2)), "");
+}
+
+#[test]
+fn copying_blocks_and_scenes_leaves_one_blank_line_between_them() {
+    let page = story();
+    assert_eq!(copied(&page, at(0, 0, 6), at(0, 1, 3)), "beta\n\nTit");
+    // Across a scene edge, the scene break as its mark, a raw block as its
+    // source, and no title or rule of a scene.
+    assert_eq!(
+        copied(&page, at(0, 1, 2), at(1, 2, 8)),
+        "tle\n\none\n\n* * *\n\nraw\nline"
+    );
+}
+
+#[test]
+fn an_empty_block_adds_no_blank_lines_and_a_selection_ending_on_a_break_leaves_it_out() {
+    let page = story();
+    let whole = copied(&page, at(0, 0, 0), page_end(&page).expect("an end"));
+    assert_eq!(
+        whole,
+        "alpha beta\n\nTitle\n\none\n\n* * *\n\nraw\nline two\n\nlast words here"
+    );
+    assert_eq!(copied(&page, at(1, 0, 1), at(1, 1, 0)), "ne");
+    assert_eq!(copied(&page, at(1, 1, 0), at(1, 2, 0)), "* * *");
+}
+
+#[test]
+fn a_selection_that_starts_or_ends_on_an_empty_block_holds_only_the_rest() {
+    let page = story();
+    assert_eq!(copied(&page, at(2, 0, 0), at(2, 1, 4)), "last");
+    assert_eq!(copied(&page, at(1, 2, 4), at(2, 0, 0)), "line two");
+}
