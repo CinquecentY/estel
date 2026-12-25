@@ -248,7 +248,7 @@ impl<'a> Draft<'a> {
             let block = self.new.get(index).or_else(|| self.new.last())?;
             Some(Cursor {
                 block: block.id,
-                byte: byte.min(block.text().len()),
+                byte: ceil(block.text(), byte),
             })
         };
         let (anchor, head) = (cursor(anchor)?, cursor(head)?);
@@ -271,13 +271,26 @@ impl Block {
     }
 }
 
+/// `byte` as a place after an edit: text typed in front of a mark that joins
+/// the letter before it (an accent, a joiner) makes one cluster with it, and
+/// the caret goes to the end of that cluster.
+fn ceil(text: &str, byte: usize) -> usize {
+    if byte >= text.len() {
+        text.len()
+    } else if byte == 0 || crate::text_breaks::grapheme_starts(text).contains(&byte) {
+        byte
+    } else {
+        crate::text_breaks::grapheme_after(text, byte)
+    }
+}
+
 /// `byte` as a place of `text`: on a character and grapheme boundary, not past
 /// the end.
 fn floor(text: &str, byte: usize) -> usize {
     if byte >= text.len() {
         return text.len();
     }
-    if crate::text_breaks::grapheme_starts(text).contains(&byte) {
+    if byte == 0 || crate::text_breaks::grapheme_starts(text).contains(&byte) {
         byte
     } else {
         crate::text_breaks::grapheme_before(text, byte)

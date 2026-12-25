@@ -9,7 +9,7 @@ use estel_io::text::is_blank;
 use crate::scene::{Block, BlockKind, Mark, MarkFlags, SceneDoc, SceneError};
 
 pub(crate) fn document(doc: &SceneDoc) -> Result<String, SceneError> {
-    let body = blocks(&doc.blocks);
+    let body = body(&doc.blocks);
     let mut out = String::new();
     match &doc.frontmatter {
         Some(frontmatter) => {
@@ -36,7 +36,7 @@ pub(crate) fn document(doc: &SceneDoc) -> Result<String, SceneError> {
 
 /// The blocks as text, separated by blank lines. Items of a list are only
 /// separated by a line break.
-pub(crate) fn blocks(blocks: &[Block]) -> String {
+fn body(blocks: &[Block]) -> String {
     let mut parts: Vec<String> = Vec::new();
     let mut index = 0;
     while index < blocks.len() {
@@ -45,23 +45,112 @@ pub(crate) fn blocks(blocks: &[Block]) -> String {
                 .iter()
                 .take_while(|block| matches!(block.kind(), BlockKind::ListItem { .. }))
                 .count();
-            parts.push(list(&blocks[index..index + run], true));
+            let items = list(&blocks[index..index + run], true);
+            if !items.is_empty() {
+                parts.push(items);
+            }
             index += run;
         } else {
             let block = &blocks[index];
-            parts.push(match block.source() {
-                Some(source) => source.to_owned(),
-                None => canonical(block, true),
-            });
+            if block.kind() == BlockKind::RawPassthrough && block.rev() != 0 {
+                // Source text that was edited may now read as other blocks.
+                // It is written the way it reads, so that reading it again
+                // and writing it gives the same file.
+                let source = super::load::trim_blank_lines(block.text());
+                let written = body(&super::load::body_blocks(source));
+                if !written.is_empty() {
+                    parts.push(written);
+                }
+            } else if !is_left_out(block) {
+                parts.push(match block.source() {
+                    Some(source) => source.to_owned(),
+                    None => canonical(block, true),
+                });
+            }
             index += 1;
         }
     }
     parts.join("\n\n")
 }
 
+/// Whether an edit left the block with nothing to write: no words, only
+/// blanks and line breaks. Markdown has no such block, so it is not written.
+/// A block as it was read is always written back as it was.
+fn is_left_out(block: &Block) -> bool {
+    block.rev() != 0
+        && block.kind() != BlockKind::SceneDivider
+        && block
+            .text()
+            .chars()
+            .all(|ch| matches!(ch, ' ' | '\t' | '\n'))
+}
+
+/// The block with the blanks (space and tab) at the edges of each line, and
+/// the line breaks at its ends, taken off, so what is written reads back as
+/// the same text. Marks move with the text they cover. Raw text and scene
+/// breaks are the writer's own and stay as they are.
+fn tidy(block: &Block) -> std::borrow::Cow<'_, Block> {
+    use std::borrow::Cow;
+    let text = block.text();
+    if matches!(
+        block.kind(),
+        BlockKind::RawPassthrough | BlockKind::SceneDivider
+    ) || !(text.contains('\n') || text.starts_with([' ', '\t']) || text.ends_with([' ', '\t']))
+    {
+        return Cow::Borrowed(block);
+    }
+    let blank = |ch: char| ch == ' ' || ch == '\t';
+    // The byte ranges of `text` that are kept, in order.
+    let mut kept: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut offset = 0;
+    for line in text.split('\n') {
+        let lead = line.len() - line.trim_start_matches(blank).len();
+        let trail = line.len() - line.trim_end_matches(blank).len();
+        let (from, to) = if lead == line.len() {
+            (offset, offset)
+        } else {
+            (offset + lead, offset + line.len() - trail)
+        };
+        kept.push(from..to);
+        offset += line.len() + 1;
+    }
+    // Lines are joined by a break; breaks at either end and blank lines go.
+    let mut new_text = String::new();
+    let mut map: Vec<(std::ops::Range<usize>, usize)> = Vec::new();
+    for range in kept.into_iter().filter(|range| !range.is_empty()) {
+        if !new_text.is_empty() {
+            new_text.push('\n');
+        }
+        map.push((range.clone(), new_text.len()));
+        new_text.push_str(&text[range]);
+    }
+    let mut marks: Vec<Mark> = Vec::new();
+    for mark in block.marks() {
+        for (range, start) in &map {
+            let from = mark.range.start.max(range.start);
+            let to = mark.range.end.min(range.end);
+            if from >= to {
+                continue;
+            }
+            let new = start + from - range.start..start + to - range.start;
+            match marks.last_mut() {
+                Some(last) if last.range.end == new.start && last.flags == mark.flags => {
+                    last.range.end = new.end;
+                }
+                _ => marks.push(Mark {
+                    range: new,
+                    flags: mark.flags,
+                }),
+            }
+        }
+    }
+    Cow::Owned(Block::from_parts(block.id, block.kind(), new_text, marks))
+}
+
 /// A block in the serializer's own style. With `check` off the inline text is
 /// not tried against the reader (the reader itself uses it that way).
 pub(crate) fn canonical(block: &Block, check: bool) -> String {
+    let block = &*tidy(block);
     match block.kind() {
         BlockKind::Paragraph => inline(block, false, check),
         BlockKind::Heading(level) => {
@@ -92,6 +181,7 @@ pub(crate) fn canonical(block: &Block, check: bool) -> String {
 /// text of the item above it.
 pub(crate) fn list(items: &[Block], check: bool) -> String {
     let mut content_columns: Vec<usize> = Vec::new();
+    let mut numbers: Vec<Option<u64>> = Vec::new();
     let mut lines: Vec<String> = Vec::new();
     for item in items {
         let BlockKind::ListItem {
@@ -102,8 +192,21 @@ pub(crate) fn list(items: &[Block], check: bool) -> String {
         else {
             continue;
         };
+        if is_left_out(item) {
+            continue;
+        }
+        let item = &*tidy(item);
         let depth = usize::from(depth).min(content_columns.len());
         content_columns.truncate(depth);
+        // Items are numbered the way a reader numbers them: the first of a
+        // list keeps its number and each one after it is one more. A list
+        // inside an item starts at one, because only a list that starts at one
+        // can break into the lines of the item above it.
+        numbers.truncate(depth + 1);
+        numbers.resize(depth + 1, None);
+        let first = if depth == 0 { index } else { 1 };
+        let index = numbers[depth].map_or(first, |last| last + 1);
+        numbers[depth] = Some(index);
         let base = depth
             .checked_sub(1)
             .map_or(0, |parent| content_columns[parent]);
@@ -139,10 +242,22 @@ fn inline(block: &Block, heading: bool, check: bool) -> String {
     if !check || super::load::reads_back(&out, block, heading) {
         return out;
     }
-    // Some mixes of adjacent styles cannot be written in Markdown. The words
-    // matter more than the style, so the style is dropped.
-    let plain = Block::from_parts(block.id, block.kind(), block.text().to_owned(), Vec::new());
-    inline_with_marks(&plain, heading)
+    // Some marks cannot be written in Markdown, such as bold text that ends in
+    // a bracket and goes on in a word. The words matter more than the style,
+    // so a mark that cannot be read back is left out and the others stay.
+    let with = |marks: Vec<Mark>| {
+        Block::from_parts(block.id, block.kind(), block.text().to_owned(), marks)
+    };
+    let mut kept: Vec<Mark> = Vec::new();
+    for mark in block.marks() {
+        let mut trial = kept.clone();
+        trial.push(mark.clone());
+        let candidate = with(trial.clone());
+        if super::load::reads_back(&inline_with_marks(&candidate, heading), &candidate, heading) {
+            kept = trial;
+        }
+    }
+    inline_with_marks(&with(kept), heading)
 }
 
 fn inline_with_marks(block: &Block, heading: bool) -> String {

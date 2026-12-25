@@ -61,7 +61,7 @@ struct Piece {
     marks: Vec<Mark>,
 }
 
-fn body_blocks(body: &str) -> Vec<Block> {
+pub(super) fn body_blocks(body: &str) -> Vec<Block> {
     let events: Vec<_> = Parser::new_ext(body, Options::ENABLE_STRIKETHROUGH)
         .into_offset_iter()
         .collect();
@@ -143,7 +143,7 @@ fn trial_block(piece: &Piece) -> Block {
 }
 
 /// Drops the blank lines in front and behind; see `trim_trailing_blank_lines`.
-fn trim_blank_lines(text: &str) -> &str {
+pub(super) fn trim_blank_lines(text: &str) -> &str {
     let mut rest = text;
     while let Some((line, after)) = rest.split_once('\n') {
         if !is_blank(line) {
