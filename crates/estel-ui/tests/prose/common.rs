@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use gpui_kit::platform::current_platform;
 use gpui_kit::{
-    Font, FontStyle, FontWeight, ShapedLine, SharedString, TextRun, TextSystem, WindowTextSystem,
-    font, px,
+    Font, FontId, FontStyle, FontWeight, GlyphId, LineLayout, ShapedGlyph, ShapedGlyphs,
+    ShapedLine, ShapedRun, SharedString, TextRun, TextSystem, WindowTextSystem, font, point, px,
 };
 
 /// A text system holding the real fonts of the system and the bundled ones.
@@ -189,11 +189,134 @@ pub fn tofu(words: usize) -> String {
     "\u{5c8}\u{5c9}\u{5ca}\u{5cb} \u{5cc}\u{5cd}\u{5ce}\u{5cf} ".repeat(words)
 }
 
-/// Whether the shaper gave the glyphs of `line` in the order of their bytes.
-/// Where it did not, the text has stretches that lie apart on the line.
+/// Whether the glyphs of `line`, listed from left to right, are in the order of
+/// their bytes. Where they are not, the text has stretches that lie apart on
+/// the line. Text systems list right-to-left text in either direction, so the
+/// list is put from left to right first, as the rows are.
 pub fn in_byte_order(line: &ShapedLine) -> bool {
-    line.runs
+    estel_ui::prose::wrap::in_visual_order(line)
+        .runs
         .iter()
         .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.index))
         .is_sorted()
+}
+
+/// A shaped line made by hand: `glyphs` are the byte and the left edge of each
+/// glyph, in the order of the list, in one run of one font. Nothing is shaped,
+/// so it is the same on every machine.
+pub fn hand_made(text: &str, width: f32, glyphs: &[(usize, f32)]) -> ShapedLine {
+    let glyphs = glyphs
+        .iter()
+        .map(|&(index, x)| ShapedGlyph {
+            id: GlyphId(1),
+            position: point(px(x), px(0.0)),
+            index,
+            is_emoji: false,
+        })
+        .collect();
+    let mut line = ShapedLine::default();
+    line.text = SharedString::from(text.to_owned());
+    *line = Arc::new(LineLayout {
+        font_size: px(16.5),
+        width: px(width),
+        ascent: px(14.0),
+        descent: px(4.0),
+        runs: vec![ShapedRun {
+            font_id: FontId(0),
+            glyphs: ShapedGlyphs::from_vec(glyphs),
+        }],
+        len: text.len(),
+    });
+    line
+}
+
+/// `line` with its list of glyphs read backwards, which is how a line of
+/// right-to-left text is listed by the text system of Linux: the first glyph is
+/// the rightmost. Every glyph keeps its byte and its position.
+pub fn listed_backwards(line: &ShapedLine) -> ShapedLine {
+    let runs = line
+        .runs
+        .iter()
+        .rev()
+        .map(|run| {
+            let mut glyphs: Vec<ShapedGlyph> = run.glyphs.iter().cloned().collect();
+            glyphs.reverse();
+            ShapedRun {
+                font_id: run.font_id,
+                glyphs: ShapedGlyphs::from_vec(glyphs),
+            }
+        })
+        .collect();
+    let mut backwards = line.clone();
+    *backwards = Arc::new(LineLayout {
+        font_size: line.font_size,
+        width: line.width(),
+        ascent: line.ascent,
+        descent: line.descent,
+        runs,
+        len: line.len(),
+    });
+    backwards
+}
+
+/// Everything the rows say about what is drawn, one line per piece, for
+/// comparing two sets of rows: ranges, widths, where each piece is, its lines
+/// through struck text and its glyphs by byte and position. The glyphs of a
+/// piece are in the order of their bytes, so that two text systems that list
+/// them differently still agree.
+pub fn describe(rows: &[estel_ui::prose::wrap::Cut]) -> String {
+    let mut text = String::new();
+    for row in rows {
+        text.push_str(&format!("row {:?} width {:?}\n", row.range, row.width));
+        for piece in &row.pieces {
+            let mut glyphs: Vec<(usize, f32, f32)> = piece
+                .line
+                .runs
+                .iter()
+                .flat_map(|run| run.glyphs.iter())
+                .map(|glyph| {
+                    (
+                        glyph.index,
+                        f32::from(glyph.position.x),
+                        f32::from(glyph.position.y),
+                    )
+                })
+                .collect();
+            glyphs.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+            text.push_str(&format!(
+                "  piece {:?} x {:?} shift {:?} strikes {:?} glyphs {glyphs:?}\n",
+                piece.range, piece.x, piece.shift, piece.strikes
+            ));
+        }
+    }
+    text
+}
+
+/// What to know about the shaped lines of `text` to tell how the text system
+/// listed their glyphs, when a test about right-to-left text fails on a
+/// machine nobody can look at: for each line its width and the byte and left
+/// edge of its first glyphs and its last one, in the order of the list.
+pub fn facts(text: &str) -> String {
+    let system = text_system();
+    let lines: Vec<String> = text
+        .split('\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let shaped = body_line(&system, &estel_ui::prose::wrap::text_to_shape(line));
+            let glyphs: Vec<(usize, f32)> = shaped
+                .runs
+                .iter()
+                .flat_map(|run| run.glyphs.iter())
+                .map(|glyph| (glyph.index, f32::from(glyph.position.x).round()))
+                .collect();
+            format!(
+                "{} bytes, width {}, first glyphs (byte, x) {:?}, last {:?}",
+                line.len(),
+                f32::from(shaped.width()).round(),
+                &glyphs[..glyphs.len().min(5)],
+                glyphs.last()
+            )
+        })
+        .collect();
+    format!("[shaped: {}]", lines.join("; "))
 }

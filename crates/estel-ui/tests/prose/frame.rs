@@ -8,7 +8,9 @@ use estel_ui::prose::layout::{LayoutContext, RowKind, layout_block};
 use estel_ui::prose::typography::{ParagraphStyle, Typography};
 use estel_ui::theme::{Theme, ThemeName};
 
-use super::common::{arabic, blocks_of, body_line, hebrew, in_byte_order, text_system, tofu};
+use super::common::{
+    arabic, blocks_of, body_line, facts, hebrew, in_byte_order, text_system, tofu,
+};
 
 const COLUMN: f32 = 700.0;
 const PANE: f32 = 900.0;
@@ -204,11 +206,13 @@ fn wrapped_right_to_left_rows_are_drawn_inside_the_column() {
                 .fold((f32::MAX, f32::MIN), |(a, b), &x| (a.min(x), b.max(x)));
             assert!(
                 first >= 100.0 - 0.01,
-                "{name}: a glyph at {first} is left of the column"
+                "{name}: a glyph at {first} is left of the column {}",
+                facts(&text)
             );
             assert!(
                 last <= 800.0 + 0.01,
-                "{name}: a glyph at {last} is right of the column"
+                "{name}: a glyph at {last} is right of the column {}",
+                facts(&text)
             );
             // What is drawn is where the row says it is.
             near(first, row.x);
@@ -401,7 +405,12 @@ fn check_mixed_rows(text: &str, columns: &[f32]) -> Mixed {
         let block = Block::new(BlockId(1), BlockKind::Paragraph, text.to_owned());
         let layout = layout_block(&block, &ctx);
         let shown: String = layout.rows.iter().map(|row| row.text.as_ref()).collect();
-        assert_eq!(shown, text, "{text:?} at {column}: the rows hold the text");
+        assert_eq!(
+            shown,
+            text,
+            "{text:?} at {column}: the rows hold the text {}",
+            facts(text)
+        );
         for row in &layout.rows {
             pieced += usize::from(row.pieces.len() > 1);
             if row.width > column + 0.01 {
@@ -413,15 +422,17 @@ fn check_mixed_rows(text: &str, columns: &[f32]) -> Mixed {
             for piece in &row.pieces {
                 assert!(
                     piece.shift >= -0.01,
-                    "{text:?} at {column}: the piece {:?} is drawn {} to the right of where it starts",
+                    "{text:?} at {column}: the piece {:?} is drawn {} to the right of where it starts {}",
                     piece.range,
-                    -piece.shift
+                    -piece.shift,
+                    facts(text)
                 );
                 assert!(
                     piece.x >= reached - 0.01,
-                    "{text:?} at {column}: the piece {:?} starts at {} where the one before it reaches {reached}",
+                    "{text:?} at {column}: the piece {:?} starts at {} where the one before it reaches {reached} {}",
                     piece.range,
-                    piece.x
+                    piece.x,
+                    facts(text)
                 );
                 for glyph in piece.line.runs.iter().flat_map(|run| run.glyphs.iter()) {
                     let at = piece.range.start + glyph.index;
@@ -435,8 +446,9 @@ fn check_mixed_rows(text: &str, columns: &[f32]) -> Mixed {
                     let x = piece.x + f32::from(glyph.position.x) - piece.shift;
                     assert!(
                         (-0.01..=column + 0.01).contains(&x),
-                        "{text:?} at {column}: a glyph of {:?} is at {x}",
-                        row.range
+                        "{text:?} at {column}: a glyph of {:?} is at {x} {}",
+                        row.range,
+                        facts(text)
                     );
                     reached = reached.max(x);
                     first_ink = first_ink.min(x);
@@ -444,8 +456,9 @@ fn check_mixed_rows(text: &str, columns: &[f32]) -> Mixed {
             }
             assert!(
                 first_ink == f32::MAX || first_ink.abs() <= FIRST_INK_REACH,
-                "{text:?} at {column}: the text of {:?} starts at {first_ink}, not at the row's origin",
-                row.range
+                "{text:?} at {column}: the text of {:?} starts at {first_ink}, not at the row's origin {}",
+                row.range,
+                facts(text)
             );
         }
     }

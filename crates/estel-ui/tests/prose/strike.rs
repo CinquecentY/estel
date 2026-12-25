@@ -11,7 +11,7 @@ use estel_ui::prose::typography::ParagraphStyle;
 use estel_ui::theme::ThemeName;
 use gpui_kit::AppContext;
 
-use super::common::{arabic, blocks_of, hebrew, tofu};
+use super::common::{arabic, blocks_of, facts, hebrew, tofu};
 use super::page::Page;
 
 /// The widths of the window, in logical pixels, from wider than the column to
@@ -20,11 +20,6 @@ const WIDTHS: [f32; 6] = [1000.0, 500.0, 400.0, 340.0, 300.0, 260.0];
 
 /// Tall enough for every row of the paragraphs below at the narrowest width.
 const HEIGHT: f32 = 4000.0;
-
-/// How far apart the lines through English and through Hebrew may be from the
-/// top of their rows, in logical pixels: the fonts differ in height by about
-/// a pixel.
-const MIDDLE_OF_LETTERS: f32 = 2.0;
 
 /// A glyph narrower than this has no middle worth asking about.
 const WORTH_A_LINE: f32 = 1.0;
@@ -159,15 +154,22 @@ fn check_row(row: &VisualRow, geometry: &RowGeometry, drawn: &Drawn, what: &str)
         .copied()
         .filter(|line| line.y >= geometry.y && line.y < geometry.y + geometry.height)
         .collect();
-    let context = format!(
-        "{what}: row {:?} {:?}, lines {lines:?}",
-        row.range, row.text
-    );
+    // Worked out only when an assertion fails.
+    let context = || {
+        let text: String = drawn.layout.rows.iter().map(|row| &*row.text).collect();
+        format!(
+            "{what}: row {:?} {:?}, lines {lines:?} {}",
+            row.range,
+            row.text,
+            facts(&text)
+        )
+    };
     let struck: Vec<&Glyph> = glyphs.iter().filter(|glyph| glyph.struck).collect();
     if struck.is_empty() {
         assert!(
             lines.is_empty(),
-            "no line in a row without struck text; {context}"
+            "no line in a row without struck text; {}",
+            context()
         );
         return;
     }
@@ -189,11 +191,13 @@ fn check_row(row: &VisualRow, geometry: &RowGeometry, drawn: &Drawn, what: &str)
     for line in &lines {
         assert!(
             line.from >= low - tolerance && line.to <= high + hanging + tolerance,
-            "a line lies within the struck glyphs; {line:?} {context}"
+            "a line lies within the struck glyphs; {line:?} {}",
+            context()
         );
         assert!(
             line.from >= geometry.x - tolerance && line.to <= right + tolerance,
-            "a line lies within the row, so within the column; {line:?} {context}"
+            "a line lies within the row, so within the column; {line:?} {}",
+            context()
         );
     }
     for glyph in glyphs
@@ -210,12 +214,14 @@ fn check_row(row: &VisualRow, geometry: &RowGeometry, drawn: &Drawn, what: &str)
         if glyph.struck {
             assert!(
                 crossed,
-                "a struck glyph has the line through it; {glyph:?} {context}"
+                "a struck glyph has the line through it; {glyph:?} {}",
+                context()
             );
         } else {
             assert!(
                 !inside,
-                "no line through a glyph that is not struck; {glyph:?} {context}"
+                "no line through a glyph that is not struck; {glyph:?} {}",
+                context()
             );
         }
     }
@@ -228,7 +234,11 @@ fn check(markdown: &str, what: &str) {
         for (row, geometry) in drawn.layout.rows.iter().zip(&drawn.rows) {
             check_row(row, geometry, &drawn, &format!("{what} at {width}"));
         }
-        assert!(!drawn.lines.is_empty(), "{what} at {width} has a line");
+        assert!(
+            !drawn.lines.is_empty(),
+            "{what} at {width} has a line {}",
+            facts(markdown)
+        );
     }
 }
 
@@ -362,14 +372,22 @@ fn struck_text_in_a_quote_and_in_a_list_item_has_the_line_where_the_text_is() {
     );
 }
 
-/// How far below the top of its row a line is, and how thick.
-fn place_in_row(drawn: &Drawn, line: &Line) -> (f32, f32) {
-    let row = drawn
+/// How far below the top of its row a line is, how thick it is, and how far
+/// below the top of the row the text system puts the line through text of that
+/// row's font: half way between the middle of the letters and the baseline.
+/// What the font's height is depends on the fonts the machine has for the
+/// letters, so the height is worked out from the row's own line.
+fn place_in_row(drawn: &Drawn, line: &Line) -> (f32, f32, f32) {
+    let at = drawn
         .rows
         .iter()
-        .find(|row| line.y >= row.y && line.y < row.y + row.height)
+        .position(|row| line.y >= row.y && line.y < row.y + row.height)
         .expect("a line is in a row");
-    (line.y - row.y, line.height)
+    let (row, shaped) = (&drawn.rows[at], &drawn.layout.rows[at].pieces[0].line);
+    let (ascent, descent) = (f32::from(shaped.ascent), f32::from(shaped.descent));
+    let padding = (row.height - ascent - descent) / 2.0;
+    let expected = (ascent / 2.0 + (padding + ascent)) / 2.0;
+    (line.y - row.y, line.height, expected)
 }
 
 #[test]
@@ -378,8 +396,8 @@ fn the_line_through_right_to_left_text_is_as_high_and_as_thick_as_through_englis
         "The lantern road was ~~quiet when she remembered the old mill~~ near the lake.",
         1000.0,
     );
-    let (offset, thickness) = place_in_row(&english, &english.lines[0]);
     let pages = [
+        english,
         open(
             &format!(
                 "{}~~{}~~ {}",
@@ -391,16 +409,17 @@ fn the_line_through_right_to_left_text_is_as_high_and_as_thick_as_through_englis
         ),
         open(&format!("~~{}~~", arabic(8).trim_end()), 500.0),
     ];
+    let thickness = pages[0].lines[0].height;
     for page in &pages {
         assert!(!page.lines.is_empty());
+        let tolerance = 1.0 / page.scale + 0.01;
         for line in &page.lines {
-            let (here, thick) = place_in_row(page, line);
+            let (here, thick, expected) = place_in_row(page, line);
             assert_eq!(thick, thickness, "as thick as through English");
-            // The line is where the middle of the letters is, which depends
-            // on the font the line is set in: it is at about the same height.
             assert!(
-                (here - offset).abs() <= MIDDLE_OF_LETTERS,
-                "as high in the row as through English: {here} against {offset}"
+                (here - expected).abs() <= tolerance,
+                "as high in the row as the text system puts it for the font of the row: {here} \
+                 against {expected}"
             );
         }
     }

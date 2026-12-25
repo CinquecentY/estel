@@ -5,17 +5,18 @@
 //! true of every one of them. The seeds are fixed; a failure prints the seed,
 //! the document and what was wrong.
 
+use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
 
 use estel_core::{Block, BlockId, BlockKind, Mark, MarkFlags, grapheme_starts};
 use estel_ui::prose::layout::{BlockLayout, LayoutContext, layout_block};
 use estel_ui::prose::typography::{ParagraphStyle, Typography};
-use estel_ui::prose::wrap::{Piece, rows_of, text_to_shape};
+use estel_ui::prose::wrap::{Piece, in_visual_order, rows_of, text_to_shape};
 use estel_ui::theme::{Theme, ThemeName};
 use gpui_kit::{ShapedLine, WindowTextSystem};
 
-use super::common::{Lcg, body_line, text_system};
+use super::common::{Lcg, body_line, describe, facts, listed_backwards, text_system};
 
 /// A glyph or a line shorter than this is not told from none, in logical
 /// pixels.
@@ -400,9 +401,59 @@ fn pushes(line: &ShapedLine) -> Vec<f32> {
 /// text drawn against the order of its bytes, which a piece cut from the line
 /// cannot show.
 fn check_cuts(system: &WindowTextSystem, line: &str, limit: f32) -> Result<(usize, bool), String> {
-    let shaped = body_line(system, &text_to_shape(line));
+    let listed = body_line(system, &text_to_shape(line));
+    // The text systems list right-to-left text in either direction: the rows
+    // come out the same from the list the system gave and from the list read
+    // the other way round, with and without a struck stretch. A line whose
+    // glyphs hardly move along the list (zero-width characters only) shows no
+    // direction in either list and is left out.
+    let screen = in_visual_order(&listed);
+    let backwards = listed_backwards(&screen);
+    let glyphs_of = |line: &ShapedLine| -> Vec<(usize, f32)> {
+        line.runs
+            .iter()
+            .flat_map(|run| run.glyphs.iter())
+            .map(|glyph| (glyph.index, f32::from(glyph.position.x)))
+            .collect()
+    };
+    let places = glyphs_of(&screen);
+    let rises = places
+        .windows(2)
+        .filter(|pair| pair[1].1 > pair[0].1 + 0.5)
+        .count();
+    let falls = places
+        .windows(2)
+        .filter(|pair| pair[1].1 < pair[0].1 - 0.5)
+        .count();
+    let shows_direction = rises >= 2 && rises > falls;
+    if shows_direction && glyphs_of(&in_visual_order(&backwards)) != places {
+        return Err(format!(
+            "a list of glyphs read the other way round is not put back: {}",
+            facts(line)
+        ));
+    }
+    let boundary = |from: usize| (from..=line.len()).find(|&at| line.is_char_boundary(at));
+    let struck: Vec<Range<usize>> = match (boundary(line.len() / 3), boundary(line.len() * 2 / 3)) {
+        (Some(from), Some(to)) if from < to => std::iter::once(from..to).collect(),
+        _ => Vec::new(),
+    };
+    for struck in [&[][..], &struck] {
+        if !shows_direction {
+            break;
+        }
+        let rows = rows_of(&listed, line, struck, limit, limit);
+        let other = rows_of(&backwards, line, struck, limit, limit);
+        if describe(&rows) != describe(&other) {
+            return Err(format!(
+                "the rows differ when the list of glyphs is read the other way round, struck \
+                 {struck:?}: {}",
+                facts(line)
+            ));
+        }
+    }
+    let shaped = screen;
     let pushes = pushes(&shaped);
-    let rows = rows_of(&shaped, line, &[], limit, limit);
+    let rows = rows_of(&listed, line, &[], limit, limit);
     let (apart_rows, out_of_order) = check_what_is_drawn(&shaped, line, limit, &rows)?;
     let mut total = 0.0;
     for row in &rows {
