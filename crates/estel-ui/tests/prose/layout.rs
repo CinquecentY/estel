@@ -51,14 +51,29 @@ fn font_id(system: &WindowTextSystem, family: &str, weight: f32, italic: bool) -
     system.resolve_font(&font_of(family, weight, italic))
 }
 
-/// The font ids of every run of a row's line.
+/// The fonts a row's line is drawn in, one after the other. A text system may
+/// split a stretch of one font into several runs or not, so neighbours of the
+/// same font count once.
 fn fonts_of(row: &estel_ui::prose::layout::VisualRow) -> Vec<FontId> {
-    row.pieces[0]
+    let mut fonts: Vec<FontId> = row.pieces[0]
         .line
         .runs
         .iter()
         .map(|run| run.font_id)
-        .collect()
+        .collect();
+    fonts.dedup();
+    fonts
+}
+
+/// The font the glyph of the character at `byte` of a row's line is drawn in.
+fn font_at(row: &estel_ui::prose::layout::VisualRow, byte: usize) -> FontId {
+    row.pieces[0]
+        .line
+        .runs
+        .iter()
+        .find(|run| run.glyphs.iter().any(|glyph| glyph.index == byte))
+        .unwrap_or_else(|| panic!("a glyph for byte {byte} of {:?}", row.text))
+        .font_id
 }
 
 #[test]
@@ -250,11 +265,24 @@ fn bold_italic_and_strikethrough_marks_use_the_bundled_cuts() {
     let bold = font_id(&system, "Merriweather", 700.0, false);
     let italic = font_id(&system, "Merriweather", 400.0, true);
     let both = font_id(&system, "Merriweather", 700.0, true);
+    let row = &layout.rows[0];
+    assert_eq!(&*row.pieces[0].line.text, "a b i bi s z");
+    // The font of each character: the struck one is drawn in the cut it would
+    // have without the mark.
+    for (byte, want) in [
+        (0, regular),
+        (2, bold),
+        (4, italic),
+        (6, both),
+        (7, both),
+        (9, regular),
+        (11, regular),
+    ] {
+        assert_eq!(font_at(row, byte), want, "byte {byte}");
+    }
     assert_eq!(
-        fonts_of(&layout.rows[0]),
-        [
-            regular, bold, regular, italic, regular, both, regular, regular, regular
-        ]
+        fonts_of(row),
+        [regular, bold, regular, italic, regular, both, regular]
     );
 }
 
