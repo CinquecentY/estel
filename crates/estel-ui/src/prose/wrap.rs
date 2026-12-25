@@ -9,9 +9,21 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use estel_core::{break_opportunities, grapheme_starts};
-use gpui_kit::{ShapedLine, SharedString};
+use gpui_kit::{LineLayout, ShapedGlyphs, ShapedLine, ShapedRun, SharedString};
+
+/// How far apart two glyphs have to be, in logical pixels, for the direction
+/// of the list they are in to be read from them. Marks drawn over the glyph
+/// next to them differ from it by less.
+const SAME_PLACE: f32 = 0.5;
+
+/// How many times the positions along a list have to fall for it to be listed
+/// from right to left. One fall alone is a glyph drawn to the right of the one
+/// listed after it, as the shaper does with a letter mark; it says nothing
+/// about the direction of the list.
+const FALLS_THAT_SHOW_A_DIRECTION: usize = 2;
 
 /// One stretch of a row that is drawn as one piece of text.
 ///
@@ -98,6 +110,65 @@ pub fn text_to_shape(source: &str) -> Cow<'_, str> {
             .map(|c| replacement(c).unwrap_or(c))
             .collect(),
     )
+}
+
+/// Whether the glyphs of `line` are listed from right to left: the positions
+/// fall along the list more often than they rise.
+fn listed_right_to_left(line: &ShapedLine) -> bool {
+    let mut rising = 0_usize;
+    let mut falling = 0_usize;
+    let mut before: Option<f32> = None;
+    for glyph in line.runs.iter().flat_map(|run| run.glyphs.iter()) {
+        let x = f32::from(glyph.position.x);
+        if let Some(before) = before {
+            if x > before + SAME_PLACE {
+                rising += 1;
+            } else if x < before - SAME_PLACE {
+                falling += 1;
+            }
+        }
+        before = Some(x);
+    }
+    falling >= FALLS_THAT_SHOW_A_DIRECTION && falling > rising
+}
+
+/// `line` with the glyphs of its runs listed from left to right.
+///
+/// The text systems do not list the glyphs of right-to-left text the same way.
+/// One lists them where they are on screen, positions growing along the list;
+/// the other lists them in the order they are read, the whole line mirrored,
+/// positions falling along the list and the first glyph the rightmost. Every
+/// glyph keeps its byte and its position; only the order of the list changes,
+/// and a line whose list already runs from left to right is returned as it is.
+/// What is cut from a line, and how, follows the order of its list, so lines
+/// are put in this order before they are cut.
+pub fn in_visual_order(line: &ShapedLine) -> ShapedLine {
+    if !listed_right_to_left(line) {
+        return line.clone();
+    }
+    let runs = line
+        .runs
+        .iter()
+        .rev()
+        .map(|run| {
+            let mut glyphs = run.glyphs.clone().into_vec();
+            glyphs.reverse();
+            ShapedRun {
+                font_id: run.font_id,
+                glyphs: ShapedGlyphs::from_vec(glyphs),
+            }
+        })
+        .collect();
+    let mut reordered = line.clone();
+    *reordered = Arc::new(LineLayout {
+        font_size: line.font_size,
+        width: line.width(),
+        ascent: line.ascent,
+        descent: line.descent,
+        runs,
+        len: line.len(),
+    });
+    reordered
 }
 
 /// Where the spaces at the end of `text[start..end]` begin. Only U+0020 hangs
@@ -579,9 +650,12 @@ fn pieces_of(
 /// even when that is wider than the limit. A cut is never inside a grapheme
 /// cluster. An empty line is one empty row. The rows follow each other
 /// without a gap in the bytes. `struck` holds the byte ranges of the line that
-/// are struck through, in order and apart. Rows are cut in the order of the bytes, which
-/// for right-to-left text is not the order of the glyphs on screen; every row
-/// still fits its limit and holds whole graphemes.
+/// are struck through, in order and apart. Rows are cut in the order of the
+/// bytes, which for right-to-left text is not the order of the glyphs on
+/// screen; every row still fits its limit and holds whole graphemes. Where the
+/// glyphs of `line` are listed from right to left they are put left to right
+/// first, so a line gives the same rows whichever way its text system lists
+/// right-to-left text.
 pub fn rows_of(
     line: &ShapedLine,
     source: &str,
@@ -607,9 +681,9 @@ pub fn rows_of(
     // A layout that does not cover the text (a shaper that gave up on it) is
     // still cut, as a row of text nobody sees, rather than refused.
     let line = if line.len() == len && line.text.len() == len {
-        line.clone()
+        in_visual_order(line)
     } else {
-        let mut covering = line.clone().with_len(len);
+        let mut covering = in_visual_order(line).with_len(len);
         covering.text = SharedString::from(source.to_owned());
         covering
     };

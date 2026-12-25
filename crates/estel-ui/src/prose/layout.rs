@@ -148,9 +148,11 @@ impl Face {
             underline: None,
             // The page draws the line through struck text itself, from where
             // the glyphs are. A strikethrough as thick as nothing is drawn by
-            // no one, and still sets the struck run apart for the shaper, as
-            // it always did: text is shaped the same whether or not the page
-            // draws the line.
+            // no one. Where the text system splits runs by style it still sets
+            // the struck run apart, as it always did, so that glyphs are
+            // placed exactly as before; a text system that splits them by font
+            // alone places them the same either way. Nothing reads how many
+            // runs a line has.
             strikethrough: flags
                 .contains(MarkFlags::STRIKE)
                 .then(StrikethroughStyle::default),
