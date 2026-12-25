@@ -6,13 +6,44 @@ use std::panic::Location;
 use gpui_kit::{
     App, BorderStyle, Bounds, ContentMask, Element, ElementId, GlobalElementId, Hsla,
     InspectorElementId, LayoutId, Pixels, Style, TextAlign, Window, fill, outline, point, px,
-    relative, size,
+    relative,
 };
 
 use super::frame::PaintItem;
 
 /// The whole of the room the parent gives, as a fraction of it.
 const WHOLE: f32 = 1.0;
+
+/// The least a line is ever drawn: one device pixel.
+const ONE_DEVICE_PIXEL: f32 = 1.0;
+
+/// How thick a thin line is drawn, in whole device pixels: its logical width
+/// times the display scale, rounded down, and never less than one. This is how
+/// a browser draws a border, so a line of 1 px is one device pixel at 1.25 and
+/// a rule of 2 px is two. The line then never lands across two device pixels.
+pub fn line_device_pixels(logical: f32, scale: f32) -> f32 {
+    (logical * scale).floor().max(ONE_DEVICE_PIXEL)
+}
+
+/// The room of a thin line in logical pixels, with every edge on a device
+/// pixel: the short side is [`line_device_pixels`] thick from the device pixel
+/// nearest its start, the long side runs between the device pixels nearest
+/// its ends.
+fn thin_bounds(origin: (f32, f32), size_logical: (f32, f32), scale: f32) -> Bounds<Pixels> {
+    let (x, y) = origin;
+    let (width, height) = size_logical;
+    let edge = |at: f32| (at * scale).round();
+    let (left, top) = (edge(x), edge(y));
+    let (right, bottom) = if width <= height {
+        (left + line_device_pixels(width, scale), edge(y + height))
+    } else {
+        (edge(x + width), top + line_device_pixels(height, scale))
+    };
+    Bounds::from_corners(
+        point(px(left / scale), px(top / scale)),
+        point(px(right.max(left) / scale), px(bottom.max(top) / scale)),
+    )
+}
 
 /// A frame around the pane, drawn just inside its edge.
 #[derive(Clone, Copy)]
@@ -102,9 +133,14 @@ impl Element for ProseCanvasElement {
                         height,
                         color,
                     } => {
-                        let rect = Bounds::new(
-                            bounds.origin + point(px(*x), px(*y)),
-                            size(px(*width), px(*height)),
+                        let scale = window.scale_factor();
+                        let rect = thin_bounds(
+                            (
+                                f32::from(bounds.origin.x) + x,
+                                f32::from(bounds.origin.y) + y,
+                            ),
+                            (*width, *height),
+                            scale,
                         );
                         window.paint_quad(fill(rect, *color));
                     }
@@ -115,7 +151,8 @@ impl Element for ProseCanvasElement {
                 // the ring snaps to the same number of device pixels all
                 // round at any display scale.
                 let mut frame = outline(bounds, ring.color, BorderStyle::Solid);
-                frame.border_widths = px(ring.width).into();
+                let scale = window.scale_factor();
+                frame.border_widths = px(line_device_pixels(ring.width, scale) / scale).into();
                 window.paint_quad(frame);
             }
         });

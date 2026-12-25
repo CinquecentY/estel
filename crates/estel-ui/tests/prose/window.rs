@@ -748,3 +748,55 @@ fn the_editor_value_and_the_screen_reader_runs_hold_the_writers_characters() {
     assert_eq!(tree.matches(written).count(), 2, "{tree}");
     assert_eq!(tree.matches("\"role\": \"TextRun\"").count(), 1);
 }
+
+#[test]
+fn a_style_switch_keeps_the_place_the_writer_was_reading_and_returns_to_it() {
+    let mut page = open(&tall_scenes(4));
+    wheel(&mut page, -9_000.0);
+    let scroll = |page: &Page| {
+        page.view.read_with(&page.cx, |window, cx| {
+            window.prose().read(cx).page().scroll_top()
+        })
+    };
+    let start = scroll(&page);
+    assert!(start > 3_000.0, "the page is well into the middle: {start}");
+    let before = page.rows();
+    let top = |rows: &[(f32, f32, f32, String)]| {
+        rows.iter()
+            .find(|row| row.1 + row.2 > 0.0)
+            .cloned()
+            .expect("a row on the screen")
+    };
+    let first = top(&before);
+    let handle = page.handle;
+
+    page.cx
+        .dispatch_action(handle, SetParagraphStyle(ParagraphStyle::BookIndent));
+    page.frame();
+    let book = top(&page.rows());
+    // The first row of a paragraph is shorter in the Book Indent, so a row
+    // can start a word earlier or later; it is the same stretch of text.
+    assert!(
+        book.3.contains(&first.3) || first.3.contains(&book.3),
+        "the same text is still first on the screen: {:?} and now {:?}",
+        first.3,
+        book.3
+    );
+    assert!(
+        (book.1 - first.1).abs() < 0.5,
+        "and it is where it was: {} and now {}",
+        first.1,
+        book.1
+    );
+    assert_ne!(page.rows(), before, "the page was set again");
+
+    page.cx
+        .dispatch_action(handle, SetParagraphStyle(ParagraphStyle::WebSerialBlock));
+    page.frame();
+    assert!(
+        (scroll(&page) - start).abs() < 0.5,
+        "back to the start: {start} and now {}",
+        scroll(&page)
+    );
+    assert_eq!(page.rows(), before);
+}

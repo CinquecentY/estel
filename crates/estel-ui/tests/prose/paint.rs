@@ -5,7 +5,7 @@
 use estel_ui::prose::layout::RowKind;
 use estel_ui::prose::typography::{ParagraphStyle, Typography};
 use estel_ui::theme::{Theme, ThemeName, Token};
-use gpui_kit::{AppContext, Bounds, Hsla, Quad, Underline, fill};
+use gpui_kit::{AppContext, Bounds, Hsla, Quad, Underline, VisualTestContext, fill};
 
 use super::page::Page;
 
@@ -186,5 +186,100 @@ fn the_focus_ring_is_a_two_pixel_accent_frame_at_the_edge_of_the_pane() {
         ];
         expected.sort_by(|a, b| a.partial_cmp(b).expect("numbers"));
         assert_eq!(found, expected, "the ring in {theme:?}");
+    }
+}
+
+const SCALES: [f32; 4] = [1.0, 1.25, 1.5, 2.0];
+
+/// The device pixels a line of this logical width takes the way a browser
+/// draws a border: rounded down, at least one.
+fn device_pixels(logical: f32, scale: f32) -> f32 {
+    (logical * scale).floor().max(1.0)
+}
+
+fn on_a_device_pixel(value: f32) -> bool {
+    (value - value.round()).abs() < 0.001
+}
+
+fn at_scale(page: &mut Page, scale: f32) {
+    VisualTestContext::from_window(page.handle, &page.cx).simulate_scale_factor_change(scale);
+    page.frame();
+}
+
+#[test]
+fn thin_lines_are_whole_device_pixels_at_every_scale_and_window_width() {
+    let theme = ThemeName::SlateDark;
+    for scale in SCALES {
+        for width in [1536.0, 1000.0, 811.0, 733.0, 600.0, 520.0] {
+            let mut page = Page::open(&files(), theme, ParagraphStyle::WebSerialBlock);
+            at_scale(&mut page, scale);
+            page.resize(width, 900.0);
+            let drawn = quads(&mut page);
+            let rule: Vec<&Quad> = drawn
+                .iter()
+                .filter(|quad| painted_as(quad, colour(theme, Token::BorderStrong)))
+                .collect();
+            assert_eq!(rule.len(), 1, "one quote rule at {scale} and {width}");
+            assert_eq!(
+                rule[0].bounds.size.width.0,
+                device_pixels(2.0, scale),
+                "the rule at {scale} and {width}"
+            );
+            let lines: Vec<&Quad> = drawn
+                .iter()
+                .filter(|quad| painted_as(quad, colour(theme, Token::BorderSubtle)))
+                .collect();
+            assert_eq!(lines.len(), 2, "two divider lines at {scale} and {width}");
+            for line in lines.iter().chain(&rule) {
+                let b = line.bounds;
+                for edge in [b.origin.x.0, b.origin.y.0, b.size.width.0, b.size.height.0] {
+                    assert!(on_a_device_pixel(edge), "{edge} at {scale} and {width}");
+                }
+            }
+            for line in lines {
+                assert_eq!(
+                    line.bounds.size.height.0,
+                    device_pixels(1.0, scale),
+                    "a divider line at {scale} and {width}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_ring_and_the_strikethrough_are_the_same_thickness_as_the_other_thin_lines() {
+    let theme = ThemeName::SlateDark;
+    for scale in SCALES {
+        let mut page = Page::open(&files(), theme, ParagraphStyle::WebSerialBlock);
+        at_scale(&mut page, scale);
+        page.with_window(|window, cx| {
+            use gpui_kit::test::TestWindowExt;
+            window.press("tab", cx);
+        });
+        let accent = colour(theme, Token::AccentPrimary);
+        let ring: Vec<Quad> = quads(&mut page)
+            .into_iter()
+            .filter(|quad| painted_as(quad, accent))
+            .collect();
+        assert!(!ring.is_empty(), "a ring at {scale}");
+        let thick = device_pixels(2.0, scale);
+        for strip in ring {
+            let mask = strip.content_mask.bounds.size;
+            assert_eq!(
+                mask.width.0.min(mask.height.0),
+                thick,
+                "the ring at {scale}"
+            );
+        }
+        let struck = underlines(&mut page);
+        assert!(!struck.is_empty(), "a struck word at {scale}");
+        for line in struck {
+            assert_eq!(
+                line.thickness.0,
+                device_pixels(1.0, scale),
+                "a strike at {scale}"
+            );
+        }
     }
 }
