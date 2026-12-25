@@ -27,6 +27,11 @@ fn every_kind_of_line_end_ends_a_paragraph_and_blank_runs_are_one_end() {
     assert_eq!(plain("a\r\nb"), ["p:a", "p:b"]);
     assert_eq!(plain("a\rb"), ["p:a", "p:b"]);
     assert_eq!(plain("a\u{2028}b\u{2029}c"), ["p:a", "p:b", "p:c"]);
+    // Vertical tab, form feed and next line end a line too: two words are
+    // never glued together.
+    assert_eq!(plain("line\u{85}next"), ["p:line", "p:next"]);
+    assert_eq!(plain("a\u{b}b\u{c}c"), ["p:a", "p:b", "p:c"]);
+    assert_eq!(plain("a\u{85}\u{85}b\r\u{c}c"), ["p:a", "p:b", "p:c"]);
     assert_eq!(plain("a\n\n\n\nb"), ["p:a", "p:b"]);
     assert_eq!(plain("a\n \t \nb\n"), ["p:a", "p:b"]);
     assert_eq!(plain("\n\n a\n\n"), ["p: a"]);
@@ -45,7 +50,7 @@ fn tabs_at_a_line_edge_go_and_inside_a_line_are_one_space() {
 
 #[test]
 fn other_control_characters_go_and_nothing_else_is_touched() {
-    assert_eq!(plain("a\u{0}b\u{7}c\u{1b}d\u{85}e"), ["p:abcde"]);
+    assert_eq!(plain("a\u{0}b\u{7}c\u{1b}d"), ["p:abcd"]);
     assert_eq!(
         plain("caf\u{e9} \u{1F468}\u{200D}\u{1F469} \u{5e9}\u{5dc}"),
         ["p:caf\u{e9} \u{1F468}\u{200D}\u{1F469} \u{5e9}\u{5dc}"]

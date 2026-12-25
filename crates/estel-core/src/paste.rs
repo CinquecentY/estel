@@ -124,7 +124,7 @@ fn line_feeds(text: &str) -> String {
                 }
                 out.push('\n');
             }
-            '\u{2028}' | '\u{2029}' => out.push('\n'),
+            '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}' => out.push('\n'),
             other => out.push(other),
         }
     }
