@@ -726,6 +726,120 @@ fn an_unclosed_fence_after_several_marks_is_damaged_on_the_first_load() {
     }
 }
 
+// What follows a list: the parser's range for a list runs over blank-only
+// lines and over the indentation of the next block, so the source of a list is
+// cut at its last line that holds anything but spaces and tabs.
+
+const LI: BlockKind = BlockKind::ListItem {
+    ordered: false,
+    index: 0,
+    depth: 0,
+};
+
+fn item(ordered: bool, index: u64, depth: u8) -> BlockKind {
+    BlockKind::ListItem {
+        ordered,
+        index,
+        depth,
+    }
+}
+
+#[test]
+fn a_list_stays_a_list_whatever_blank_or_indented_line_follows_it() {
+    let cases: [(&str, Vec<BlockKind>, &str); 8] = [
+        ("- a\n\n c\n", vec![LI, BlockKind::Paragraph], "- a\n\n c\n"),
+        ("- a\n\n \n", vec![LI], "- a\n"),
+        (
+            "- a\n\n\t\n\nnext\n",
+            vec![LI, BlockKind::Paragraph],
+            "- a\n\nnext\n",
+        ),
+        (
+            "- a\n- b\n\n  \n# h\n",
+            vec![LI, item(false, 1, 0), BlockKind::Heading(1)],
+            "- a\n- b\n\n# h\n",
+        ),
+        (
+            "1. a\n\n c\n",
+            vec![item(true, 1, 0), BlockKind::Paragraph],
+            "1. a\n\n c\n",
+        ),
+        (
+            "1. a\n2. b\n \n\t\n  ",
+            vec![item(true, 1, 0), item(true, 2, 0)],
+            "1. a\n2. b\n",
+        ),
+        (
+            "- a\n- b\n \n\t\n  ",
+            vec![LI, item(false, 1, 0)],
+            "- a\n- b\n",
+        ),
+        (
+            "- a\n  - b\n\n c\n",
+            vec![LI, item(false, 0, 1), BlockKind::Paragraph],
+            "- a\n  - b\n\n c\n",
+        ),
+    ];
+    for (text, expected_kinds, saved) in cases {
+        let doc = parse(text);
+        assert_eq!(kinds(&doc), expected_kinds, "{text:?}");
+        saved_as(text, saved);
+    }
+}
+
+#[test]
+fn what_follows_a_list_keeps_its_own_indentation() {
+    for (next, kind) in [
+        (" c", BlockKind::Paragraph),
+        ("  c", BlockKind::Paragraph),
+        (" # h", BlockKind::Heading(1)),
+        (" > q", BlockKind::Blockquote),
+        (" ---", BlockKind::SceneDivider),
+        (" ***", BlockKind::SceneDivider),
+    ] {
+        let text = format!("- a\n\n{next}\n");
+        let doc = parse(&text);
+        // Two spaces or more would continue the item, so that case is one list.
+        if next.starts_with("  ") {
+            assert_eq!(kinds(&doc), [BlockKind::RawPassthrough], "{text:?}");
+        } else {
+            assert_eq!(kinds(&doc), [LI, kind], "{text:?}");
+        }
+        saved_as(&text, &text);
+    }
+}
+
+#[test]
+fn a_list_that_is_not_in_the_canonical_style_is_raw_and_what_follows_is_not() {
+    let doc = parse("* a\n\n c\n");
+    assert_eq!(
+        kinds(&doc),
+        [BlockKind::RawPassthrough, BlockKind::Paragraph]
+    );
+    assert_eq!(doc.blocks[0].text(), "* a");
+    saved_as("* a\n\n c\n", "* a\n\n c\n");
+    // Spaces at the end of an item's last line keep the list as it was written.
+    let doc = parse("- a  \n\n c\n");
+    assert_eq!(
+        kinds(&doc),
+        [BlockKind::RawPassthrough, BlockKind::Paragraph]
+    );
+    assert_eq!(doc.blocks[0].text(), "- a  ");
+    saved_as("- a  \n\n c\n", "- a  \n\n c\n");
+}
+
+#[test]
+fn an_item_with_a_second_paragraph_is_kept_as_one_raw_block() {
+    // The model has no item with more than one paragraph.
+    let text = "- a\n\n  second paragraph of the item\n\nAfter.\n";
+    let doc = parse(text);
+    assert_eq!(
+        kinds(&doc),
+        [BlockKind::RawPassthrough, BlockKind::Paragraph]
+    );
+    saved_as(text, text);
+}
+
 // Reserved keys.
 
 const RESERVED: &str = "---\n\

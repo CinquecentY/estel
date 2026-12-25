@@ -96,8 +96,11 @@ fn body_blocks(body: &str) -> Vec<Block> {
         if !gap.is_empty() {
             push(&mut blocks, raw(gap), None);
         }
-        // Spaces and tabs at the end of the last line are the writer's text.
-        let source = body[line_start..range.end].trim_end_matches('\n');
+        // The parser's end offset can run over blank-only lines and over the
+        // indentation of the next block (a list does), so the source ends at
+        // the last line that holds something. Spaces and tabs at the end of
+        // that line are the writer's text.
+        let source = trim_trailing_blank_lines(&body[line_start..range.end]);
         let is_list = matches!(events[index].0, Event::Start(Tag::List(_)));
         match convert(&events[index..=last]) {
             Some(pieces) if is_list => {
@@ -119,7 +122,7 @@ fn body_blocks(body: &str) -> Vec<Block> {
             None => push(&mut blocks, raw(source), None),
         }
         previous_was_list = is_list;
-        covered = covered.max(range.end);
+        covered = line_start + source.len();
         index = last + 1;
     }
     let tail = trim_blank_lines(&body[covered..]);
@@ -139,9 +142,7 @@ fn trial_block(piece: &Piece) -> Block {
     )
 }
 
-/// Drops the blank lines in front and behind. Only what Markdown counts as
-/// blank goes, and only whole lines: a line of no-break spaces is text, and
-/// the spaces at the end of the last line of words are kept.
+/// Drops the blank lines in front and behind; see `trim_trailing_blank_lines`.
 fn trim_blank_lines(text: &str) -> &str {
     let mut rest = text;
     while let Some((line, after)) = rest.split_once('\n') {
@@ -150,6 +151,15 @@ fn trim_blank_lines(text: &str) -> &str {
         }
         rest = after;
     }
+    trim_trailing_blank_lines(rest)
+}
+
+/// Drops the blank lines at the end, and the line end of the last line that
+/// holds something. Only what Markdown counts as blank goes, and only whole
+/// lines: a line of no-break spaces is text, and the spaces at the end of the
+/// last line of words are kept.
+fn trim_trailing_blank_lines(text: &str) -> &str {
+    let mut rest = text;
     loop {
         rest = rest.trim_end_matches('\n');
         let line_start = rest.rfind('\n').map_or(0, |newline| newline + 1);
