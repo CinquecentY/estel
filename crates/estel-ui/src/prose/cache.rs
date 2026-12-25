@@ -56,6 +56,11 @@ impl LayoutCache {
         self.entries.retain(|key, _| used.contains(key));
     }
 
+    /// The layouts held, in no order.
+    pub fn layouts(&self) -> Vec<Rc<BlockLayout>> {
+        self.entries.values().cloned().collect()
+    }
+
     pub fn len(&self) -> usize {
         self.entries.len()
     }

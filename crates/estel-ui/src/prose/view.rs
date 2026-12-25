@@ -176,9 +176,17 @@ impl ProseView {
         self.frame.rows_text()
     }
 
-    /// How many laid-out blocks are being kept.
+    /// How many laid-out blocks are being kept. For tests.
+    #[doc(hidden)]
     pub fn cached_blocks(&self) -> usize {
         self.cache.len()
+    }
+
+    /// The laid-out blocks being kept, so a test can tell a layout that was
+    /// kept from one that was made again. For tests.
+    #[doc(hidden)]
+    pub fn cached_layouts(&self) -> Vec<std::rc::Rc<super::layout::BlockLayout>> {
+        self.cache.layouts()
     }
 
     /// Whether the focus ring is asked for. It shows only while the page also

@@ -8,7 +8,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
 
-use estel_core::{Block, BlockId, BlockKind, grapheme_starts};
+use estel_core::{Block, BlockId, BlockKind, Mark, MarkFlags, grapheme_starts};
 use estel_ui::prose::layout::{BlockLayout, LayoutContext, layout_block};
 use estel_ui::prose::typography::{ParagraphStyle, Typography};
 use estel_ui::prose::wrap::{rows_of, text_to_shape};
@@ -326,6 +326,7 @@ fn check_cuts(system: &WindowTextSystem, line: &str, limit: f32) -> Result<(), S
         }
         total += all;
     }
+    check_fill(line, limit, &pushes, &rows)?;
     if (total - f32::from(shaped.width())).abs() > 0.05 {
         return Err(format!(
             "the rows take {total} together but the line is {} wide",
@@ -335,6 +336,100 @@ fn check_cuts(system: &WindowTextSystem, line: &str, limit: f32) -> Result<(), S
     Ok(())
 }
 
+/// A row is as full as it can be: it ends at the last place the line may be
+/// cut at that still fits, or, when no such place fits, at the last grapheme
+/// that does. Where a candidate fits is worked out from the glyphs of the whole
+/// line, not from the search that chose the rows.
+fn check_fill(
+    line: &str,
+    limit: f32,
+    pushes: &[f32],
+    rows: &[estel_ui::prose::wrap::Cut],
+) -> Result<(), String> {
+    let breaks = estel_core::break_opportunities(line);
+    let graphemes = grapheme_starts(line);
+    let mut up_to = vec![0.0_f32];
+    for push in &pushes[..line.len()] {
+        up_to.push(up_to[up_to.len() - 1] + push);
+    }
+    let width = |from: usize, to: usize| -> f32 {
+        let shown = from + line[from..to].trim_end_matches(' ').len();
+        up_to[shown] - up_to[from]
+    };
+    // What clearly fits: a margin keeps float rounding out of it.
+    let fits = |from: usize, to: usize| width(from, to) <= limit - 0.01;
+    for row in rows {
+        let (start, end) = (row.range.start, row.range.end);
+        if end >= line.len() {
+            continue;
+        }
+        let later_break = breaks.iter().any(|&at| at > end && fits(start, at));
+        let later_grapheme = graphemes.iter().any(|&at| at > end && fits(start, at));
+        let some_break_fits = breaks.iter().any(|&at| at > start && fits(start, at));
+        if later_break {
+            return Err(format!(
+                "the row {:?} ends before a later place to cut that still fits",
+                row.range
+            ));
+        }
+        if !some_break_fits && later_grapheme {
+            return Err(format!(
+                "the row {:?} ends before a later grapheme that still fits",
+                row.range
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn lay_out(
+    system: &WindowTextSystem,
+    theme: &Theme,
+    block: &Block,
+    style: ParagraphStyle,
+    column: f32,
+    context: &str,
+) -> BlockLayout {
+    let laid_out = catch_unwind(AssertUnwindSafe(|| {
+        layout_block(
+            block,
+            &LayoutContext {
+                text: system,
+                typography: &Typography::STANDARD,
+                style,
+                theme,
+                column,
+            },
+        )
+    }));
+    match laid_out {
+        Ok(layout) => layout,
+        Err(_) => panic!("{context}: laying out panicked"),
+    }
+}
+
+/// Marks that follow the rows of a layout: one row bold, the next italic, the
+/// next plain, so that each mark begins and ends at a cut between rows.
+fn marks_on_the_cuts(layout: &BlockLayout) -> Vec<Mark> {
+    layout
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| !row.range.is_empty())
+        .filter_map(|(index, row)| {
+            match index % 3 {
+                0 => Some(MarkFlags::BOLD),
+                1 => Some(MarkFlags::ITALIC),
+                _ => None,
+            }
+            .map(|flags| Mark {
+                range: row.range.clone(),
+                flags,
+            })
+        })
+        .collect()
+}
+
 #[test]
 fn generated_text_always_wraps_into_rows_that_tile_fit_and_cut_at_graphemes() {
     let system = text_system();
@@ -342,6 +437,7 @@ fn generated_text_always_wraps_into_rows_that_tile_fit_and_cut_at_graphemes() {
     let started = Instant::now();
     let mut documents = 0;
     let mut rows = 0;
+    let mut marked_rows = 0;
     for seed in SEEDS {
         let mut random = Lcg(seed);
         for n in 0..DOCUMENTS_PER_SEED {
@@ -357,29 +453,25 @@ fn generated_text_always_wraps_into_rows_that_tile_fit_and_cut_at_graphemes() {
                 ParagraphStyle::BookIndent
             };
             let column = COLUMNS[random.next(COLUMNS.len())];
-            let block = Block::new(BlockId(1), kind, text.clone());
-            let laid_out = catch_unwind(AssertUnwindSafe(|| {
-                layout_block(
-                    &block,
-                    &LayoutContext {
-                        text: &system,
-                        typography: &Typography::STANDARD,
-                        style,
-                        theme: &theme,
-                        column,
-                    },
-                )
-            }));
-            let layout = match laid_out {
-                Ok(layout) => layout,
-                Err(_) => panic!(
-                    "seed {seed}, document {n}: laying out panicked; kind {kind:?}, style {style:?}, column {column}, text {text:?}"
-                ),
-            };
+            let mut block = Block::new(BlockId(1), kind, text.clone());
+            let context = format!(
+                "seed {seed}, document {n}: kind {kind:?}, style {style:?}, column {column}, text {text:?}"
+            );
+            let layout = lay_out(&system, &theme, &block, style, column, &context);
             if let Err(wrong) = check(&layout, &text, style, kind, column) {
-                panic!(
-                    "seed {seed}, document {n}: {wrong}; kind {kind:?}, style {style:?}, column {column}, text {text:?}"
-                );
+                panic!("{context}: {wrong}");
+            }
+            // The same text again with bold and italic marks that start and end
+            // exactly where the rows were cut.
+            if n % 2 == 0 {
+                let marks = marks_on_the_cuts(&layout);
+                block.set_text(text.clone(), marks.clone());
+                let context = format!("{context}, marks {marks:?}");
+                let marked = lay_out(&system, &theme, &block, style, column, &context);
+                if let Err(wrong) = check(&marked, &text, style, kind, column) {
+                    panic!("{context}: {wrong}");
+                }
+                marked_rows += marked.rows.len();
             }
             for line in text.split('\n').filter(|line| !line.is_empty()) {
                 if let Err(wrong) = check_cuts(&system, line, column) {
@@ -391,7 +483,7 @@ fn generated_text_always_wraps_into_rows_that_tile_fit_and_cut_at_graphemes() {
         }
     }
     println!(
-        "{documents} generated documents, {rows} rows, {:?}",
+        "{documents} generated documents, {rows} rows, {marked_rows} rows again with marks, {:?}",
         started.elapsed()
     );
 }

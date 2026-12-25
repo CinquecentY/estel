@@ -1,11 +1,16 @@
 //! The page in a window: where its rows are, what the editor node says about
 //! them, how the wheel moves it and when the focus ring is asked for.
 
+use std::rc::Rc;
+
+use estel_ui::prose::layout::RowKind;
 use estel_ui::prose::typography::{ParagraphStyle, Typography};
-use estel_ui::theme::ThemeName;
+use estel_ui::theme::{Theme, ThemeName, Token};
 use estel_ui::{SetParagraphStyle, SetTheme};
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{AppContext, Role, ScrollDelta, TestAppContext, VisualTestContext, font, point, px};
+use gpui_kit::{
+    AppContext, Hsla, Role, ScrollDelta, TestAppContext, VisualTestContext, font, point, px,
+};
 
 use super::page::Page;
 
@@ -207,16 +212,24 @@ fn a_frame_at_the_same_place_keeps_what_it_held_and_draws_the_same() {
     let mut page = open(&three_scenes());
     let kept = |page: &Page| {
         page.view.read_with(&page.cx, |window, cx| {
-            window.prose().read(cx).cached_blocks()
+            window.prose().read(cx).cached_layouts()
         })
     };
     let (before, rows) = (kept(&page), page.rows());
+    assert_eq!(before.len(), 4);
+    // Asking for the theme it already has draws the page again.
+    let handle = page.handle;
+    page.cx
+        .dispatch_action(handle, SetTheme(ThemeName::SlateDark));
     page.frame();
-    assert_eq!(
-        kept(&page),
-        before,
-        "nothing changed, so nothing is added or dropped"
-    );
+    let after = kept(&page);
+    assert_eq!(after.len(), before.len());
+    for layout in &before {
+        assert!(
+            after.iter().any(|kept| Rc::ptr_eq(kept, layout)),
+            "a layout was made again that the frame already held"
+        );
+    }
     assert_eq!(page.rows(), rows);
 }
 
@@ -225,15 +238,40 @@ fn another_theme_is_shaped_again_and_keeps_the_rows() {
     let mut page = open(&three_scenes());
     let before = page.rows();
     let handle = page.handle;
+    let state = |page: &Page| {
+        page.view.read_with(&page.cx, |window, cx| {
+            let prose = window.prose().read(cx);
+            (
+                prose.cached_layouts(),
+                prose.rows().iter().map(|row| row.color).collect::<Vec<_>>(),
+            )
+        })
+    };
+    let (old_layouts, old_colours) = state(&page);
     page.cx
         .dispatch_action(handle, SetTheme(ThemeName::WarmLight));
-    let kept = page.view.read_with(&page.cx, |window, cx| {
-        window.prose().read(cx).cached_blocks()
+    let (layouts, colours) = state(&page);
+    assert_eq!(layouts.len(), 4, "the old layouts are not kept");
+    for layout in &old_layouts {
+        assert!(
+            !layouts.iter().any(|new| Rc::ptr_eq(new, layout)),
+            "a colour is part of a layout, so every block is laid out again"
+        );
+    }
+    // A stale layout would still carry the old theme's colour.
+    let want = |token| Hsla::from(Theme::new(ThemeName::WarmLight).color(token).rgba());
+    assert_ne!(colours, old_colours);
+    let rows = page.view.read_with(&page.cx, |window, cx| {
+        window.prose().read(cx).rows().to_vec()
     });
-    assert_eq!(
-        kept, 4,
-        "every block is laid out again, for a colour is part of a layout, and the old ones are not kept"
-    );
+    for row in &rows {
+        let token = match row.kind {
+            RowKind::SceneDivider => Token::TextSecondary,
+            RowKind::SceneBreak => Token::TextMuted,
+            _ => Token::TextPrimary,
+        };
+        assert_eq!(row.color, want(token), "{row:?}");
+    }
     assert_eq!(page.rows(), before);
 }
 
