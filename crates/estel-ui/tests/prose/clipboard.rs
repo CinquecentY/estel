@@ -134,6 +134,10 @@ fn copying_the_whole_page_needs_no_layout_of_the_scenes_it_passes_over() {
     let clipboard = with_clipboard(&mut page);
     let before = made(&page);
     assert!(
+        before > 0,
+        "the first frame lays out the page, so the counter moves"
+    );
+    assert!(
         before < 120 * 6 / 4,
         "only the scenes on screen are laid out: {before}"
     );
@@ -158,6 +162,10 @@ fn selecting_and_jumping_across_the_page_lays_out_only_the_scene_it_lands_in() {
     assert_eq!(made(&page), before, "select all laid out scenes");
     key(&mut page, "ctrl-end");
     let after_end = made(&page);
+    assert!(
+        after_end > before,
+        "a jump to the far end lays out the scenes there, so the counter moves"
+    );
     assert!(
         after_end <= before + SCREEN,
         "a jump to the end laid out {} blocks",
