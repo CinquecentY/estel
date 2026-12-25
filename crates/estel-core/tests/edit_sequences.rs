@@ -1,12 +1,27 @@
 //! Random sequences of every editing key on generated scenes, then the scene
 //! is written and read back.
 //!
-//! What may differ after a reload is a closed list: blanks (space and tab) at
-//! line or block edges, a trailing line break, empty blocks, a raw block read
-//! back as the blocks it reads as, marks on blank characters, and the numbers
-//! and depths of list items that followed an empty item that is not written.
-//! Nothing else may. The generator is deterministic; a failure prints the seed
-//! and the document so it can be repeated.
+//! After every key the blocks the key did not touch are compared with the
+//! blocks before it. After the last key the scene is written, read back and
+//! written again; the second file must be the first, and the blocks read back
+//! must be what the writer was asked for, except for this closed list of
+//! differences, and nothing else:
+//!
+//! 1. blanks (space and tab) at the edge of a line or block;
+//! 2. a line break at the end of a block;
+//! 3. a block with nothing in it but blanks and line breaks that is not a
+//!    list item (it is not written);
+//! 4. a raw block that was edited, which reads back as the blocks it reads as;
+//! 5. a mark on a blank character;
+//! 6. a mark on punctuation at the edge of a marked run where Markdown cannot
+//!    open or close it;
+//! 7. a closing line the writer adds to an edited raw block that would
+//!    otherwise take the blocks after it into itself;
+//! 8. two lists with only an empty block between them, which read back as one
+//!    list, an ordered one numbered on.
+//!
+//! The generator is deterministic; a failure prints the seed and the document
+//! so it can be repeated.
 
 use estel_core::edit::{self, Change, Cursor, Edit, Point, Selection};
 use estel_core::{Block, BlockKind, MarkFlags, SceneDoc, grapheme_starts};
@@ -361,38 +376,14 @@ fn is_blank(ch: char) -> bool {
 }
 
 /// A block as it is compared: its kind, its text with the blanks at the edges
-/// of each line gone, and the marks of every non-blank character.
-#[derive(Debug)]
+/// of each line gone, and the flags of every character that is not whitespace.
+#[derive(Debug, Clone)]
 struct Shape {
     kind: BlockKind,
     lines: Vec<String>,
-    marks: Vec<(char, u8)>,
-    /// A mark of the block touches a character that Markdown may not let a
-    /// mark start or end at; the writer then leaves that mark out (the words
-    /// stay), so the marks of the block are not compared.
-    marks_may_be_lost: bool,
-}
-
-fn same(wanted: &Shape, have: &Shape) -> bool {
-    wanted.kind == have.kind
-        && wanted.lines == have.lines
-        && (wanted.marks_may_be_lost || wanted.marks == have.marks)
-}
-
-/// A character at the edge of a mark that Markdown can refuse to style.
-fn awkward(ch: Option<char>) -> bool {
-    ch.is_some_and(|ch| !ch.is_alphanumeric() && !is_blank(ch) && ch != '\n')
-}
-
-fn marks_may_be_lost(block: &Block) -> bool {
-    let text = block.text();
-    block.marks().iter().any(|mark| {
-        let run = &text[mark.range.clone()];
-        awkward(run.chars().next())
-            || awkward(run.chars().next_back())
-            || awkward(text[..mark.range.start].chars().next_back())
-            || awkward(text[mark.range.end..].chars().next())
-    })
+    /// For each non-whitespace character, with the flags it carries and the
+    /// flags it may lose (difference 6).
+    marks: Vec<(char, u8, u8)>,
 }
 
 fn flags_bits(flags: MarkFlags) -> u8 {
@@ -403,12 +394,58 @@ fn flags_bits(flags: MarkFlags) -> u8 {
         .sum()
 }
 
+/// Whether a cluster is punctuation or a symbol: no letter, number or blank.
+fn is_punctuation(cluster: &str) -> bool {
+    cluster
+        .chars()
+        .all(|ch| !ch.is_alphanumeric() && !ch.is_whitespace())
+}
+
+/// The byte offsets of the characters that are punctuation at the start or at
+/// the end of the run of a mark, once the whitespace at its ends is taken
+/// off: the characters whose mark Markdown may refuse.
+fn edge_punctuation(text: &str, range: std::ops::Range<usize>) -> Vec<usize> {
+    let run = &text[range.clone()];
+    let lead = run.len() - run.trim_start().len();
+    let trail = run.len() - run.trim_end().len();
+    if lead == run.len() {
+        return Vec::new();
+    }
+    let (start, end) = (range.start + lead, range.end - trail);
+    let inner = &text[start..end];
+    let stops = boundaries(inner);
+    let clusters: Vec<(usize, usize)> = stops.windows(2).map(|pair| (pair[0], pair[1])).collect();
+    let mut edge = Vec::new();
+    for &(from, to) in &clusters {
+        if !is_punctuation(&inner[from..to]) {
+            break;
+        }
+        edge.extend(start + from..start + to);
+    }
+    for &(from, to) in clusters.iter().rev() {
+        if !is_punctuation(&inner[from..to]) {
+            break;
+        }
+        edge.extend(start + from..start + to);
+    }
+    edge
+}
+
 fn shape(block: &Block) -> Shape {
     let text = block.text();
     let mut marks = Vec::new();
+    let edge: Vec<(usize, MarkFlags)> = block
+        .marks()
+        .iter()
+        .flat_map(|mark| {
+            edge_punctuation(text, mark.range.clone())
+                .into_iter()
+                .map(|at| (at, mark.flags))
+        })
+        .collect();
     for (at, ch) in text.char_indices() {
         // Markdown puts a space at the edge of a styled run outside of it, so a
-        // style on a space of any kind is not compared.
+        // style on a space of any kind is not compared (difference 5).
         if ch.is_whitespace() {
             continue;
         }
@@ -417,41 +454,183 @@ fn shape(block: &Block) -> Shape {
             .iter()
             .find(|mark| mark.range.contains(&at))
             .map_or(MarkFlags::NONE, |mark| mark.flags);
-        marks.push((ch, flags_bits(flags)));
+        let loses = edge
+            .iter()
+            .filter(|(place, _)| *place == at)
+            .fold(0, |all, (_, flags)| all | flags_bits(*flags));
+        marks.push((ch, flags_bits(flags), loses));
     }
-    let mut lines: Vec<String> = text
-        .split('\n')
-        .map(|line| line.trim_matches(is_blank).to_owned())
-        .collect();
-    lines.retain(|line| !line.is_empty());
+    let lines: Vec<String> = if block.kind() == BlockKind::RawPassthrough {
+        // Source text is compared as it is, but for the empty lines at its ends.
+        let mut lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
+        while lines.last().is_some_and(|line| line.chars().all(is_blank)) {
+            lines.pop();
+        }
+        while lines.first().is_some_and(|line| line.chars().all(is_blank)) {
+            lines.remove(0);
+        }
+        lines
+    } else {
+        let mut lines: Vec<String> = text
+            .split('\n')
+            .map(|line| line.trim_matches(is_blank).to_owned())
+            .collect();
+        lines.retain(|line| !line.is_empty());
+        lines
+    };
     Shape {
         kind: block.kind(),
         lines,
         marks,
-        marks_may_be_lost: marks_may_be_lost(block),
     }
+}
+
+/// Whether `have` is `wanted`, with the marks that difference 6 lets go.
+fn same(wanted: &Shape, have: &Shape) -> bool {
+    wanted.kind == have.kind
+        && wanted.lines == have.lines
+        && wanted.marks.len() == have.marks.len()
+        && wanted
+            .marks
+            .iter()
+            .zip(&have.marks)
+            .all(|((ch, flags, loses), (other, got, _))| {
+                ch == other && got & !flags == 0 && (flags & !got) & !loses == 0
+            })
 }
 
 fn is_empty(block: &Block) -> bool {
     block.kind() != BlockKind::SceneDivider
+        && !matches!(block.kind(), BlockKind::ListItem { .. })
         && block.text().chars().all(|c| is_blank(c) || c == '\n')
 }
 
-/// The blocks a reload must give for `blocks`: no empty block, and list items
-/// numbered, nested and of one kind as the reader finds them.
+/// What `source` reads as: the blocks of a scene file that holds only it.
+fn read_as(source: &str) -> Vec<Block> {
+    SceneDoc::parse(&format!("\n{source}\n"))
+        .expect("a body parses")
+        .blocks
+}
+
+/// The lines the writer may add to close what source text leaves open.
+const CLOSERS: [&str; 10] = [
+    "```",
+    "~~~",
+    "-->",
+    "?>",
+    "]]>",
+    ">",
+    "</pre>",
+    "</script>",
+    "</style>",
+    "</textarea>",
+];
+
+/// Whether a block holding `source` takes a paragraph after it into itself.
+fn takes_in_what_follows(source: &str) -> bool {
+    let read = read_as(&format!("{source}\n\nzz"));
+    !matches!(
+        read.last(),
+        Some(last) if last.kind() == BlockKind::Paragraph && last.text() == "zz"
+    )
+}
+
+/// The source text as it reads once the writer has closed what it leaves open
+/// (difference 7): the source and a closing line, or the source.
+fn with_closing_line(source: &str) -> String {
+    if !takes_in_what_follows(source) {
+        return source.to_owned();
+    }
+    let longest = |fence: char| {
+        source
+            .split(|ch| ch != fence)
+            .map(str::len)
+            .max()
+            .unwrap_or(0)
+            .max(3)
+    };
+    let fences = ["`".repeat(longest('`')), "~".repeat(longest('~'))];
+    for line in fences
+        .iter()
+        .map(String::as_str)
+        .chain(CLOSERS.into_iter().skip(2))
+    {
+        let closed = format!("{source}\n{line}");
+        if !takes_in_what_follows(&closed) {
+            return closed;
+        }
+    }
+    panic!("nothing closes {source:?}");
+}
+
+/// Whether the last of the shapes is a list item or the source of a list: the
+/// reader keeps a list that comes straight after a list as source text.
+fn after_a_list(shapes: &[Shape]) -> bool {
+    match shapes.last() {
+        Some(Shape {
+            kind: BlockKind::ListItem { .. },
+            ..
+        }) => true,
+        Some(Shape {
+            kind: BlockKind::RawPassthrough,
+            lines,
+            ..
+        }) => lines.first().is_some_and(|line| {
+            let line = line.trim_start_matches(' ');
+            let digits = line.chars().take_while(char::is_ascii_digit).count();
+            let rest = &line[digits..];
+            let marker = if digits == 0 {
+                rest.starts_with(['-', '+', '*'])
+            } else {
+                digits <= 9 && rest.starts_with(['.', ')'])
+            };
+            marker
+                && rest[1.min(rest.len())..]
+                    .chars()
+                    .next()
+                    .is_none_or(|ch| ch == ' ' || ch == '\t')
+        }),
+        _ => false,
+    }
+}
+
+/// The blocks a reload must give for `blocks`: nothing for an empty block that
+/// is not a list item, the blocks an edited raw block reads as, and list items
+/// numbered, nested and of one kind as the reader finds them, with two lists
+/// that have only an empty block between them as one.
 fn expected(blocks: &[Block]) -> Vec<Shape> {
-    let kept: Vec<&Block> = blocks.iter().filter(|block| !is_empty(block)).collect();
+    let mut flat: Vec<Shape> = Vec::new();
+    for block in blocks {
+        if is_empty(block) {
+            continue;
+        }
+        if block.kind() != BlockKind::RawPassthrough {
+            flat.push(shape(block));
+            continue;
+        }
+        let source = block.text().trim_matches('\n');
+        if block.rev() != 0 {
+            // Difference 4 and 7.
+            let closed = with_closing_line(source);
+            flat.extend(read_as(&closed).iter().map(shape));
+        } else if after_a_list(&flat) {
+            // A list straight after a list is kept as it is, source text.
+            flat.push(shape(block));
+        } else {
+            // Source text that was read as it was because of what stood in
+            // front of it reads as what it is when nothing does.
+            flat.extend(read_as(source).iter().map(shape));
+        }
+    }
     let mut previous: Option<u8> = None;
     let mut ordered_at: Vec<Option<bool>> = Vec::new();
     let mut number_at: Vec<Option<u64>> = Vec::new();
-    let mut shapes = Vec::new();
-    for block in kept {
-        let mut shape = shape(block);
+    for shape in &mut flat {
         if let BlockKind::ListItem {
             ordered,
             index,
             depth,
-        } = block.kind()
+        } = shape.kind
         {
             let depth = depth.min(previous.map_or(0, |above| above + 1)).min(2);
             let level = usize::from(depth);
@@ -479,116 +658,32 @@ fn expected(blocks: &[Block]) -> Vec<Shape> {
             ordered_at.clear();
             number_at.clear();
         }
-        shapes.push(shape);
     }
-    shapes
+    flat
 }
 
-/// Whether `reloaded` is what `blocks` reads back as: the blocks that are not
-/// raw come back one for one; a raw block may come back as any blocks.
+/// Whether `reloaded` is what `blocks` reads back as, block for block.
 fn reads_back(blocks: &[Block], reloaded: &[Block]) -> Result<(), String> {
     let wanted = expected(blocks);
     let got: Vec<Shape> = reloaded.iter().map(shape).collect();
-    let kept = blocks
-        .iter()
-        .enumerate()
-        .filter(|(_, block)| !is_empty(block))
-        .map(|(index, block)| (block, tangled(blocks, index)));
-    let mut at = 0;
-    let mut wild = false;
-    for (number, ((block, tangled), want)) in kept.zip(&wanted).enumerate() {
-        if tangled {
-            // Two lists with only nothing between them are one list when read,
-            // and so is a list next to a raw list: the words stay, the items
-            // may read as one raw block.
-            wild = true;
-            continue;
-        }
-        if block.kind() == BlockKind::RawPassthrough {
-            if opens_a_fence(block.text()) {
-                // The fence goes on to the end of the file: the blocks after
-                // it are code now.
-                return Ok(());
+    for (number, want) in wanted.iter().enumerate() {
+        match got.get(number) {
+            Some(have) if same(want, have) => {}
+            other => {
+                return Err(format!(
+                    "block {number} reads back as {other:?}, wanted {want:?}"
+                ));
             }
-            wild = true;
-            continue;
         }
-        if wild {
-            match got[at..].iter().position(|have| same(want, have)) {
-                Some(found) => at += found + 1,
-                None => return Err(format!("nothing reads back as {want:?} after a raw block")),
-            }
-        } else if got.get(at).is_some_and(|have| same(want, have)) {
-            at += 1;
-        } else {
-            return Err(format!(
-                "block {number} reads back as {:?}, wanted {want:?}",
-                got.get(at)
-            ));
-        }
-        wild = false;
     }
-    if at < got.len() && !wild {
-        return Err(format!("{} blocks more than were written", got.len() - at));
+    if got.len() > wanted.len() {
+        return Err(format!(
+            "{} blocks more than were written: {:?}",
+            got.len() - wanted.len(),
+            &got[wanted.len()..]
+        ));
     }
     Ok(())
-}
-
-/// Whether the block is a list item in a run that touches another list, with
-/// nothing but empty blocks between, or a raw block.
-fn tangled(blocks: &[Block], index: usize) -> bool {
-    let item = |block: &Block| matches!(block.kind(), BlockKind::ListItem { .. });
-    if !item(&blocks[index]) {
-        return false;
-    }
-    let mut first = index;
-    while first > 0 && item(&blocks[first - 1]) {
-        first -= 1;
-    }
-    let mut last = index;
-    while last + 1 < blocks.len() && item(&blocks[last + 1]) {
-        last += 1;
-    }
-    let touches = |other: Option<&Block>| {
-        other.is_some_and(|other| item(other) || other.kind() == BlockKind::RawPassthrough)
-    };
-    touches(blocks[..first].iter().rev().find(|b| !is_empty(b)))
-        || touches(blocks[last + 1..].iter().find(|b| !is_empty(b)))
-}
-
-/// Whether a raw block stands next to another raw block or a list.
-fn raw_lists_touch(blocks: &[Block]) -> bool {
-    let kept: Vec<&Block> = blocks.iter().filter(|block| !is_empty(block)).collect();
-    let raw = |block: &Block| block.kind() == BlockKind::RawPassthrough;
-    let item = |block: &Block| matches!(block.kind(), BlockKind::ListItem { .. });
-    kept.windows(2).any(|pair| {
-        (raw(pair[0]) && (raw(pair[1]) || item(pair[1]))) || (item(pair[0]) && raw(pair[1]))
-    })
-}
-
-/// Whether source text opens a fenced code block it does not close. A closing
-/// fence has the same character, is as long and has nothing after it.
-fn opens_a_fence(text: &str) -> bool {
-    let mut open: Option<(char, usize)> = None;
-    for line in text.lines() {
-        let line = line.trim_start_matches(' ');
-        let Some(fence) = line.chars().next().filter(|c| *c == '`' || *c == '~') else {
-            continue;
-        };
-        let length = line.chars().take_while(|c| *c == fence).count();
-        if length < 3 {
-            continue;
-        }
-        match open {
-            None => open = Some((fence, length)),
-            Some((kind, at_least)) => {
-                if fence == kind && length >= at_least && line[length..].trim().is_empty() {
-                    open = None;
-                }
-            }
-        }
-    }
-    open.is_some()
 }
 
 /// Every non-blank character of the blocks, in order, is in the file in order.
@@ -691,24 +786,19 @@ fn run(rng: &mut Rng) -> Result<(), String> {
     let file = edited.to_markdown().map_err(|error| error.to_string())?;
     let reloaded = SceneDoc::parse(&file).map_err(|error| format!("reload: {error}"))?;
     let second = reloaded.to_markdown().map_err(|error| error.to_string())?;
-    // A raw list that touches another raw list reads as one list, so the first
-    // save may differ in a blank line. The second must then not move again.
-    let settled = if second != file && raw_lists_touch(&edited.blocks) {
-        SceneDoc::parse(&second)
-            .map_err(|error| format!("second reload: {error}"))?
-            .to_markdown()
-            .map_err(|error| error.to_string())?
-    } else {
-        file.clone()
-    };
-    if second != settled {
+    if second != file {
         let blocks: Vec<String> = edited
             .blocks
             .iter()
             .map(|b| format!("{:?} {:?} rev {}", b.kind(), b.text(), b.rev()))
             .collect();
+        let again: Vec<String> = reloaded
+            .blocks
+            .iter()
+            .map(|b| format!("{:?} {:?}", b.kind(), b.text()))
+            .collect();
         return Err(format!(
-            "the second save differs:\n{file:?}\n{second:?}\nblocks {blocks:#?}"
+            "the second save differs:\n{file:?}\n{second:?}\nblocks {blocks:#?}\nreloaded {again:#?}"
         ));
     }
     all_words_in_file(&edited.blocks, &file)?;

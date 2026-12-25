@@ -36,41 +36,64 @@ pub(crate) fn document(doc: &SceneDoc) -> Result<String, SceneError> {
 
 /// The blocks as text, separated by blank lines. Items of a list are only
 /// separated by a line break.
+///
+/// What is not written (a block an edit left empty) does not part two lists:
+/// two lists with nothing between them are one list, which is also how a
+/// reader finds them.
 fn body(blocks: &[Block]) -> String {
+    let flat = flatten(blocks);
     let mut parts: Vec<String> = Vec::new();
     let mut index = 0;
-    while index < blocks.len() {
-        if matches!(blocks[index].kind(), BlockKind::ListItem { .. }) {
-            let run = blocks[index..]
+    while index < flat.len() {
+        if matches!(flat[index].kind(), BlockKind::ListItem { .. }) {
+            let run = flat[index..]
                 .iter()
                 .take_while(|block| matches!(block.kind(), BlockKind::ListItem { .. }))
                 .count();
-            let items = list(&blocks[index..index + run], true);
-            if !items.is_empty() {
-                parts.push(items);
-            }
+            let items: Vec<Block> = flat[index..index + run]
+                .iter()
+                .map(|block| block.as_ref().clone())
+                .collect();
+            parts.push(list(&items, true));
             index += run;
         } else {
-            let block = &blocks[index];
-            if block.kind() == BlockKind::RawPassthrough && block.rev() != 0 {
-                // Source text that was edited may now read as other blocks.
-                // It is written the way it reads, so that reading it again
-                // and writing it gives the same file.
-                let source = super::load::trim_blank_lines(block.text());
-                let written = close_open_constructs(&body(&super::load::body_blocks(source)));
-                if !written.is_empty() {
-                    parts.push(written);
-                }
-            } else if !is_left_out(block) {
-                parts.push(match block.source() {
-                    Some(source) => source.to_owned(),
-                    None => canonical(block, true),
-                });
-            }
+            let block = &flat[index];
+            parts.push(match block.source() {
+                Some(source) => source.to_owned(),
+                None => canonical(block, true),
+            });
             index += 1;
         }
     }
     parts.join("\n\n")
+}
+
+/// The blocks that are written, in order: the ones an edit left empty are
+/// out, and source text that was edited is the blocks it reads as now, so that
+/// reading the file and writing it again gives the same file. A raw block
+/// that was edited and leaves something open (a fence, a comment) is closed,
+/// so that it cannot take the blocks after it into itself.
+fn flatten(blocks: &[Block]) -> Vec<std::borrow::Cow<'_, Block>> {
+    use std::borrow::Cow;
+    let mut flat: Vec<Cow<Block>> = Vec::new();
+    for block in blocks {
+        if block.kind() == BlockKind::RawPassthrough && block.rev() != 0 {
+            let source = super::load::trim_blank_lines(block.text());
+            let mut read = super::load::body_blocks(source);
+            if let Some(last) = read.last_mut()
+                && last.kind() == BlockKind::RawPassthrough
+            {
+                let text = close_open_constructs(last.text());
+                if text != last.text() {
+                    *last = Block::from_parts(last.id, last.kind(), text, Vec::new());
+                }
+            }
+            flat.extend(read.into_iter().map(Cow::Owned));
+        } else if !is_left_out(block) {
+            flat.push(Cow::Borrowed(block));
+        }
+    }
+    flat
 }
 
 /// The lines that end a construct which goes on past blank lines: a fence of
@@ -124,10 +147,13 @@ fn close_open_constructs(source: &str) -> String {
 
 /// Whether an edit left the block with nothing to write: no words, only
 /// blanks and line breaks. Markdown has no such block, so it is not written.
-/// A block as it was read is always written back as it was.
+/// A block as it was read is always written back as it was. A list item with
+/// nothing in it is an item all the same: it keeps the items after it in
+/// their place.
 fn is_left_out(block: &Block) -> bool {
     block.rev() != 0
         && block.kind() != BlockKind::SceneDivider
+        && !matches!(block.kind(), BlockKind::ListItem { .. })
         && block
             .text()
             .chars()
@@ -231,6 +257,7 @@ pub(crate) fn canonical(block: &Block, check: bool) -> String {
 pub(crate) fn list(items: &[Block], check: bool) -> String {
     let mut content_columns: Vec<usize> = Vec::new();
     let mut numbers: Vec<Option<u64>> = Vec::new();
+    let mut kinds: Vec<Option<bool>> = Vec::new();
     let mut lines: Vec<String> = Vec::new();
     for item in items {
         let BlockKind::ListItem {
@@ -241,11 +268,14 @@ pub(crate) fn list(items: &[Block], check: bool) -> String {
         else {
             continue;
         };
-        if is_left_out(item) {
-            continue;
-        }
         let item = &*tidy(item);
         let depth = usize::from(depth).min(content_columns.len());
+        if item.text().is_empty() && depth > 0 && depth == content_columns.len() {
+            // An item with nothing in it cannot start the list inside an item:
+            // its marker alone, right under the line of the item above, would
+            // be read as part of that line.
+            continue;
+        }
         content_columns.truncate(depth);
         // Items are numbered the way a reader numbers them: the first of a
         // list keeps its number and each one after it is one more. A list
@@ -253,6 +283,12 @@ pub(crate) fn list(items: &[Block], check: bool) -> String {
         // can break into the lines of the item above it.
         numbers.truncate(depth + 1);
         numbers.resize(depth + 1, None);
+        // Items at one depth are all ordered or all not, as the first of them
+        // is: a list of the other kind would be a second list.
+        kinds.truncate(depth + 1);
+        kinds.resize(depth + 1, None);
+        let ordered = kinds[depth].unwrap_or(ordered);
+        kinds[depth] = Some(ordered);
         let first = if depth == 0 { index } else { 1 };
         let index = numbers[depth].map_or(first, |last| last + 1);
         numbers[depth] = Some(index);
@@ -267,6 +303,12 @@ pub(crate) fn list(items: &[Block], check: bool) -> String {
         let continuation = " ".repeat(base + marker.len());
         for (number, line) in inline(item, false, check).split('\n').enumerate() {
             if number == 0 {
+                // An item with nothing in it is its marker alone.
+                let marker = if line.is_empty() {
+                    marker.trim_end()
+                } else {
+                    &marker
+                };
                 lines.push(format!("{}{marker}{line}", " ".repeat(base)));
             } else {
                 lines.push(format!("{continuation}{line}"));

@@ -247,3 +247,121 @@ fn a_raw_block_that_was_not_edited_is_written_as_it_was() {
     let file = save(vec![raw]);
     assert_eq!(file, "```\ncode\n");
 }
+
+fn bullet(id: u64, index: u64, depth: u8, text: &str) -> Block {
+    block(
+        id,
+        BlockKind::ListItem {
+            ordered: false,
+            index,
+            depth,
+        },
+        text,
+    )
+}
+
+fn kinds_and_texts(file: &str) -> Vec<(BlockKind, String)> {
+    SceneDoc::parse(file)
+        .unwrap()
+        .blocks
+        .iter()
+        .map(|b| (b.kind(), b.text().to_owned()))
+        .collect()
+}
+
+#[test]
+fn two_lists_with_an_empty_block_between_are_written_as_one_tight_list() {
+    let file = save(vec![
+        bullet(0, 0, 0, "a"),
+        bullet(1, 1, 0, "b"),
+        block(2, BlockKind::Paragraph, ""),
+        bullet(3, 0, 0, "c"),
+    ]);
+    assert_eq!(file, "- a\n- b\n- c\n");
+    assert!(
+        kinds_and_texts(&file)
+            .iter()
+            .all(|(kind, _)| matches!(kind, BlockKind::ListItem { .. }))
+    );
+}
+
+#[test]
+fn two_numbered_lists_with_an_empty_block_between_are_numbered_on() {
+    let file = save(vec![
+        item(0, 1, 0, "a"),
+        item(1, 2, 0, "b"),
+        block(2, BlockKind::Paragraph, "  "),
+        item(3, 1, 0, "c"),
+    ]);
+    assert_eq!(file, "1. a\n2. b\n3. c\n");
+}
+
+#[test]
+fn a_bullet_list_and_a_numbered_list_with_an_empty_block_between_are_one_list() {
+    let file = save(vec![
+        bullet(0, 0, 0, "a"),
+        block(1, BlockKind::Paragraph, ""),
+        item(2, 1, 0, "b"),
+        bullet(3, 0, 1, "inner"),
+    ]);
+    assert_eq!(file, "- a\n- b\n  - inner\n");
+    assert!(
+        kinds_and_texts(&file)
+            .iter()
+            .all(|(kind, _)| matches!(kind, BlockKind::ListItem { .. }))
+    );
+}
+
+#[test]
+fn lists_with_a_block_that_has_words_between_stay_two_lists() {
+    let file = save(vec![
+        bullet(0, 0, 0, "a"),
+        block(1, BlockKind::Paragraph, "words"),
+        bullet(2, 0, 0, "b"),
+    ]);
+    assert_eq!(file, "- a\n\nwords\n\n- b\n");
+}
+
+#[test]
+fn an_empty_list_item_is_written_as_an_item_and_keeps_the_depth_of_what_follows() {
+    let file = save(vec![
+        bullet(0, 0, 0, "a"),
+        bullet(1, 1, 0, ""),
+        bullet(2, 2, 0, "b"),
+    ]);
+    assert_eq!(file, "- a\n-\n- b\n");
+    let back = kinds_and_texts(&file);
+    assert_eq!(back.len(), 3);
+    assert_eq!(back[1].1, "");
+
+    let file = save(vec![
+        bullet(0, 0, 0, "a"),
+        bullet(1, 1, 0, ""),
+        bullet(2, 0, 1, "child"),
+    ]);
+    assert_eq!(file, "- a\n-\n  - child\n");
+    let back = kinds_and_texts(&file);
+    assert_eq!(
+        back[2].0,
+        BlockKind::ListItem {
+            ordered: false,
+            index: 0,
+            depth: 1
+        }
+    );
+
+    let file = save(vec![item(0, 1, 0, ""), item(1, 2, 0, "b")]);
+    assert_eq!(file, "1.\n2. b\n");
+    assert_eq!(kinds_and_texts(&file).len(), 2);
+}
+
+#[test]
+fn an_empty_item_right_under_its_parent_cannot_be_written_as_an_item() {
+    // Its marker alone under the parent's line is read as part of that line.
+    let file = save(vec![
+        bullet(0, 0, 0, "a"),
+        bullet(1, 0, 1, ""),
+        bullet(2, 1, 1, "y"),
+    ]);
+    assert_eq!(file, "- a\n  - y\n");
+}
