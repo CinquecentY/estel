@@ -24,11 +24,11 @@
 //!    under it read back one level up, as the list rule allows, and no other
 //!    item changes its depth;
 //! 10. list items directly next to list-shaped source text (nothing but empty
-//!    blocks between them) may read back as part of that source text, and two
-//!    list-shaped source blocks with only a blank line between them read back
-//!    as one. Only a run of such blocks, never a heading, paragraph, quote,
-//!    scene break or other source text, and what is in the run keeps all its
-//!    characters in order, with nothing added but list markers and escapes.
+//!     blocks between them) may read back as part of that source text, and two
+//!     list-shaped source blocks with only a blank line between them read back
+//!     as one. Only a run of such blocks, never a heading, paragraph, quote,
+//!     scene break or other source text, and what is in the run keeps all its
+//!     characters in order, with nothing added but list markers and escapes.
 //!
 //! Whatever is excused, `save, reload, save` writes the same bytes twice.
 //!
