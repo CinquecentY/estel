@@ -9,6 +9,8 @@
 use gpui_kit::{A11ySubtreeBuilder, accesskit};
 
 use super::frame::FrameRows;
+use super::nav::{Pos, row_of};
+use super::place::Selection;
 
 /// A run holds at most this many characters: AccessKit's lists are of bytes.
 const RUN_CHARACTERS: usize = u8::MAX as usize;
@@ -120,6 +122,110 @@ pub fn push_runs(rows: &[A11yRow], builder: &mut A11ySubtreeBuilder) {
             byte += bytes;
         }
     }
+}
+
+/// A place in the runs of a frame: the row, and how many characters into the
+/// row's text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextPlace {
+    pub row: usize,
+    pub character: usize,
+}
+
+/// Where one end of a selection is among the rows of a frame.
+enum End {
+    Above,
+    Inside(TextPlace),
+    Below,
+}
+
+/// How many characters (graphemes) of `text` come before `byte`.
+fn characters_before(text: &str, byte: usize) -> usize {
+    let mut starts = vec![0];
+    starts.extend(estel_core::grapheme_starts(text));
+    starts.partition_point(|&start| start < byte.min(text.len()))
+}
+
+fn end_of(frame: &FrameRows, at: Pos) -> End {
+    let rows = frame.rows();
+    let key = |row: &super::frame::RowGeometry| (row.scene, row.block);
+    let here = (at.scene, Some(at.block));
+    let mine: Vec<usize> = (0..rows.len())
+        .filter(|&index| rows[index].block.is_some() && key(&rows[index]) == here)
+        .collect();
+    let Some(first_visible) = rows.iter().position(|row| row.block.is_some()) else {
+        return End::Above;
+    };
+    if mine.is_empty() {
+        let first = &rows[first_visible];
+        return if (at.scene, at.block) < (first.scene, first.block.unwrap_or(0)) {
+            End::Above
+        } else {
+            End::Below
+        };
+    }
+    let ranges: Vec<_> = mine
+        .iter()
+        .map(|&index| rows[index].range.clone())
+        .collect();
+    if at.byte < ranges[0].start {
+        return End::Above;
+    }
+    if at.byte > ranges[ranges.len() - 1].end {
+        return End::Below;
+    }
+    let row = mine[row_of(&ranges, at.byte, at.upstream)];
+    let start = rows[row].range.start;
+    End::Inside(TextPlace {
+        row,
+        character: characters_before(frame.text(row), at.byte.saturating_sub(start)),
+    })
+}
+
+/// Where the two ends of `selection` are in the runs of a frame. An end above
+/// the rows shown is put at the start of the first row, one below them at the
+/// end of the last; when both are off the screen on the same side there is
+/// nothing to say.
+pub fn selection_ends(
+    frame: &FrameRows,
+    selection: Selection<Pos>,
+) -> Option<(TextPlace, TextPlace)> {
+    let last = frame.rows().len().checked_sub(1)?;
+    let place = |end: End| match end {
+        End::Above => Some((
+            TextPlace {
+                row: 0,
+                character: 0,
+            },
+            -1,
+        )),
+        End::Below => Some((
+            TextPlace {
+                row: last,
+                character: characters_before(frame.text(last), usize::MAX),
+            },
+            1,
+        )),
+        End::Inside(place) => Some((place, 0)),
+    };
+    let (anchor, anchor_side) = place(end_of(frame, selection.anchor))?;
+    let (head, head_side) = place(end_of(frame, selection.head))?;
+    (anchor_side != head_side || anchor_side == 0).then_some((anchor, head))
+}
+
+/// Tells the screen reader what is selected, as the first and last character
+/// of the selection in the runs `push_runs` pushed.
+pub fn push_selection(ends: Option<(TextPlace, TextPlace)>, builder: &mut A11ySubtreeBuilder) {
+    let Some((anchor, focus)) = ends else { return };
+    let position = |at: TextPlace| accesskit::TextPosition {
+        node: builder.synthetic_node_id(("row", at.row, at.character / RUN_CHARACTERS)),
+        character_index: at.character % RUN_CHARACTERS,
+    };
+    let selection = accesskit::TextSelection {
+        anchor: position(anchor),
+        focus: position(focus),
+    };
+    builder.parent_node().set_text_selection(selection);
 }
 
 #[cfg(test)]

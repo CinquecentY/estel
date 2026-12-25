@@ -4,12 +4,14 @@
 use std::panic::Location;
 
 use gpui_kit::{
-    App, BorderStyle, Bounds, ContentMask, Element, ElementId, GlobalElementId, Hsla,
-    InspectorElementId, LayoutId, Pixels, Point, ShapedLine, StrikethroughStyle, Style, TextAlign,
-    Window, fill, outline, point, px, relative,
+    App, BorderStyle, Bounds, ContentMask, DispatchPhase, Element, ElementId, Entity,
+    GlobalElementId, Hsla, InspectorElementId, LayoutId, MouseButton, MouseDownEvent,
+    MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ShapedLine, StrikethroughStyle,
+    Style, TextAlign, Window, fill, outline, point, px, relative,
 };
 
 use super::frame::{PaintItem, Strike};
+use super::view::ProseView;
 
 /// The whole of the room the parent gives, as a fraction of it.
 const WHOLE: f32 = 1.0;
@@ -81,11 +83,81 @@ pub struct Ring {
 pub struct ProseCanvasElement {
     items: Vec<PaintItem>,
     ring: Option<Ring>,
+    pointer: Option<Entity<ProseView>>,
 }
 
 impl ProseCanvasElement {
     pub fn new(items: Vec<PaintItem>, ring: Option<Ring>) -> Self {
-        Self { items, ring }
+        Self {
+            items,
+            ring,
+            pointer: None,
+        }
+    }
+
+    /// Hands the left button's presses, moves and releases to `view`, in the
+    /// coordinates of the pane. The listeners are the canvas's own so that a
+    /// drag that leaves the pane still arrives.
+    pub fn pointer(mut self, view: Entity<ProseView>) -> Self {
+        self.pointer = Some(view);
+        self
+    }
+
+    fn listen(&self, bounds: Bounds<Pixels>, window: &mut Window) {
+        let Some(view) = &self.pointer else { return };
+        let local = move |at: Point<Pixels>| {
+            (
+                f32::from(at.x - bounds.origin.x),
+                f32::from(at.y - bounds.origin.y),
+            )
+        };
+        window.on_mouse_event({
+            let view = view.clone();
+            move |event: &MouseDownEvent, phase, window, cx| {
+                if phase != DispatchPhase::Bubble
+                    || event.button != MouseButton::Left
+                    || !bounds.contains(&event.position)
+                {
+                    return;
+                }
+                let (x, y) = local(event.position);
+                view.update(cx, |view, cx| {
+                    view.press(event.click_count, event.modifiers.shift, x, y, window, cx);
+                });
+            }
+        });
+        window.on_mouse_event({
+            let view = view.clone();
+            move |event: &MouseMoveEvent, phase, _, cx| {
+                if phase != DispatchPhase::Bubble {
+                    return;
+                }
+                let (x, y) = local(event.position);
+                view.update(cx, |view, cx| {
+                    if event.pressed_button == Some(MouseButton::Left) {
+                        view.drag_to(x, y, cx);
+                    } else {
+                        view.release(cx);
+                    }
+                });
+            }
+        });
+        window.on_mouse_event({
+            let view = view.clone();
+            move |event: &MouseUpEvent, phase, _, cx| {
+                if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
+                    view.update(cx, |view, cx| view.release(cx));
+                }
+            }
+        });
+        window.on_mouse_event({
+            let view = view.clone();
+            move |_: &MouseExitEvent, phase, _, cx| {
+                if phase == DispatchPhase::Bubble {
+                    view.update(cx, |view, _| view.stop_auto_scroll());
+                }
+            }
+        });
     }
 }
 
@@ -135,6 +207,7 @@ impl Element for ProseCanvasElement {
         window: &mut Window,
         cx: &mut App,
     ) {
+        self.listen(bounds, window);
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             for item in &self.items {
                 match item {

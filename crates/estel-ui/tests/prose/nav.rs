@@ -116,6 +116,10 @@ impl Page for Rows {
         before + row as f32 * ROW
     }
 
+    fn row_height(&self, _: usize, _: usize, _: usize) -> f32 {
+        ROW
+    }
+
     fn scene_height(&self, scene: usize) -> f32 {
         let blocks: f32 = (0..self.block_count(scene))
             .map(|b| self.block_height(scene, b))

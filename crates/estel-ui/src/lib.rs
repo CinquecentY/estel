@@ -9,17 +9,20 @@ pub mod prose;
 pub mod theme;
 
 use std::borrow::Cow;
+use std::rc::Rc;
 
+use estel_io::clipboard::{Clipboard, SystemClipboard};
 use estel_workspace::WorkspaceSession;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Context, Entity, FocusHandle, InteractiveElement,
-    IntoElement, ParentElement, QuitMode, Render, Styled, Subscription, Task, TaskExt,
+    AnyWindowHandle, App, AppContext, Context, Entity, FocusHandle, Global, InteractiveElement,
+    IntoElement, KeyBinding, ParentElement, QuitMode, Render, Styled, Subscription, Task, TaskExt,
     TitlebarOptions, Window, WindowOptions, div,
 };
+use prose::nav::Step;
 use prose::typography::ParagraphStyle;
 use prose::view::ProseView;
 
-pub use actions::{SaveAll, SetParagraphStyle, SetTheme};
+pub use actions::{CopySelection, MoveCaret, SaveAll, SelectAll, SetParagraphStyle, SetTheme};
 pub use options::Options;
 use theme::{ActiveTheme, Theme, ThemeName, Token};
 
@@ -28,6 +31,62 @@ pub const WINDOW_TITLE: &str = "Estel";
 
 /// The family all interface text is set in.
 pub const UI_FONT: &str = "Inter";
+
+/// Where copied text goes. The program sets the clipboard of the system
+/// before it opens its window; nothing else sets one, so a copy does nothing
+/// where none is set, and a test that does not set a stand-in can never reach
+/// the clipboard of the machine it runs on.
+pub struct ClipboardGlobal(pub Rc<dyn Clipboard>);
+
+impl Global for ClipboardGlobal {}
+
+/// The key context of the page, in which the caret keys are bound.
+const EDITOR_CONTEXT: &str = "ProseEditor";
+
+/// The caret keys: each of the steps with its key, with and without Shift,
+/// and the keys for select-all and copy. Nothing is bound for Escape, Tab,
+/// cut, paste or kill-line.
+fn bind_caret_keys(cx: &mut App) {
+    const STEPS: [(&str, &str, Step); 14] = [
+        ("left", "shift-left", Step::Left),
+        ("right", "shift-right", Step::Right),
+        ("ctrl-left", "ctrl-shift-left", Step::WordStart),
+        ("ctrl-right", "ctrl-shift-right", Step::WordEnd),
+        ("home", "shift-home", Step::RowStart),
+        ("end", "shift-end", Step::RowEnd),
+        ("ctrl-up", "ctrl-shift-up", Step::ParagraphUp),
+        ("ctrl-down", "ctrl-shift-down", Step::ParagraphDown),
+        ("up", "shift-up", Step::RowUp),
+        ("down", "shift-down", Step::RowDown),
+        ("pageup", "shift-pageup", Step::PageUp),
+        ("pagedown", "shift-pagedown", Step::PageDown),
+        ("ctrl-home", "ctrl-shift-home", Step::SceneOrPageStart),
+        ("ctrl-end", "ctrl-shift-end", Step::SceneOrPageEnd),
+    ];
+    let mut bindings = Vec::with_capacity(2 * STEPS.len() + 2);
+    for (key, shifted, step) in STEPS {
+        bindings.push(KeyBinding::new(
+            key,
+            MoveCaret {
+                step,
+                extend: false,
+            },
+            Some(EDITOR_CONTEXT),
+        ));
+        bindings.push(KeyBinding::new(
+            shifted,
+            MoveCaret { step, extend: true },
+            Some(EDITOR_CONTEXT),
+        ));
+    }
+    bindings.push(KeyBinding::new("ctrl-a", SelectAll, Some(EDITOR_CONTEXT)));
+    bindings.push(KeyBinding::new(
+        "ctrl-c",
+        CopySelection,
+        Some(EDITOR_CONTEXT),
+    ));
+    cx.bind_keys(bindings);
+}
 
 /// The main window: the scenes of the folder as one page of prose. A folder
 /// without scenes shows the theme's background and nothing else.
@@ -125,6 +184,7 @@ pub fn open_main_window_styled(
         move |window, cx| {
             let session = cx.new(|_| session);
             let prose = cx.new(|cx| ProseView::new(cx, session.clone(), style));
+            prose.update(cx, |prose, cx| prose.attach(window, cx));
             let view = cx.new(|cx| MainWindow {
                 session,
                 prose,
@@ -197,6 +257,7 @@ fn bind_driver_chords(cx: &mut App) {
 pub fn prepare_app(cx: &mut App) {
     gpui_kit::init(cx);
     install_fonts(cx);
+    bind_caret_keys(cx);
     #[cfg(feature = "driver")]
     bind_driver_chords(cx);
 }
@@ -234,6 +295,10 @@ pub fn run() {
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
             prepare_app(cx);
+            match SystemClipboard::new() {
+                Ok(clipboard) => cx.set_global(ClipboardGlobal(Rc::new(clipboard))),
+                Err(error) => eprintln!("estel: {error}"),
+            }
             open_main_window_styled(cx, options.theme, options.paragraph_style, session)
                 .detach_and_log_err(cx);
         });

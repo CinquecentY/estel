@@ -16,6 +16,7 @@ driver = ["gpui-kit/driver"]
 [dependencies]
 estel-assets = { path = "../estel-assets" }
 estel-core = { path = "../estel-core" }
+estel-io = { path = "../estel-io" }
 estel-workspace = { path = "../estel-workspace" }
 gpui-kit = { workspace = true }
 

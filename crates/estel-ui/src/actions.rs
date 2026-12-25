@@ -1,6 +1,7 @@
 //! Things the program can be told to do that have no key and no button.
 //! Tests send them to a window; a driver build also binds keys for them.
 
+use crate::prose::nav::Step;
 use crate::prose::typography::ParagraphStyle;
 use crate::theme::ThemeName;
 
@@ -14,4 +15,13 @@ pub struct SetTheme(pub ThemeName);
 #[action(namespace = estel, no_json)]
 pub struct SetParagraphStyle(pub ParagraphStyle);
 
-gpui_kit::actions!(estel, [SaveAll]);
+/// Moves the caret, or with `extend` the end of the selection that is not
+/// anchored, by one step.
+#[derive(Clone, PartialEq, Debug, gpui_kit::Action)]
+#[action(namespace = estel, no_json)]
+pub struct MoveCaret {
+    pub step: Step,
+    pub extend: bool,
+}
+
+gpui_kit::actions!(estel, [SaveAll, SelectAll, CopySelection]);

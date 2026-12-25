@@ -1,0 +1,428 @@
+//! The caret of the page: where it is, the page as the rules of movement see
+//! it, and how far a key may scroll to keep it in view.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ops::Range;
+use std::rc::Rc;
+
+use estel_core::grapheme_before;
+use estel_io::clipboard::ClipboardContent;
+use estel_workspace::{MultibufferState, SceneSlot, WorkspaceSession};
+use gpui_kit::{App, Context};
+
+use super::cache::LayoutCache;
+use super::copy::selected_text;
+use super::flow::SceneLayout;
+use super::geometry::RowPoints;
+use super::layout::{LayoutContext, RowKind};
+use super::nav::{self, Page, Pos, Step};
+use super::place::{Affinity, Granularity, Place, Selection};
+use super::scene_break;
+use super::typography::Typography;
+use super::view::{ProseView, column_width, lay_out_scene};
+use crate::ClipboardGlobal;
+use crate::theme::ActiveTheme;
+
+/// Where the caret is and what the next key or drag starts from.
+#[derive(Default)]
+pub struct Caret {
+    /// What is selected, or none when no scene has a block to put the caret
+    /// in.
+    pub selection: Option<Selection<Place>>,
+    /// How far from the left edge of the column the caret keeps to for the
+    /// next move up or down, so a short row does not move it sideways for
+    /// good.
+    pub goal_x: Option<f32>,
+    /// What a drag that is going on grows the selection by.
+    pub granularity: Granularity,
+    /// What the double or triple press that started a drag selected.
+    pub base: Option<Selection<Pos>>,
+    /// Whether a drag is going on.
+    pub dragging: bool,
+}
+
+/// The place that `pos` names in the scene documents, if the scene and block
+/// exist.
+pub fn place_of(session: &WorkspaceSession, slots: &[SceneSlot], pos: Pos) -> Option<Place> {
+    let doc = slots.get(pos.scene)?.doc;
+    let block = session.store().get(doc)?.doc.blocks.get(pos.block)?;
+    Some(Place {
+        doc,
+        block: block.id,
+        byte: pos.byte,
+        affinity: if pos.upstream {
+            Affinity::Upstream
+        } else {
+            Affinity::Downstream
+        },
+    })
+}
+
+/// Where `place` is on the page. A place that no longer exists (its scene or
+/// block is gone) is not found; one whose byte is not on a grapheme boundary
+/// of the block's text is moved back to the start of its grapheme.
+pub fn pos_of(session: &WorkspaceSession, slots: &[SceneSlot], place: &Place) -> Option<Pos> {
+    let scene = slots.iter().position(|slot| slot.doc == place.doc)?;
+    let blocks = &session.store().get(place.doc)?.doc.blocks;
+    let block = blocks.iter().position(|block| block.id == place.block)?;
+    let text = blocks[block].text();
+    let mut byte = place.byte.min(text.len());
+    if byte < text.len()
+        && (!text.is_char_boundary(byte) || grapheme_before(text, byte + 1) != byte)
+    {
+        byte = grapheme_before(text, byte);
+    }
+    Some(Pos {
+        scene,
+        block,
+        byte,
+        upstream: place.affinity == Affinity::Upstream,
+    })
+}
+
+/// The first place of the page: the start of the first block of the first
+/// scene that has one.
+pub fn first_place(session: &WorkspaceSession, slots: &[SceneSlot]) -> Option<Place> {
+    (0..slots.len())
+        .find(|&scene| {
+            session
+                .store()
+                .get(slots[scene].doc)
+                .is_some_and(|open| !open.doc.blocks.is_empty())
+        })
+        .and_then(|scene| place_of(session, slots, Pos::at(scene, 0, 0)))
+}
+
+/// The page as the rules of movement see it, from the scenes laid out for the
+/// column the last frame had. Scenes are laid out when a rule asks for them
+/// (through the same cache the frames use) and kept for as long as this
+/// lives.
+pub struct LivePage<'a> {
+    session: &'a WorkspaceSession,
+    slots: &'a [SceneSlot],
+    ctx: LayoutContext<'a>,
+    hash: u64,
+    cache: RefCell<&'a mut LayoutCache>,
+    scenes: RefCell<HashMap<usize, Rc<SceneLayout>>>,
+}
+
+impl<'a> LivePage<'a> {
+    pub fn new(
+        session: &'a WorkspaceSession,
+        slots: &'a [SceneSlot],
+        ctx: LayoutContext<'a>,
+        hash: u64,
+        cache: &'a mut LayoutCache,
+    ) -> Self {
+        Self {
+            session,
+            slots,
+            ctx,
+            hash,
+            cache: RefCell::new(cache),
+            scenes: RefCell::new(HashMap::new()),
+        }
+    }
+
+    pub fn session(&self) -> &WorkspaceSession {
+        self.session
+    }
+
+    pub fn slots(&self) -> &[SceneSlot] {
+        self.slots
+    }
+
+    /// The scene laid out.
+    pub fn scene(&self, scene: usize) -> Rc<SceneLayout> {
+        if let Some(found) = self.scenes.borrow().get(&scene) {
+            return found.clone();
+        }
+        let laid = lay_out_scene(
+            &mut self.cache.borrow_mut(),
+            self.session,
+            self.slots,
+            scene,
+            &self.ctx,
+            self.hash,
+        )
+        .unwrap_or_else(|| SceneLayout {
+            blocks: Vec::new(),
+            divider: None,
+            height: 0.0,
+            title: String::new(),
+        });
+        let laid = Rc::new(laid);
+        self.scenes.borrow_mut().insert(scene, laid.clone());
+        laid
+    }
+
+    /// The place `pos` names, and where a place is.
+    pub fn place_of(&self, pos: Pos) -> Option<Place> {
+        place_of(self.session, self.slots, pos)
+    }
+
+    pub fn pos_of(&self, place: &Place) -> Option<Pos> {
+        pos_of(self.session, self.slots, place)
+    }
+
+    fn row_points(&self, scene: usize, block: usize, row: usize) -> (RowPoints, bool) {
+        let laid = self.scene(scene);
+        let layout = &laid.blocks[block].layout;
+        (
+            RowPoints::new(&layout.rows[row]),
+            layout.kind == RowKind::SceneBreak,
+        )
+    }
+}
+
+impl Page for LivePage<'_> {
+    fn scene_count(&self) -> usize {
+        self.slots.len()
+    }
+
+    fn block_count(&self, scene: usize) -> usize {
+        self.session
+            .store()
+            .get(self.slots[scene].doc)
+            .map_or(0, |open| open.doc.blocks.len())
+    }
+
+    fn text(&self, scene: usize, block: usize) -> &str {
+        self.session
+            .store()
+            .get(self.slots[scene].doc)
+            .and_then(|open| open.doc.blocks.get(block))
+            .map_or("", |block| block.text())
+    }
+
+    fn rows(&self, scene: usize, block: usize) -> Vec<Range<usize>> {
+        self.scene(scene).blocks[block]
+            .layout
+            .rows
+            .iter()
+            .map(|row| row.range.clone())
+            .collect()
+    }
+
+    fn caret_x(&self, scene: usize, block: usize, row: usize, byte: usize) -> f32 {
+        let (points, is_break) = self.row_points(scene, block, row);
+        if is_break {
+            return scene_break::place_x(&self.scene(scene).blocks[block].layout.rows[row]);
+        }
+        points.caret_x(byte, self.ctx.column)
+    }
+
+    fn byte_at(&self, scene: usize, block: usize, row: usize, x: f32) -> usize {
+        let (points, is_break) = self.row_points(scene, block, row);
+        if is_break {
+            return 0;
+        }
+        points.byte_at(x, self.ctx.column)
+    }
+
+    fn row_top(&self, scene: usize, block: usize, row: usize) -> f32 {
+        let laid = self.scene(scene);
+        let placed = &laid.blocks[block];
+        placed.y + placed.layout.rows[row].y
+    }
+
+    fn row_height(&self, scene: usize, block: usize, row: usize) -> f32 {
+        self.scene(scene).blocks[block].layout.rows[row].height
+    }
+
+    fn scene_height(&self, scene: usize) -> f32 {
+        self.scene(scene).height
+    }
+
+    fn is_break(&self, scene: usize, block: usize) -> bool {
+        self.scene(scene).blocks[block].layout.kind == RowKind::SceneBreak
+    }
+}
+
+/// What decides how far a key scrolls the page to keep the caret in view, in
+/// logical pixels from the top of the page.
+#[derive(Debug, Clone, Copy)]
+pub struct Reach {
+    pub scroll_top: f64,
+    pub pane_height: f64,
+    /// The room left between the caret's row and the edge of the pane.
+    pub margin: f64,
+    /// Whether the caret's scene is among those laid out for the frame, so
+    /// that its place on the page is known; a scene far away is only
+    /// estimated, and the caret is put in the middle of the pane instead.
+    pub near: bool,
+}
+
+/// Where the page has to be scrolled to for a row to be in view, or none
+/// when it is. `scene_top` is where the row's scene starts on the page,
+/// `row_top` how far the row is into its scene.
+pub fn scroll_to_show(scene_top: f64, row_top: f64, row_height: f64, reach: Reach) -> Option<f64> {
+    let top = scene_top + row_top;
+    let bottom = top + row_height;
+    if !reach.near {
+        return Some(top - (reach.pane_height - row_height) / 2.0);
+    }
+    if top < reach.scroll_top + reach.margin {
+        Some(top - reach.margin)
+    } else if bottom > reach.scroll_top + reach.pane_height - reach.margin {
+        Some(bottom + reach.margin - reach.pane_height)
+    } else {
+        None
+    }
+}
+
+impl ProseView {
+    /// Runs `body` on the page as the rules see it, laid out for the column,
+    /// style and theme of the last frame, and on the page's own state. What it
+    /// lays out goes through the layout cache the frames use.
+    pub(super) fn with_page<R>(
+        &mut self,
+        cx: &App,
+        body: impl FnOnce(&LivePage<'_>, &MultibufferState) -> R,
+    ) -> Option<R> {
+        let text = self.text.clone()?;
+        let theme = cx.global::<ActiveTheme>().0;
+        let typography = Typography::STANDARD;
+        let column = column_width(&text, &typography, self.pane.0);
+        let ctx = LayoutContext {
+            text: &text,
+            typography: &typography,
+            style: self.style(),
+            theme: &theme,
+            column,
+        };
+        let hash = typography.hash(self.style(), theme.name());
+        let session = self.session.read(cx);
+        let live = LivePage::new(session, self.page.slots(), ctx, hash, &mut self.cache);
+        Some(body(&live, &self.page))
+    }
+
+    /// A caret key: moves the head by `step`, or the whole selection, as the
+    /// rules say, and brings the head into view.
+    pub fn move_caret(&mut self, step: Step, extend: bool, cx: &mut Context<Self>) {
+        self.touch_caret(cx);
+        let Some(selection) = self.caret.selection else {
+            return;
+        };
+        let goal = self.caret.goal_x;
+        let page_height = self.pane.1 - Typography::STANDARD.body_line_height();
+        let moved = self
+            .with_page(cx, |live, _| {
+                let from = Selection {
+                    anchor: live.pos_of(&selection.anchor)?,
+                    head: live.pos_of(&selection.head)?,
+                };
+                let moved = nav::apply(live, from, goal, step, extend, page_height)?;
+                Some((
+                    Selection {
+                        anchor: live.place_of(moved.selection.anchor)?,
+                        head: live.place_of(moved.selection.head)?,
+                    },
+                    moved.goal_x,
+                    moved.travelled,
+                ))
+            })
+            .flatten();
+        let Some((selection, goal, travelled)) = moved else {
+            return;
+        };
+        self.caret.selection = Some(selection);
+        self.caret.goal_x = goal;
+        if travelled != 0.0 {
+            // A page key moves the page as far as the caret went, so the
+            // caret stays where it was on the screen.
+            self.page.scroll_by(f64::from(travelled));
+        }
+        self.show_head(cx);
+        cx.notify();
+    }
+
+    /// Scrolls the page, if it has to be, so that the row of the caret has
+    /// the margin of one body line between it and the edge of the pane.
+    fn show_head(&mut self, cx: &App) {
+        let Some(selection) = self.caret.selection else {
+            return;
+        };
+        let pane_height = f64::from(self.pane.1);
+        let target = self
+            .with_page(cx, |live, page| {
+                let head = live.pos_of(&selection.head)?;
+                let rows = live.rows(head.scene, head.block);
+                let row = nav::row_of(&rows, head.byte, head.upstream);
+                let reach = Reach {
+                    scroll_top: page.scroll_top(),
+                    pane_height,
+                    margin: f64::from(Typography::STANDARD.caret_margin()),
+                    near: page.materialize_range().contains(&head.scene),
+                };
+                scroll_to_show(
+                    page.offset(head.scene),
+                    f64::from(live.row_top(head.scene, head.block, row)),
+                    f64::from(live.row_height(head.scene, head.block, row)),
+                    reach,
+                )
+            })
+            .flatten();
+        if let Some(scroll_top) = target {
+            self.page.set_viewport(scroll_top, pane_height);
+        }
+    }
+
+    /// `Ctrl+A`: the scene that holds the caret, or the whole page when that
+    /// is selected already.
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.touch_caret(cx);
+        let Some(selection) = self.caret.selection else {
+            return;
+        };
+        let made = self
+            .with_page(cx, |live, _| {
+                let from = Selection {
+                    anchor: live.pos_of(&selection.anchor)?,
+                    head: live.pos_of(&selection.head)?,
+                };
+                let all = nav::select_all(live, from)?;
+                Some(Selection {
+                    anchor: live.place_of(all.anchor)?,
+                    head: live.place_of(all.head)?,
+                })
+            })
+            .flatten();
+        if let Some(all) = made {
+            self.caret.selection = Some(all);
+            self.caret.goal_x = None;
+            cx.notify();
+        }
+    }
+
+    /// `Ctrl+C`: the selected text as plain text on the clipboard the program
+    /// set. With none set, or nothing selected, nothing happens.
+    pub fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        self.touch_caret(cx);
+        let Some(selection) = self.caret.selection else {
+            return;
+        };
+        let text = self
+            .with_page(cx, |live, _| {
+                let from = live.pos_of(&selection.anchor)?;
+                let to = live.pos_of(&selection.head)?;
+                let (start, end) = if from.order() <= to.order() {
+                    (from, to)
+                } else {
+                    (to, from)
+                };
+                Some(selected_text(live, start, end))
+            })
+            .flatten()
+            .unwrap_or_default();
+        if text.is_empty() {
+            return;
+        }
+        if let Some(clipboard) = cx.try_global::<ClipboardGlobal>()
+            && let Err(error) = clipboard.0.write(&ClipboardContent::plain(text))
+        {
+            eprintln!("estel: {error}");
+        }
+    }
+}

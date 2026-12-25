@@ -60,6 +60,8 @@ pub trait Page {
     fn byte_at(&self, scene: usize, block: usize, row: usize, x: f32) -> usize;
     /// How far the top of a row is from the top of its scene.
     fn row_top(&self, scene: usize, block: usize, row: usize) -> f32;
+    /// How tall a row is.
+    fn row_height(&self, scene: usize, block: usize, row: usize) -> f32;
     /// How far the top of a scene is from the top of the next one.
     fn scene_height(&self, scene: usize) -> f32;
     /// Whether the block is a scene break.

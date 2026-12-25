@@ -450,6 +450,9 @@ fn the_page_has_no_motion_and_no_spacing_of_its_own() {
     }
     for file in files {
         let text = std::fs::read_to_string(&file).expect("a source file");
+        // The one timer of the page is the caret's blink, in `blink.rs`; no
+        // other file spawns a task or names a timer.
+        let own = file.ends_with("blink.rs");
         for word in [
             "Animation",
             "with_animation",
@@ -460,7 +463,20 @@ fn the_page_has_no_motion_and_no_spacing_of_its_own() {
             "cursor_style",
             "CursorStyle",
         ] {
+            if own && matches!(word, "cx.spawn" | "Timer") {
+                continue;
+            }
             assert!(!text.contains(word), "{word} in {}", file.display());
+        }
+        if own {
+            // The blink flips a flag and asks for a frame; it never lays out.
+            for word in ["layout", "Layout", "prepare", "shape_line", "wrap"] {
+                assert!(
+                    !text.contains(word),
+                    "{word} in {}: a blink must not lay anything out",
+                    file.display()
+                );
+            }
         }
         if !file.ends_with("typography.rs") {
             let wrong = numbers_written_in_place(&text);
@@ -722,7 +738,11 @@ fn after_a_scroll_the_value_holds_the_rows_now_on_screen() {
 fn other_keys_move_no_row_and_no_scroll_position() {
     let mut page = open(&tall_scenes(2));
     let rows = page.rows();
-    for key in ["a", "down", "pagedown", "home", "end", "space", "escape"] {
+    // The caret keys move the caret and the page now; these never did and
+    // still do not.
+    for key in [
+        "a", "space", "escape", "ctrl-x", "ctrl-v", "ctrl-k", "ctrl-s",
+    ] {
         page.with_window(|window, cx| window.press(key, cx));
     }
     assert_eq!(page.rows(), rows);

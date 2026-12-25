@@ -2,7 +2,9 @@
 //! continuous column of text.
 
 pub mod accessibility;
+pub mod blink;
 pub mod cache;
+pub mod caret;
 pub mod copy;
 pub mod flow;
 pub mod frame;
@@ -11,6 +13,7 @@ pub mod layout;
 pub mod nav;
 pub mod paint;
 pub mod place;
+pub mod pointer;
 mod scene_break;
 pub mod typography;
 pub mod view;
