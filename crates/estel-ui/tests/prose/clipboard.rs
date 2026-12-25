@@ -177,3 +177,19 @@ fn selecting_and_jumping_across_the_page_lays_out_only_the_scene_it_lands_in() {
         made(&page) - before_select
     );
 }
+
+#[test]
+fn a_selection_from_the_end_of_a_block_to_the_start_of_the_next_copies_one_blank_line() {
+    let mut page = open(&scenes());
+    let clipboard = with_clipboard(&mut page);
+    key(
+        &mut page,
+        "shift-right shift-right shift-right shift-right shift-right ctrl-c",
+    );
+    assert_eq!(copied(&clipboard).as_deref(), Some("Title"));
+    key(&mut page, "end shift-right ctrl-c");
+    assert_eq!(copied(&clipboard).as_deref(), Some("\n\n"));
+    // Ending at the start of the next block keeps the blank line after the text.
+    key(&mut page, "ctrl-home shift-ctrl-down ctrl-c");
+    assert_eq!(copied(&clipboard).as_deref(), Some("Title\n\n"));
+}

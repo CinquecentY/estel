@@ -5,14 +5,16 @@ use super::scene_break::MARK;
 
 /// What the selection from `start` to `end`, in the order of the page, holds
 /// as plain text: the text as the writer sees it, without marks or list
-/// markers; blocks and scenes one blank line apart, with no line between
-/// scenes and no scene title; a raw block as its source; a scene break as the
-/// mark it is drawn as. A selection that holds nothing gives nothing.
+/// markers; one blank line for every block boundary and every scene boundary
+/// inside the selection, whether or not anything of the block beyond the
+/// boundary is selected; no scene title; a raw block as its source; a scene
+/// break as the mark it is drawn as. A selection with equal ends holds
+/// nothing.
 pub fn selected_text(page: &dyn Page, start: Pos, end: Pos) -> String {
     if start.order() >= end.order() {
         return String::new();
     }
-    let mut parts: Vec<String> = Vec::new();
+    let mut parts: Vec<&str> = Vec::new();
     for scene in start.scene..=end.scene.min(page.scene_count().saturating_sub(1)) {
         for block in 0..page.block_count(scene) {
             let here = (scene, block);
@@ -23,9 +25,8 @@ pub fn selected_text(page: &dyn Page, start: Pos, end: Pos) -> String {
                 // A break has one place; it is selected when the selection
                 // reaches past it.
                 let place = (scene, block, 0);
-                if place >= start.order() && place < end.order() {
-                    parts.push(MARK.to_owned());
-                }
+                let selected = place >= start.order() && place < end.order();
+                parts.push(if selected { MARK } else { "" });
                 continue;
             }
             let text = page.text(scene, block);
@@ -39,11 +40,7 @@ pub fn selected_text(page: &dyn Page, start: Pos, end: Pos) -> String {
             } else {
                 text.len()
             };
-            if let Some(part) = text.get(from..to.max(from))
-                && !part.is_empty()
-            {
-                parts.push(part.to_owned());
-            }
+            parts.push(text.get(from..to.max(from)).unwrap_or(""));
         }
     }
     parts.join("\n\n")

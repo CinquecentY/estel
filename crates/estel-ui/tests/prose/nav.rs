@@ -713,22 +713,38 @@ fn copying_blocks_and_scenes_leaves_one_blank_line_between_them() {
 }
 
 #[test]
-fn an_empty_block_adds_no_blank_lines_and_a_selection_ending_on_a_break_leaves_it_out() {
+fn every_block_and_scene_boundary_inside_the_selection_is_one_blank_line() {
     let page = story();
     let whole = copied(&page, at(0, 0, 0), page_end(&page).expect("an end"));
+    // The empty block of the last scene is a block with its two boundaries.
     assert_eq!(
         whole,
-        "alpha beta\n\nTitle\n\none\n\n* * *\n\nraw\nline two\n\nlast words here"
+        "alpha beta\n\nTitle\n\none\n\n* * *\n\nraw\nline two\n\n\n\nlast words here"
     );
-    assert_eq!(copied(&page, at(1, 0, 1), at(1, 1, 0)), "ne");
-    assert_eq!(copied(&page, at(1, 1, 0), at(1, 2, 0)), "* * *");
+    // A selection ending at the start of a block keeps the boundary before it.
+    assert_eq!(copied(&page, at(1, 0, 1), at(1, 1, 0)), "ne\n\n");
+    assert_eq!(copied(&page, at(1, 1, 0), at(1, 2, 0)), "* * *\n\n");
+    assert_eq!(copied(&page, at(1, 2, 4), at(2, 0, 0)), "line two\n\n");
 }
 
 #[test]
-fn a_selection_that_starts_or_ends_on_an_empty_block_holds_only_the_rest() {
+fn a_selection_from_the_end_of_a_block_to_the_start_of_the_next_copies_the_boundary_alone() {
     let page = story();
-    assert_eq!(copied(&page, at(2, 0, 0), at(2, 1, 4)), "last");
-    assert_eq!(copied(&page, at(1, 2, 4), at(2, 0, 0)), "line two");
+    // Two blocks of one scene.
+    assert_eq!(copied(&page, at(0, 0, 10), at(0, 1, 0)), "\n\n");
+    // Two scenes: the end of one and the start of the next.
+    assert_eq!(copied(&page, at(0, 1, 5), at(1, 0, 0)), "\n\n");
+    // Equal ends copy nothing, wherever they are.
+    for place in [at(0, 0, 10), at(0, 1, 0), at(1, 1, 0), at(2, 0, 0)] {
+        assert_eq!(copied(&page, place, place), "");
+    }
+}
+
+#[test]
+fn a_selection_that_starts_or_ends_on_an_empty_block_keeps_its_boundary() {
+    let page = story();
+    assert_eq!(copied(&page, at(2, 0, 0), at(2, 1, 4)), "\n\nlast");
+    assert_eq!(copied(&page, at(1, 2, 4), at(2, 0, 0)), "line two\n\n");
 }
 
 #[test]
@@ -739,10 +755,30 @@ fn page_keys_through_a_short_row_keep_the_column_and_bring_it_back() {
     let down = apply(&page, from, None, Step::PageDown, false, ROW).expect("down");
     assert_eq!(down.selection, caret(at(0, 1, 2)), "the short row's end");
     assert_eq!(down.goal_x, Some(8.0 * CHAR), "the column is kept");
-    let again = apply(&page, down.selection, down.goal_x, Step::PageDown, false, ROW).expect("down");
+    let again = apply(
+        &page,
+        down.selection,
+        down.goal_x,
+        Step::PageDown,
+        false,
+        ROW,
+    )
+    .expect("down");
     assert_eq!(again.selection, caret(at(0, 2, 8)), "the column came back");
-    let up = apply(&page, again.selection, again.goal_x, Step::PageUp, false, ROW).expect("up");
+    let up = apply(
+        &page,
+        again.selection,
+        again.goal_x,
+        Step::PageUp,
+        false,
+        ROW,
+    )
+    .expect("up");
     assert_eq!(up.selection, caret(at(0, 1, 2)));
     let back = apply(&page, up.selection, up.goal_x, Step::PageUp, false, ROW).expect("up");
-    assert_eq!(back.selection, caret(at(0, 0, 8)), "and up to where it began");
+    assert_eq!(
+        back.selection,
+        caret(at(0, 0, 8)),
+        "and up to where it began"
+    );
 }
