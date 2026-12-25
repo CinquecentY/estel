@@ -29,6 +29,7 @@ pub(super) fn layout(ctx: &LayoutContext, body: &Face, gap: f32) -> BlockLayout 
         y: 0.0,
         width,
         height: face.line_height,
+        color: face.color,
         line: Rc::new(line),
     };
     finish(RowKind::SceneBreak, vec![row], face.line_height, 0.0, gap)

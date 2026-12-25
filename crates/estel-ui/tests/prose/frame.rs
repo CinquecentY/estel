@@ -36,7 +36,8 @@ fn frame_of(scenes: &[(&str, f32)], viewport: f32) -> FrameRows {
             .iter()
             .map(|block| Rc::new(layout_block(block, &ctx)))
             .collect();
-        let scene: SceneLayout = layout_scene(blocks, slot == 0, &format!("Scene {slot}"), &ctx);
+        let scene: SceneLayout =
+            layout_scene(blocks, slot == 0, false, &format!("Scene {slot}"), &ctx);
         builder.add_scene(slot, *top, &scene);
     }
     builder.finish()

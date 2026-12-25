@@ -54,35 +54,43 @@ pub fn rows_for(frame: &FrameRows, scale: f32, origin: (f32, f32)) -> Vec<A11yRo
 /// moves over it; a word starts at the first character after whitespace.
 /// This only tells a screen reader where to stop when it reads word by word,
 /// so it follows the toolkit's own convention instead of the stricter blank
-/// rule that applies to what the writer typed. `None` when a character is too
-/// long to describe.
-fn characters(text: &str) -> Option<(Vec<u8>, Vec<usize>)> {
+/// rule that applies to what the writer typed.
+///
+/// A length is one byte, so a grapheme of more than 255 bytes (a letter with
+/// hundreds of accents) is described as several characters, cut between the
+/// characters it is made of. Every byte of the text is still described.
+fn characters(text: &str) -> (Vec<u8>, Vec<usize>) {
     let mut starts = vec![0];
     starts.extend(estel_core::grapheme_starts(text));
     starts.push(text.len());
     let mut lengths = Vec::with_capacity(starts.len());
     let mut words = Vec::new();
     let mut was_space = true;
-    for (index, pair) in starts.windows(2).enumerate() {
+    for pair in starts.windows(2) {
         let grapheme = &text[pair[0]..pair[1]];
-        lengths.push(u8::try_from(grapheme.len()).ok()?);
         let is_space = grapheme.chars().all(char::is_whitespace);
         if was_space && !is_space {
-            words.push(index);
+            words.push(lengths.len());
         }
         was_space = is_space;
+        let mut piece = 0_usize;
+        for c in grapheme.chars() {
+            if piece + c.len_utf8() > usize::from(u8::MAX) {
+                lengths.push(u8::try_from(piece).unwrap_or(u8::MAX));
+                piece = 0;
+            }
+            piece += c.len_utf8();
+        }
+        lengths.push(u8::try_from(piece).unwrap_or(u8::MAX));
     }
-    Some((lengths, words))
+    (lengths, words)
 }
 
 /// Pushes one run for each row (more than one for a row of more than 255
-/// characters). A row whose characters cannot be described adds nothing and
-/// the others still do; the editor's value holds all the text either way.
+/// characters).
 pub fn push_runs(rows: &[A11yRow], builder: &mut A11ySubtreeBuilder) {
     for (row_index, row) in rows.iter().enumerate() {
-        let Some((lengths, words)) = characters(&row.text) else {
-            continue;
-        };
+        let (lengths, words) = characters(&row.text);
         let chunks: Vec<&[u8]> = lengths.chunks(RUN_CHARACTERS).collect();
         let ids: Vec<_> = (0..chunks.len())
             .map(|chunk| builder.synthetic_node_id(("row", row_index, chunk)))
@@ -127,7 +135,7 @@ mod tests {
             "e\u{301} with a mark",
             "",
         ] {
-            let (lengths, _) = characters(text).expect("short characters");
+            let (lengths, _) = characters(text);
             let total: usize = lengths.iter().map(|length| usize::from(*length)).sum();
             assert_eq!(total, text.len(), "{text:?}");
         }
@@ -135,14 +143,24 @@ mod tests {
 
     #[test]
     fn a_grapheme_is_one_character_and_a_word_starts_after_a_space() {
-        let (lengths, words) = characters("ab \u{e9}\u{301}d\n").expect("short characters");
+        let (lengths, words) = characters("ab \u{e9}\u{301}d\n");
         assert_eq!(lengths, [1, 1, 1, 4, 1, 1]);
         assert_eq!(words, [0, 3]);
     }
 
     #[test]
-    fn a_character_too_long_to_describe_is_left_out() {
-        let text = format!("a{}", "\u{301}".repeat(200));
-        assert!(characters(&text).is_none());
+    fn a_character_too_long_to_describe_is_described_in_pieces() {
+        // A letter with two hundred accents is 401 bytes: two characters of
+        // at most 255 bytes, each ending between two characters of Unicode.
+        let text = format!("a{}b", "\u{301}".repeat(200));
+        let (lengths, words) = characters(&text);
+        assert_eq!(lengths, [255, 146, 1]);
+        assert_eq!(words, [0]);
+        let mut at = 0;
+        for length in lengths {
+            at += usize::from(length);
+            assert!(text.is_char_boundary(at), "a piece ends inside a character");
+        }
+        assert_eq!(at, text.len());
     }
 }

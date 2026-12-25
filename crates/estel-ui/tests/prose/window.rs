@@ -86,17 +86,14 @@ fn the_rows_of_the_scenes_come_in_the_order_of_the_scenes() {
 fn the_column_is_sixty_six_characters_wide_and_centred_under_the_padding() {
     let mut page = open(&three_scenes());
     let advance = body_advance(&mut page);
-    let left = (WINDOW_WIDTH - T.column_chars * advance) / 2.0;
+    let left = (WINDOW_WIDTH - 66.0 * advance) / 2.0;
     let rows = page.rows();
     assert!(
         (rows[0].0 - left).abs() < 0.01,
         "{} against {left}",
         rows[0].0
     );
-    assert_eq!(
-        rows[0].1, T.pane_padding,
-        "the first row starts at the padding"
-    );
+    assert_eq!(rows[0].1, 40.0, "the first row starts at the padding");
 }
 
 #[test]
@@ -104,7 +101,7 @@ fn a_window_narrower_than_the_column_keeps_the_padding_at_both_sides() {
     let mut page = open(&three_scenes());
     page.resize(400.0, 600.0);
     let rows = page.rows();
-    assert!(rows.iter().all(|row| row.0 == T.pane_padding), "{rows:?}");
+    assert!(rows.iter().all(|row| row.0 == 40.0), "{rows:?}");
 }
 
 #[test]
@@ -200,7 +197,7 @@ fn the_wheel_moves_the_page_by_what_it_turned_and_stops_at_the_ends() {
     assert_eq!(scroll_top(&page), end, "the bottom stops it");
     let last = page.rows().last().cloned().expect("a last row");
     assert!(
-        last.1 + last.2 <= WINDOW_HEIGHT - T.pane_padding + 0.5,
+        last.1 + last.2 <= WINDOW_HEIGHT - 40.0 + 0.5,
         "the last row ends above the bottom padding: {last:?}"
     );
 }
@@ -291,8 +288,16 @@ fn a_resize_keeps_the_place_the_writer_was_reading() {
         })
     };
     let (slot, distance) = anchor(&page).expect("an anchor");
-    page.resize(900.0, 700.0);
+    let wide = page.rows();
+    // 600 px less the padding on both sides is narrower than the column of
+    // 66 characters, so the column shrinks and every scene is set again.
+    page.resize(600.0, 700.0);
     let after = page.rows();
+    assert_ne!(
+        after.iter().map(|row| &row.3).collect::<Vec<_>>(),
+        wide.iter().map(|row| &row.3).collect::<Vec<_>>(),
+        "the narrower column wraps the text differently"
+    );
     page.frame();
     assert_eq!(
         page.rows(),
@@ -400,23 +405,103 @@ fn the_page_has_no_motion_and_no_spacing_of_its_own() {
             assert!(!text.contains(word), "{word} in {}", file.display());
         }
         if !file.ends_with("typography.rs") {
-            for (number, line) in text.lines().enumerate() {
-                let mut rest = line;
-                while let Some(at) = rest.find("px(") {
-                    let after = &rest[at + 3..];
-                    let literal = after.starts_with(|c: char| c.is_ascii_digit())
-                        && !after.starts_with("0.0)")
-                        && !after.starts_with("0)");
-                    assert!(
-                        !literal,
-                        "{}:{}: a size written in place: {line}",
-                        file.display(),
-                        number + 1
-                    );
-                    rest = after;
+            let wrong = numbers_written_in_place(&text);
+            assert!(
+                wrong.is_empty(),
+                "{}: a number written in place: {wrong:?}",
+                file.display()
+            );
+        }
+    }
+}
+
+/// The lines of a source file, without comments and without its tests, that
+/// write a pixel value: a `px(` or `Pixels::from(` with a literal, or a
+/// decimal number that is not zero, a half or a halving, or the value of a
+/// named constant.
+fn numbers_written_in_place(source: &str) -> Vec<String> {
+    let code = source.split("#[cfg(test)]").next().unwrap_or(source);
+    let mut found = Vec::new();
+    for line in code.lines() {
+        let line = line.split("//").next().unwrap_or("");
+        let trimmed = line.trim_start();
+        let named = [
+            "const ",
+            "pub const ",
+            "pub(super) const ",
+            "pub(crate) const ",
+        ]
+        .iter()
+        .any(|start| trimmed.starts_with(start));
+        for call in ["px(", "Pixels::from("] {
+            let mut rest = line;
+            while let Some(at) = rest.find(call) {
+                let after = rest[at + call.len()..].trim_start();
+                if after.starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '.') {
+                    found.push(line.trim().to_owned());
                 }
+                rest = &rest[at + call.len()..];
             }
         }
+        if named {
+            continue;
+        }
+        let bytes = line.as_bytes();
+        let mut at = 0;
+        while at < bytes.len() {
+            let starts = bytes[at].is_ascii_digit()
+                && (at == 0 || !(bytes[at - 1].is_ascii_alphanumeric() || bytes[at - 1] == b'_'));
+            if !starts {
+                at += 1;
+                continue;
+            }
+            let mut end = at;
+            while end < bytes.len() && bytes[end].is_ascii_digit() {
+                end += 1;
+            }
+            if end + 1 < bytes.len() && bytes[end] == b'.' && bytes[end + 1].is_ascii_digit() {
+                end += 1;
+                while end < bytes.len() && bytes[end].is_ascii_digit() {
+                    end += 1;
+                }
+                let number = &line[at..end];
+                let halving = number == "2.0"
+                    && (line[..at].ends_with("/ ") || line[end..].trim_start().starts_with('*'));
+                if number != "0.0" && !halving {
+                    found.push(line.trim().to_owned());
+                }
+            }
+            at = end.max(at + 1);
+        }
+    }
+    found
+}
+
+#[test]
+fn the_scan_for_numbers_written_in_place_sees_what_it_should() {
+    for wrong in [
+        "let a = px(12.0);",
+        "let a = px(-1.0);",
+        "let a = px( 3);",
+        "let a = Pixels::from(4.0);",
+        "let a = width * 0.6;",
+        "let a = x.max(1.0);",
+        "let a = 1.5_f32;",
+    ] {
+        assert!(!numbers_written_in_place(wrong).is_empty(), "{wrong}");
+    }
+    for right in [
+        "let a = px(x);",
+        "let a = (b - c) / 2.0;",
+        "let a = 2.0 * pad;",
+        "let a = 0.0_f32;",
+        "const SAME: f32 = 0.001;",
+        "// px(12.0) in a comment",
+        "let a = b; // 0.6 after code",
+        "let a = items[1];",
+        "#[cfg(test)]\nlet a = px(12.0);",
+    ] {
+        assert!(numbers_written_in_place(right).is_empty(), "{right}");
     }
 }
 
@@ -620,4 +705,26 @@ fn a_short_page_keeps_its_place_through_a_narrow_window_and_back() {
     page.resize(WINDOW_WIDTH, WINDOW_HEIGHT);
     assert_eq!(scroll_top(&page), top);
     assert_eq!(page.rows(), before);
+}
+
+#[test]
+fn a_row_with_a_character_of_hundreds_of_bytes_still_has_its_run() {
+    let accents = "\u{301}".repeat(200);
+    let files = vec![(
+        "a.md".to_owned(),
+        format!("Before a{accents} and after.\n\nPlain row.\n"),
+    )];
+    let mut page = open(&files);
+    VisualTestContext::from_window(page.handle, &page.cx).simulate_accessibility_activation();
+    let tree = page.with_window(|window, _| window.debug_a11y_tree_json().unwrap_or_default());
+    let runs = tree.matches("\"role\": \"TextRun\"").count();
+    assert_eq!(
+        runs,
+        page.rows().len(),
+        "one run to a row, the long one too"
+    );
+    assert!(
+        tree.contains(&format!("a{accents}")),
+        "its text is in a run"
+    );
 }

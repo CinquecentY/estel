@@ -30,6 +30,8 @@ pub struct RowGeometry {
     pub width: f32,
     /// The height of the row's line box.
     pub height: f32,
+    /// The colour the row's text is set in.
+    pub color: Hsla,
 }
 
 /// Something the canvas draws, in pane coordinates.
@@ -134,6 +136,7 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
                 y,
                 width: title_width,
                 height: divider.title_height,
+                color: divider.title_color,
             });
             self.frame.texts.push(divider.title.text.clone());
             self.frame.items.push(PaintItem::Text {
@@ -182,6 +185,7 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
                     y,
                     width: row.width,
                     height: row.height,
+                    color: row.color,
                 });
                 self.frame.texts.push(row.line.text.clone());
                 self.frame.items.push(PaintItem::Text {

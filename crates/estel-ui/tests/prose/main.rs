@@ -7,6 +7,7 @@ mod frame;
 mod generated;
 mod layout;
 mod page;
+mod paint;
 mod scroll;
 mod window;
 mod wrap;

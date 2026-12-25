@@ -33,23 +33,24 @@ impl ParagraphStyle {
     }
 }
 
-/// Where a spacing value comes from, so a value that comes from nowhere can
-/// be found.
+/// What kind of number a field of the table is, so a number that comes from
+/// nowhere can be found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
-    /// The 4 px grid; the value must be one of [`GRID`].
+    /// A pixel measure on the 4 px grid; the value must be one of [`GRID`].
     Grid,
-    /// A derived value of the typography table (a size times a factor).
-    Table,
-    /// A measure the design gives for the screen.
+    /// A pixel measure the design gives for the screen, off the grid.
     Design,
+    /// Part of the type scale: a size, a weight, a factor of a size or a
+    /// count of characters.
+    Scale,
 }
 
 /// The values the 4 px grid allows.
 pub const GRID: [f32; 7] = [4.0, 8.0, 12.0, 16.0, 20.0, 24.0, 32.0];
 
 macro_rules! typography {
-    ($($field:ident: $value:expr,)*) => {
+    ($($field:ident: $value:expr, $source:ident,)*) => {
         /// The typography table. Sizes are logical pixels, `*_line` and
         /// `*_em` are factors of a font size, weights are CSS weights.
         #[derive(Debug, Clone, Copy, PartialEq)]
@@ -61,10 +62,11 @@ macro_rules! typography {
             /// The values the program uses.
             pub const STANDARD: Typography = Typography { $($field: $value,)* };
 
-            /// Every field with its name and value. The hash walks this, so a
-            /// field added to the table is hashed without anyone remembering.
-            pub fn entries(&self) -> Vec<(&'static str, f32)> {
-                vec![$((stringify!($field), self.$field),)*]
+            /// Every field with its name, value and where it comes from. The
+            /// hash walks this, so a field added to the table is hashed
+            /// without anyone remembering.
+            pub fn entries(&self) -> Vec<(&'static str, f32, Source)> {
+                vec![$((stringify!($field), self.$field, Source::$source),)*]
             }
         }
     };
@@ -72,45 +74,48 @@ macro_rules! typography {
 
 typography! {
     // Body text
-    body_size: 16.5,
-    body_weight: 400.0,
-    body_line: 1.75,
-    paragraph_gap_web_em: 0.85,
-    paragraph_gap_book_em: 0.25,
-    book_indent_em: 1.5,
+    body_size: 16.5, Scale,
+    body_weight: 400.0, Scale,
+    body_line: 1.75, Scale,
+    paragraph_gap_web_em: 0.85, Scale,
+    paragraph_gap_book_em: 0.25, Scale,
+    book_indent_em: 1.5, Scale,
     // Headings
-    heading_weight: 700.0,
-    heading_line: 1.35,
-    heading_above_em: 1.4,
-    heading_below_em: 0.5,
-    h1_size: 24.0,
-    h2_size: 20.0,
-    h3_size: 17.5,
-    strike_width: 1.0,
+    heading_weight: 700.0, Scale,
+    bold_weight: 700.0, Scale,
+    heading_line: 1.35, Scale,
+    heading_above_em: 1.4, Scale,
+    heading_below_em: 0.5, Scale,
+    h1_size: 24.0, Scale,
+    h2_size: 20.0, Scale,
+    h3_size: 17.5, Scale,
+    strike_width: 1.0, Design,
     // Quotes
-    quote_size: 16.0,
-    quote_line: 1.70,
-    quote_rule_width: 2.0,
-    quote_padding: 16.0,
+    quote_size: 16.0, Scale,
+    quote_line: 1.70, Scale,
+    quote_rule_width: 2.0, Design,
+    quote_padding: 16.0, Grid,
     // Lists
-    list_gap_em: 0.3,
-    list_indent_em: 1.5,
-    list_marker_gap_em: 0.5,
+    list_gap_em: 0.3, Scale,
+    list_indent_em: 1.5, Scale,
+    list_marker_gap_em: 0.5, Scale,
     // Raw blocks
-    raw_size: 13.5,
-    raw_line: 1.75,
+    raw_size: 13.5, Scale,
+    raw_weight: 400.0, Scale,
+    raw_line: 1.75, Scale,
     // The page
-    pane_padding: 40.0,
-    column_chars: 66.0,
-    focus_ring_width: 2.0,
+    pane_padding: 40.0, Design,
+    column_chars: 66.0, Scale,
+    column_min: 1.0, Design,
+    focus_ring_width: 2.0, Design,
     // The line between scenes
-    divider_margin_above: 4.0,
-    divider_margin_below: 20.0,
-    divider_line_width: 1.0,
-    divider_padding: 4.0,
-    divider_content_min: 20.0,
-    divider_title_size: 12.0,
-    divider_title_weight: 500.0,
+    divider_margin_above: 4.0, Grid,
+    divider_margin_below: 20.0, Grid,
+    divider_line_width: 1.0, Design,
+    divider_padding: 4.0, Grid,
+    divider_content_min: 20.0, Grid,
+    divider_title_size: 12.0, Scale,
+    divider_title_weight: 500.0, Scale,
 }
 
 impl Typography {
@@ -186,65 +191,13 @@ impl Typography {
     /// theme, so the theme is part of it.
     pub fn hash(&self, style: ParagraphStyle, theme: ThemeName) -> u64 {
         let mut hasher = DefaultHasher::new();
-        for (name, value) in self.entries() {
+        for (name, value, _) in self.entries() {
             name.hash(&mut hasher);
             value.to_bits().hash(&mut hasher);
         }
         style.hash(&mut hasher);
         theme.hash(&mut hasher);
         hasher.finish()
-    }
-
-    /// The spacing values in pixels, by name and where they come from.
-    pub fn spacing(&self) -> Vec<(&'static str, f32, Source)> {
-        vec![
-            ("pane_padding", self.pane_padding, Source::Design),
-            ("quote_rule_width", self.quote_rule_width, Source::Design),
-            ("quote_padding", self.quote_padding, Source::Grid),
-            ("quote_text_x", self.quote_text_x(), Source::Design),
-            ("focus_ring_width", self.focus_ring_width, Source::Design),
-            (
-                "divider_margin_above",
-                self.divider_margin_above,
-                Source::Grid,
-            ),
-            (
-                "divider_margin_below",
-                self.divider_margin_below,
-                Source::Grid,
-            ),
-            (
-                "divider_line_width",
-                self.divider_line_width,
-                Source::Design,
-            ),
-            ("divider_padding", self.divider_padding, Source::Grid),
-            (
-                "divider_content_min",
-                self.divider_content_min,
-                Source::Grid,
-            ),
-            (
-                "paragraph_gap_web",
-                self.paragraph_gap(ParagraphStyle::WebSerialBlock),
-                Source::Table,
-            ),
-            (
-                "paragraph_gap_book",
-                self.paragraph_gap(ParagraphStyle::BookIndent),
-                Source::Table,
-            ),
-            ("book_indent", self.book_indent(), Source::Table),
-            ("list_item_gap", self.list_item_gap(), Source::Design),
-            ("list_text_x", self.list_text_x(0), Source::Table),
-            ("list_marker_gap", self.list_marker_gap(), Source::Table),
-            ("h1_above", self.heading_above(1), Source::Table),
-            ("h1_below", self.heading_below(1), Source::Table),
-            ("h2_above", self.heading_above(2), Source::Table),
-            ("h2_below", self.heading_below(2), Source::Table),
-            ("h3_above", self.heading_above(3), Source::Table),
-            ("h3_below", self.heading_below(3), Source::Table),
-        ]
     }
 }
 
@@ -287,40 +240,42 @@ mod tests {
         near(T.divider_height(), 30.0);
     }
 
+    fn named(source: Source) -> Vec<&'static str> {
+        T.entries()
+            .into_iter()
+            .filter(|&(_, _, of)| of == source)
+            .map(|(name, _, _)| name)
+            .collect()
+    }
+
     #[test]
-    fn every_grid_spacing_is_on_the_grid_and_the_others_are_named() {
-        let spacing = T.spacing();
-        for (name, value, source) in &spacing {
-            if *source == Source::Grid {
-                assert!(GRID.contains(value), "{name} = {value} is not on the grid");
+    fn every_grid_measure_is_on_the_grid_and_the_others_are_named() {
+        for (name, value, source) in T.entries() {
+            if source == Source::Grid {
+                assert!(GRID.contains(&value), "{name} = {value} is not on the grid");
             }
         }
-        let mut others: Vec<&str> = spacing
-            .iter()
-            .filter(|(_, _, source)| *source != Source::Grid)
-            .map(|(name, _, _)| *name)
-            .collect();
-        others.sort_unstable();
         assert_eq!(
-            others,
+            named(Source::Grid),
             [
-                "book_indent",
-                "divider_line_width",
-                "focus_ring_width",
-                "h1_above",
-                "h1_below",
-                "h2_above",
-                "h2_below",
-                "h3_above",
-                "h3_below",
-                "list_item_gap",
-                "list_marker_gap",
-                "list_text_x",
-                "pane_padding",
-                "paragraph_gap_book",
-                "paragraph_gap_web",
+                "quote_padding",
+                "divider_margin_above",
+                "divider_margin_below",
+                "divider_padding",
+                "divider_content_min",
+            ]
+        );
+        // A pixel measure off the grid has to be on this list, which is to be
+        // read whenever a name is added to it.
+        assert_eq!(
+            named(Source::Design),
+            [
+                "strike_width",
                 "quote_rule_width",
-                "quote_text_x",
+                "pane_padding",
+                "column_min",
+                "focus_ring_width",
+                "divider_line_width",
             ]
         );
     }
@@ -344,7 +299,7 @@ mod tests {
         let count = T.entries().len();
         for index in 0..count {
             let mut copy = T;
-            let (name, _) = T.entries()[index];
+            let (name, _, _) = T.entries()[index];
             match name {
                 "body_size" => copy.body_size += 0.5,
                 "body_weight" => copy.body_weight += 100.0,
@@ -353,6 +308,9 @@ mod tests {
                 "paragraph_gap_book_em" => copy.paragraph_gap_book_em += 0.05,
                 "book_indent_em" => copy.book_indent_em += 0.5,
                 "strike_width" => copy.strike_width += 1.0,
+                "bold_weight" => copy.bold_weight += 100.0,
+                "raw_weight" => copy.raw_weight += 100.0,
+                "column_min" => copy.column_min += 1.0,
                 "heading_weight" => copy.heading_weight += 100.0,
                 "heading_line" => copy.heading_line += 0.05,
                 "heading_above_em" => copy.heading_above_em += 0.1,

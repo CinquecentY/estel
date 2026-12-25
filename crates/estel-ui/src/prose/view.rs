@@ -21,6 +21,12 @@ use super::paint::{ProseCanvasElement, Ring};
 use super::typography::{ParagraphStyle, Typography};
 use crate::theme::{ActiveTheme, Theme, Token};
 
+/// How far a column or a height may move before it counts as changed, in
+/// logical pixels. Layout is in floating point and the same text lays out to
+/// the same number, so this only absorbs rounding.
+const SAME_COLUMN: f32 = 0.001;
+const SAME_HEIGHT: f64 = 0.01;
+
 /// The prose page of a window. It reads the scenes of the folder from the
 /// session and owns everything about how they are shown: where the page is
 /// scrolled to, how tall each scene was measured to be, the layouts kept for
@@ -152,7 +158,14 @@ impl ProseView {
                 self.cache.get_or_layout(key, || layout_block(block, ctx))
             })
             .collect();
-        Some(layout_scene(blocks, slot == 0, &open.title(), ctx))
+        let before_divider = slot + 1 < self.page.slots().len();
+        Some(layout_scene(
+            blocks,
+            slot == 0,
+            before_divider,
+            &open.title(),
+            ctx,
+        ))
     }
 
     /// Lays out what is near the pane and collects the rows it shows. This is
@@ -169,7 +182,7 @@ impl ProseView {
         pane_height: f32,
     ) {
         let typography = Typography::STANDARD;
-        let room = (pane_width - 2.0 * typography.pane_padding).max(1.0);
+        let room = (pane_width - 2.0 * typography.pane_padding).max(typography.column_min);
         // The column is the width of the characters per row the design asks
         // for, or all the room there is where that is more. A font that
         // cannot give the width of a character has no column of its own, so
@@ -193,7 +206,7 @@ impl ProseView {
 
         let column_changed = self
             .last_column
-            .is_some_and(|last| (last - column).abs() > 0.001);
+            .is_some_and(|last| (last - column).abs() > SAME_COLUMN);
         // What the writer is looking at when the column changes, as a scene
         // and a distance into it, put back after every pass below: while
         // heights are still estimates the page may be too short to hold the
@@ -238,7 +251,7 @@ impl ProseView {
                 };
                 let known = self.page.slots()[slot].measured;
                 let height = f64::from(scene.height);
-                if !known || (height - self.page.height(slot)).abs() > 0.01 {
+                if !known || (height - self.page.height(slot)).abs() > SAME_HEIGHT {
                     self.page.set_measured_height(slot, height);
                 }
                 layouts.insert(slot, scene);

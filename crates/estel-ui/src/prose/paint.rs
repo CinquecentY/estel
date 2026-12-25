@@ -11,6 +11,9 @@ use gpui_kit::{
 
 use super::frame::PaintItem;
 
+/// The whole of the room the parent gives, as a fraction of it.
+const WHOLE: f32 = 1.0;
+
 /// A frame around the pane, drawn just inside its edge.
 #[derive(Clone, Copy)]
 pub struct Ring {
@@ -51,8 +54,8 @@ impl Element for ProseCanvasElement {
         cx: &mut App,
     ) -> (LayoutId, ()) {
         let mut style = Style::default();
-        style.size.width = relative(1.0).into();
-        style.size.height = relative(1.0).into();
+        style.size.width = relative(WHOLE).into();
+        style.size.height = relative(WHOLE).into();
         (window.request_layout(style, [], cx), ())
     }
 

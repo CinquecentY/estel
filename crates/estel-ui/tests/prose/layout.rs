@@ -292,25 +292,38 @@ fn a_forced_break_starts_a_new_row_without_an_indent_even_in_book_indent() {
 #[test]
 fn the_rows_and_the_removed_line_ends_reproduce_the_text() {
     let system = text_system();
-    let text = "one two three\nfour five six seven eight nine ten\n\nlast";
-    let mut block = blocks_of("x\n").remove(0);
-    block.set_text(text, Vec::new());
-    let layout = layout_in(&system, &block, ParagraphStyle::WebSerialBlock, 140.0);
-    let mut rebuilt = String::new();
-    let mut at = 0;
-    for row in &layout.rows {
-        if row.range.start > at {
-            rebuilt.push_str(&text[at..row.range.start]);
+    // The second text has a tab and a no-break space where a row can end, and
+    // a forced break after both.
+    for text in [
+        "one two three\nfour five six seven eight nine ten\n\nlast",
+        "one\ttwo\u{a0}three\tfour\u{a0}\u{a0}five six\tseven\neight\u{a0}nine\tten\t\u{a0}\nlast",
+    ] {
+        for column in [40.0, 90.0, 140.0] {
+            let mut block = blocks_of("x\n").remove(0);
+            block.set_text(text, Vec::new());
+            let layout = layout_in(&system, &block, ParagraphStyle::WebSerialBlock, column);
+            let mut rebuilt = String::new();
+            let mut at = 0;
+            for row in &layout.rows {
+                if row.range.start > at {
+                    rebuilt.push_str(&text[at..row.range.start]);
+                }
+                rebuilt.push_str(&text[row.range.clone()]);
+                assert_eq!(
+                    row.line.text.len(),
+                    row.range.len(),
+                    "a row's text has the length of its bytes in {text:?} at {column}"
+                );
+                at = row.range.end;
+            }
+            rebuilt.push_str(&text[at..]);
+            assert_eq!(rebuilt, text, "at {column}");
+            assert!(
+                layout.rows.iter().any(|row| row.range.is_empty()) || !text.contains("\n\n"),
+                "the empty line is a row"
+            );
         }
-        rebuilt.push_str(&text[row.range.clone()]);
-        at = row.range.end;
     }
-    rebuilt.push_str(&text[at..]);
-    assert_eq!(rebuilt, text);
-    assert!(
-        layout.rows.iter().any(|row| row.range.is_empty()),
-        "the empty line is a row"
-    );
 }
 
 #[test]

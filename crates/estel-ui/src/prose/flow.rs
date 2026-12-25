@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use gpui_kit::{Font, FontWeight, ShapedLine, SharedString, TextRun, font, px};
 
-use super::layout::{BlockLayout, LayoutContext, RowKind, TITLE_FONT, token_colour};
+use super::layout::{BlockLayout, LayoutContext, Paint, RowKind, TITLE_FONT, token_colour};
 use crate::theme::Token;
 
 /// A block of the scene and where it starts.
@@ -32,6 +32,8 @@ pub struct DividerLayout {
     pub title_y: f32,
     /// The height of the title's line.
     pub title_height: f32,
+    /// The colour the title is set in.
+    pub title_color: Paint,
 }
 
 /// One scene, laid out at the width of the column.
@@ -54,11 +56,15 @@ fn title_font(ctx: &LayoutContext) -> Font {
     requested
 }
 
+fn title_colour(ctx: &LayoutContext) -> Paint {
+    token_colour(ctx.theme, Token::TextSecondary)
+}
+
 fn shape_title(ctx: &LayoutContext, text: &str) -> ShapedLine {
     let run = TextRun {
         len: text.len(),
         font: title_font(ctx),
-        color: token_colour(ctx.theme, Token::TextSecondary),
+        color: title_colour(ctx),
         background_color: None,
         underline: None,
         strikethrough: None,
@@ -105,10 +111,14 @@ fn margin_below(block: &BlockLayout, next: Option<&BlockLayout>, ctx: &LayoutCon
 }
 
 /// Stacks `blocks`. A scene that is not the first on the page starts with its
-/// divider, titled `title`.
+/// divider, titled `title`. When another scene follows (`before_divider`),
+/// the space after this one is the larger of its last block's bottom margin
+/// and the margin above the divider that comes next, so an empty scene still
+/// leaves that space.
 pub fn layout_scene(
     blocks: Vec<Rc<BlockLayout>>,
     first_on_page: bool,
+    before_divider: bool,
     title: &str,
     ctx: &LayoutContext,
 ) -> SceneLayout {
@@ -126,6 +136,7 @@ pub fn layout_scene(
             title: title_line(ctx, title),
             title_y: content_top,
             title_height: t.divider_content_min,
+            title_color: title_colour(ctx),
         });
         y = height;
         above = Some(t.divider_margin_below);
@@ -147,10 +158,16 @@ pub fn layout_scene(
             ctx,
         ));
     }
+    let trailing = above.unwrap_or(0.0);
+    let trailing = if before_divider {
+        trailing.max(t.divider_margin_above)
+    } else {
+        trailing
+    };
     SceneLayout {
         blocks: placed,
         divider,
-        height: y + above.unwrap_or(0.0),
+        height: y + trailing,
         title: title.to_owned(),
     }
 }

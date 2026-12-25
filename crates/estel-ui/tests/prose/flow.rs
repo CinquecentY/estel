@@ -26,6 +26,17 @@ fn scene_in(
     title: &str,
     column: f32,
 ) -> SceneLayout {
+    scene_followed(markdown, first_on_page, false, style, title, column)
+}
+
+fn scene_followed(
+    markdown: &str,
+    first_on_page: bool,
+    before_divider: bool,
+    style: ParagraphStyle,
+    title: &str,
+    column: f32,
+) -> SceneLayout {
     let system = text_system();
     let theme = Theme::new(ThemeName::SlateDark);
     let ctx = LayoutContext {
@@ -39,7 +50,7 @@ fn scene_in(
         .iter()
         .map(|block| Rc::new(layout_block(block, &ctx)))
         .collect();
-    layout_scene(blocks, first_on_page, title, &ctx)
+    layout_scene(blocks, first_on_page, before_divider, title, &ctx)
 }
 
 fn scene_of(markdown: &str, first_on_page: bool, style: ParagraphStyle) -> SceneLayout {
@@ -186,4 +197,40 @@ fn a_title_that_does_not_fit_ends_with_an_ellipsis_inside_the_column() {
 fn a_title_in_a_column_too_narrow_for_any_letter_is_just_the_ellipsis() {
     let scene = scene_in("A.\n", false, ParagraphStyle::WebSerialBlock, "Wide", 1.0);
     assert_eq!(&*scene.divider.unwrap().title.text, "\u{2026}");
+}
+
+#[test]
+fn a_divider_after_an_empty_scene_keeps_its_four_pixels_above() {
+    // Nothing above the divider: the margin above it is all there is.
+    let before = scene_followed("", true, true, ParagraphStyle::WebSerialBlock, "T", COLUMN);
+    near(before.height, 4.0);
+    let alone = scene_followed("", true, false, ParagraphStyle::WebSerialBlock, "T", COLUMN);
+    near(alone.height, 0.0);
+}
+
+#[test]
+fn the_four_pixels_above_a_divider_collapse_with_a_larger_margin() {
+    // A paragraph leaves 14.025 below it, which is more than 4.
+    let scene = scene_followed(
+        "A.\n",
+        true,
+        true,
+        ParagraphStyle::WebSerialBlock,
+        "T",
+        COLUMN,
+    );
+    near(scene.height, ROW + WEB);
+    // The Book Indent gap of 4.125 is just more than 4.
+    let book = scene_followed("A.\n", true, true, ParagraphStyle::BookIndent, "T", COLUMN);
+    near(book.height, ROW + BOOK);
+    // A heading's 12 px below it is more than 4 as well.
+    let heading = scene_followed(
+        "# H\n",
+        true,
+        true,
+        ParagraphStyle::WebSerialBlock,
+        "T",
+        COLUMN,
+    );
+    near(heading.height, 32.4 + 12.0);
 }

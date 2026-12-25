@@ -31,8 +31,14 @@ pub enum RowKind {
     Heading(u8),
     Quote,
     ListItem,
+    /// The `---` line inside one scene: the core's `SceneDivider` block,
+    /// drawn as a mark in the column.
     SceneBreak,
     Raw,
+    /// The line this page draws between two scenes, with the title of the
+    /// scene that follows. It is not the core's `SceneDivider` block, whose
+    /// name is older: that block lies inside a scene and is a
+    /// [`RowKind::SceneBreak`] here.
     SceneDivider,
 }
 
@@ -63,6 +69,8 @@ pub struct VisualRow {
     pub width: f32,
     /// The height of the row: the block's line height.
     pub height: f32,
+    /// The colour the row's text is set in.
+    pub color: Hsla,
 }
 
 /// The bullet or the number of a list item.
@@ -103,6 +111,7 @@ pub(super) struct Face {
     pub(super) family: &'static str,
     pub(super) size: f32,
     pub(super) weight: f32,
+    pub(super) bold_weight: f32,
     pub(super) italic: bool,
     pub(super) line_height: f32,
     pub(super) color: Hsla,
@@ -113,7 +122,7 @@ impl Face {
     pub(super) fn font(&self, flags: MarkFlags) -> Font {
         let mut requested = font(self.family);
         requested.weight = FontWeight(if flags.contains(MarkFlags::BOLD) {
-            self.weight.max(700.0)
+            self.weight.max(self.bold_weight)
         } else {
             self.weight
         });
@@ -248,6 +257,7 @@ fn text_rows(
                 y: rows.len() as f32 * face.line_height,
                 width: cut.width,
                 height: face.line_height,
+                color: face.color,
             });
         }
     }
@@ -278,6 +288,7 @@ fn body_face(ctx: &LayoutContext) -> Face {
         family: PROSE_FONT,
         size: t.body_size,
         weight: t.body_weight,
+        bold_weight: t.bold_weight,
         italic: false,
         line_height: t.body_line_height(),
         color: token_colour(ctx.theme, Token::TextPrimary),
@@ -311,6 +322,7 @@ pub fn layout_block(block: &Block, ctx: &LayoutContext) -> BlockLayout {
                 family: PROSE_FONT,
                 size: t.heading_size(level),
                 weight: t.heading_weight,
+                bold_weight: t.bold_weight,
                 italic: false,
                 line_height: t.heading_line_height(level),
                 color: token_colour(ctx.theme, Token::TextPrimary),
@@ -335,6 +347,7 @@ pub fn layout_block(block: &Block, ctx: &LayoutContext) -> BlockLayout {
                 family: PROSE_FONT,
                 size: t.quote_size,
                 weight: t.body_weight,
+                bold_weight: t.bold_weight,
                 italic: true,
                 line_height: t.quote_line_height(),
                 color: token_colour(ctx.theme, Token::TextPrimary),
@@ -391,7 +404,8 @@ pub fn layout_block(block: &Block, ctx: &LayoutContext) -> BlockLayout {
             let face = Face {
                 family: MONO_FONT,
                 size: t.raw_size,
-                weight: 400.0,
+                weight: t.raw_weight,
+                bold_weight: t.bold_weight,
                 italic: false,
                 line_height: t.raw_line_height(),
                 color: token_colour(ctx.theme, Token::TextPrimary),
