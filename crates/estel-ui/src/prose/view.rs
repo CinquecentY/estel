@@ -3,9 +3,8 @@
 //! one canvas element that draws them.
 
 use std::collections::HashMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
 
-use estel_workspace::{MultibufferState, OpenDoc, WorkspaceSession, estimate_scene_height};
+use estel_workspace::{MultibufferState, WorkspaceSession, estimate_scene_height};
 use gpui_kit::{
     Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render, Role,
     ScrollDelta, ScrollEvent, StatefulInteractiveElement, Styled, TestSupportExt, WindowTextSystem,
@@ -28,66 +27,41 @@ use crate::theme::{ActiveTheme, Theme, Token};
 const SAME_COLUMN: f32 = 0.001;
 const SAME_HEIGHT: f64 = 0.01;
 
-/// How many settings (a style at a column width) have their measured heights
-/// kept for the way back.
-const REMEMBERED_SETTINGS: usize = 4;
-
-/// The heights measured for each scene in one setting, with what each scene
-/// was made of when it was measured.
-type Measured = Vec<Option<(u64, f64)>>;
-
-/// A number that changes when the text of a scene changes.
-fn made_of(open: &OpenDoc) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    for block in &open.doc.blocks {
-        block.id.hash(&mut hasher);
-        block.rev().hash(&mut hasher);
-    }
-    hasher.finish()
-}
-
-/// The row the writer is reading, as the first one that shows on the screen:
-/// which block it is in, which row of that block, and where its top is in the
-/// pane. A new paragraph style sets the same rows differently, and the row is
-/// found again by its place in its block, so going back to the old style
-/// returns to the old place exactly.
+/// The row the writer is reading, as the first one that is at least partly on
+/// the screen: which block it is in, the byte of the block's text where it
+/// starts, and how far its top is from the top of the pane (negative while
+/// the row is partly above the edge). A new style or a new column sets the
+/// text in other rows, and the row that now holds that byte is put at the
+/// same distance.
 struct RowPlace {
     slot: usize,
     block: usize,
-    /// How many rows of the block come before it.
-    ordinal: usize,
-    /// Where the row's top was in the pane.
+    byte: usize,
     y: f32,
 }
 
 impl RowPlace {
-    /// The place of the first row of the frame that shows, which `scenes`
-    /// holds the layout of.
-    fn of(frame: &FrameRows, scenes: &HashMap<usize, SceneLayout>) -> Option<Self> {
+    /// The place of the first row of the frame that shows. A divider or a scene break has no text to find
+    /// again, so it gives none.
+    fn of(frame: &FrameRows) -> Option<Self> {
         let row = frame.rows().iter().find(|row| row.y + row.height > 0.0)?;
-        let block = row.block?;
-        let placed = scenes.get(&row.scene)?.blocks.get(block)?;
-        let ordinal = placed
-            .layout
-            .rows
-            .iter()
-            .position(|laid| laid.range == row.range)?;
         Some(Self {
             slot: row.scene,
-            block,
-            ordinal,
+            block: row.block?,
+            byte: row.range.start,
             y: row.y,
         })
     }
 
     /// How far into `scene` the page has to be scrolled from the scene's top
-    /// for the row to show where it was.
+    /// for the row that holds the byte to be where the anchor row was.
     fn distance_in(&self, scene: &SceneLayout) -> Option<f64> {
         let placed = scene.blocks.get(self.block)?;
-        let row = placed
-            .layout
-            .rows
-            .get(self.ordinal.min(placed.layout.rows.len().checked_sub(1)?))?;
+        let rows = &placed.layout.rows;
+        let row = rows
+            .iter()
+            .rfind(|row| row.range.start <= self.byte)
+            .or(rows.first())?;
         Some(f64::from(placed.y + row.y - self.y))
     }
 }
@@ -110,9 +84,6 @@ pub struct ProseView {
     last_column: Option<f32>,
     last_style: Option<ParagraphStyle>,
     reading: Option<RowPlace>,
-    /// Heights measured in settings the page has been in, so that going back
-    /// to one finds every scene as tall as it was and the page where it was.
-    remembered: HashMap<(ParagraphStyle, u32), Measured>,
     frame: FrameRows,
     focus: FocusHandle,
     ring: bool,
@@ -141,7 +112,6 @@ impl ProseView {
             last_column: None,
             last_style: None,
             reading: None,
-            remembered: HashMap::new(),
             frame: FrameRows::default(),
             focus: cx.focus_handle().tab_stop(true),
             ring: false,
@@ -289,41 +259,18 @@ impl ProseView {
             .last_column
             .is_some_and(|last| (last - column).abs() > SAME_COLUMN);
         let style_changed = self.last_style.is_some_and(|last| last != self.style);
-        // A style does not rewrap the text, so the row at the top of the
-        // screen can be found again and kept where it is. A new column
-        // rewraps everything, so there the distance into the scene is kept.
-        let kept_row = if style_changed && !column_changed {
-            self.reading.take()
-        } else {
-            None
-        };
-        // What the writer is looking at when the column changes, as a scene
-        // and a distance into it, put back after every pass below: while
-        // heights are still estimates the page may be too short to hold the
-        // place, and the measured heights are what it can be set against.
-        let mut kept_place = if column_changed || style_changed {
+        // What the writer is reading is found again by its text: the row that
+        // holds the byte the anchor row started at is put where the anchor
+        // row was. Until that scene is laid out the page is kept at the same
+        // distance into the same scene, and while heights are still
+        // estimates the page may be too short to hold the place, so it is
+        // put back after every pass below.
+        let changed = column_changed || style_changed;
+        let kept_row = if changed { self.reading.take() } else { None };
+        let mut kept_place = if changed {
             let anchor = self.page.anchor();
-            // Every measured height is stale. Keep them for the way back,
-            // go back to estimates and measure again right here, except for
-            // a setting the page has been in before.
-            if let (Some(style), Some(column)) = (self.last_style, self.last_column) {
-                let measured: Measured = self
-                    .page
-                    .slots()
-                    .iter()
-                    .enumerate()
-                    .map(|(slot, scene)| {
-                        let open = session.store().get(scene.doc)?;
-                        scene
-                            .measured
-                            .then(|| (made_of(open), self.page.height(slot)))
-                    })
-                    .collect();
-                if self.remembered.len() >= REMEMBERED_SETTINGS {
-                    self.remembered.clear();
-                }
-                self.remembered.insert((style, column.to_bits()), measured);
-            }
+            // Every measured height is stale: go back to estimates and
+            // measure again right here.
             let estimates: Vec<f64> = self
                 .page
                 .slots()
@@ -336,21 +283,6 @@ impl ProseView {
                 })
                 .collect();
             self.page.reset_to_estimates(estimates);
-            if let Some(known) = self.remembered.get(&(self.style, column.to_bits())) {
-                for (slot, height) in known.iter().enumerate() {
-                    let current = self
-                        .page
-                        .slots()
-                        .get(slot)
-                        .and_then(|scene| session.store().get(scene.doc))
-                        .map(made_of);
-                    if let Some((then, height)) = height
-                        && current == Some(*then)
-                    {
-                        self.page.set_measured_height(slot, *height);
-                    }
-                }
-            }
             anchor
         } else {
             None
@@ -416,7 +348,7 @@ impl ProseView {
             }
         }
         self.frame = builder.finish();
-        self.reading = RowPlace::of(&self.frame, &layouts);
+        self.reading = RowPlace::of(&self.frame);
         self.cache.finish_frame();
         self.last_column = Some(column);
         self.last_style = Some(self.style);

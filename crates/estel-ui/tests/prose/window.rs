@@ -3,6 +3,7 @@
 
 use std::rc::Rc;
 
+use estel_ui::prose::frame::RowGeometry;
 use estel_ui::prose::layout::RowKind;
 use estel_ui::prose::typography::{ParagraphStyle, Typography};
 use estel_ui::theme::{Theme, ThemeName, Token};
@@ -44,6 +45,25 @@ fn tall_scenes(count: usize) -> Vec<(String, String)> {
                 ));
             }
             (format!("s{scene:02}.md"), text)
+        })
+        .collect()
+}
+
+/// Scenes of paragraphs of every length from one row to many, so a change of
+/// the column or the style changes how many rows a paragraph has.
+fn varied_scenes(count: usize) -> Vec<(String, String)> {
+    (0..count)
+        .map(|scene| {
+            let mut text = String::new();
+            for paragraph in 0..60 {
+                let words = 3 + (paragraph * 7 + scene * 5) % 41;
+                text.push_str(&format!("Scene {scene} paragraph {paragraph}:"));
+                for word in 0..words {
+                    text.push_str(&format!(" word{}", word * 13 % 97));
+                }
+                text.push_str("\n\n");
+            }
+            (format!("v{scene:02}.md"), text)
         })
         .collect()
 }
@@ -787,54 +807,120 @@ fn the_editor_value_and_the_screen_reader_runs_hold_the_writers_characters() {
     assert_eq!(tree.matches("\"role\": \"TextRun\"").count(), 1);
 }
 
-#[test]
-fn a_style_switch_keeps_the_place_the_writer_was_reading_and_returns_to_it() {
-    let mut page = open(&tall_scenes(4));
-    wheel(&mut page, -9_000.0);
-    let scroll = |page: &Page| {
-        page.view.read_with(&page.cx, |window, cx| {
-            window.prose().read(cx).page().scroll_top()
-        })
-    };
-    let start = scroll(&page);
-    assert!(start > 3_000.0, "the page is well into the middle: {start}");
-    let before = page.rows();
-    let top = |rows: &[(f32, f32, f32, String)]| {
-        rows.iter()
-            .find(|row| row.1 + row.2 > 0.0)
+/// The first row of the last frame that is at least partly on the screen.
+fn first_shown(page: &Page) -> RowGeometry {
+    page.view.read_with(&page.cx, |window, cx| {
+        window
+            .prose()
+            .read(cx)
+            .rows()
+            .iter()
+            .find(|row| row.y + row.height > 0.0)
             .cloned()
             .expect("a row on the screen")
-    };
-    let first = top(&before);
+    })
+}
+
+/// Scrolls a little at a time until the first row on the screen is a row of
+/// text with a good part of it above the edge, and gives that row.
+fn scroll_to_a_row_partly_above_the_edge(page: &mut Page) -> RowGeometry {
+    wheel(page, -3_000.0);
+    for _ in 0..200 {
+        let row = first_shown(page);
+        if row.block.is_some() && row.range.start > 0 && row.y < -8.0 && row.y + row.height > 8.0 {
+            return row;
+        }
+        wheel(page, -3.0);
+    }
+    panic!("no row of text was found partly above the edge");
+}
+
+/// The row of the last frame that holds byte `at` of block `block` of scene
+/// `scene`.
+fn row_holding(page: &Page, scene: usize, block: usize, at: usize) -> RowGeometry {
+    page.view.read_with(&page.cx, |window, cx| {
+        window
+            .prose()
+            .read(cx)
+            .rows()
+            .iter()
+            .filter(|row| row.scene == scene && row.block == Some(block))
+            .rfind(|row| row.range.start <= at)
+            .cloned()
+            .expect("a row holding the byte")
+    })
+}
+
+#[test]
+fn a_style_switch_puts_the_row_holding_the_anchor_byte_where_the_anchor_row_was() {
+    let mut page = open(&varied_scenes(4));
+    let anchor = scroll_to_a_row_partly_above_the_edge(&mut page);
+    let (scene, block, at) = (anchor.scene, anchor.block.unwrap(), anchor.range.start);
+    let before = page.rows();
     let handle = page.handle;
 
     page.cx
         .dispatch_action(handle, SetParagraphStyle(ParagraphStyle::BookIndent));
     page.frame();
-    let book = top(&page.rows());
-    // The first row of a paragraph is shorter in the Book Indent, so a row
-    // can start a word earlier or later; it is the same stretch of text.
-    assert!(
-        book.3.contains(&first.3) || first.3.contains(&book.3),
-        "the same text is still first on the screen: {:?} and now {:?}",
-        first.3,
-        book.3
-    );
-    assert!(
-        (book.1 - first.1).abs() < 0.5,
-        "and it is where it was: {} and now {}",
-        first.1,
-        book.1
-    );
     assert_ne!(page.rows(), before, "the page was set again");
+    let now = row_holding(&page, scene, block, at);
+    assert!(
+        (now.y - anchor.y).abs() < 0.5,
+        "the row holding byte {at} was {} from the top and is {}",
+        anchor.y,
+        now.y
+    );
+    assert!(now.y < 0.0, "and it is still partly above the edge");
+}
 
+#[test]
+fn a_resize_that_changes_the_column_puts_the_row_holding_the_anchor_byte_where_the_anchor_row_was()
+{
+    let mut page = open(&varied_scenes(4));
+    let anchor = scroll_to_a_row_partly_above_the_edge(&mut page);
+    let (scene, block, at) = (anchor.scene, anchor.block.unwrap(), anchor.range.start);
+    let before = page.rows();
+
+    page.resize(600.0, 700.0);
+    assert_ne!(
+        page.rows().iter().map(|row| &row.3).collect::<Vec<_>>(),
+        before.iter().map(|row| &row.3).collect::<Vec<_>>(),
+        "the narrower column wraps the text differently"
+    );
+    let now = row_holding(&page, scene, block, at);
+    assert!(
+        (now.y - anchor.y).abs() < 0.5,
+        "the row holding byte {at} was {} from the top and is {}",
+        anchor.y,
+        now.y
+    );
+}
+
+#[test]
+fn a_switch_and_back_or_a_resize_and_back_leaves_the_anchor_byte_within_a_row_of_where_it_was() {
+    let mut page = open(&varied_scenes(4));
+    let anchor = scroll_to_a_row_partly_above_the_edge(&mut page);
+    let (scene, block, at) = (anchor.scene, anchor.block.unwrap(), anchor.range.start);
+    let handle = page.handle;
+    let within_a_row = |page: &Page, what: &str| {
+        let now = row_holding(page, scene, block, at);
+        assert!(
+            (now.y - anchor.y).abs() <= anchor.height,
+            "after {what} the row holding byte {at} is {} from the top, it was {}",
+            now.y,
+            anchor.y
+        );
+    };
+
+    page.cx
+        .dispatch_action(handle, SetParagraphStyle(ParagraphStyle::BookIndent));
+    page.frame();
     page.cx
         .dispatch_action(handle, SetParagraphStyle(ParagraphStyle::WebSerialBlock));
     page.frame();
-    assert!(
-        (scroll(&page) - start).abs() < 0.5,
-        "back to the start: {start} and now {}",
-        scroll(&page)
-    );
-    assert_eq!(page.rows(), before);
+    within_a_row(&page, "a style switch and back");
+
+    page.resize(600.0, 700.0);
+    page.resize(WINDOW_WIDTH, WINDOW_HEIGHT);
+    within_a_row(&page, "a resize and back");
 }
