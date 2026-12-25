@@ -20,6 +20,12 @@ pub struct Cut {
     pub line: ShapedLine,
     /// How wide the row's text is without the spaces at its end.
     pub width: f32,
+    /// How far left of the row's own origin its first glyph is. Zero for text
+    /// drawn in the order of its bytes. A piece cut from a line that has
+    /// right-to-left text keeps the positions its glyphs had in the whole
+    /// line, so it has to be drawn this much to the left to start at its own
+    /// origin.
+    pub shift: f32,
 }
 
 /// The text to hand to the shaper for `source`: the same bytes in the same
@@ -124,6 +130,7 @@ pub fn rows_of(line: &ShapedLine, source: &str, first_limit: f32, limit: f32) ->
             range: 0..0,
             line: line.clone(),
             width: 0.0,
+            shift: 0.0,
         }];
     }
     // A layout that does not cover the text (a shaper that gave up on it) is
@@ -184,15 +191,34 @@ pub fn rows_of(line: &ShapedLine, source: &str, first_limit: f32, limit: f32) ->
         start = end;
     }
 
+    let in_byte_order = line
+        .runs
+        .iter()
+        .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.index))
+        .is_sorted();
     let mut cursor = line.cursor();
     let mut from = 0;
     ends.into_iter()
         .map(|(end, width)| {
             let piece = cursor.take_until(end);
+            let shift = if in_byte_order {
+                0.0
+            } else {
+                let shown = without_trailing_spaces(source, from, end) - from;
+                piece
+                    .runs
+                    .iter()
+                    .flat_map(|run| run.glyphs.iter())
+                    .filter(|glyph| glyph.index < shown)
+                    .map(|glyph| f32::from(glyph.position.x))
+                    .reduce(f32::min)
+                    .unwrap_or(0.0)
+            };
             let cut = Cut {
                 range: from..end,
                 line: piece,
                 width,
+                shift,
             };
             from = end;
             cut

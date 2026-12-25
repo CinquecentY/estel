@@ -59,14 +59,21 @@ pub struct VisualRow {
     /// The bytes of the block's text this row shows. A forced break's `\n`
     /// belongs to no row.
     pub range: Range<usize>,
-    /// The shaped text of the row, starting at x = 0.
+    /// The shaped text of the row, starting at x = 0. Characters the shaper
+    /// cannot take as they are (a tab, a line separator) are spaces in it.
     pub line: Rc<ShapedLine>,
+    /// The row's text as the writer wrote it: the bytes of `range`. This is
+    /// what the editor reports; `line` is only for drawing.
+    pub text: SharedString,
     /// Where the row's text starts, from the left edge of the column.
     pub x: f32,
     /// The top of the row, from the top of the block.
     pub y: f32,
     /// How wide the row's text is, without the spaces at its end.
     pub width: f32,
+    /// How far left of `x` the row's line has to be drawn so that its first
+    /// glyph is at `x` (see [`super::wrap::Cut::shift`]).
+    pub shift: f32,
     /// The height of the row: the block's line height.
     pub height: f32,
     /// The colour the row's text is set in.
@@ -250,12 +257,15 @@ fn text_rows(
             } else {
                 0.0
             };
+            let range = line.start + cut.range.start..line.start + cut.range.end;
             rows.push(VisualRow {
-                range: line.start + cut.range.start..line.start + cut.range.end,
+                text: SharedString::from(text[range.clone()].to_owned()),
+                range,
                 line: Rc::new(cut.line),
                 x: column.x + indent,
                 y: rows.len() as f32 * face.line_height,
                 width: cut.width,
+                shift: cut.shift,
                 height: face.line_height,
                 color: face.color,
             });

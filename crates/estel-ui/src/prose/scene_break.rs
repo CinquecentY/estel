@@ -25,9 +25,11 @@ pub(super) fn layout(ctx: &LayoutContext, body: &Face, gap: f32) -> BlockLayout 
     let width = f32::from(line.width());
     let row = VisualRow {
         range: 0..0,
+        text: MARK.into(),
         x: ((ctx.column - width) / 2.0).max(0.0),
         y: 0.0,
         width,
+        shift: 0.0,
         height: face.line_height,
         color: face.color,
         line: Rc::new(line),

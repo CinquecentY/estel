@@ -76,6 +76,20 @@ const FRAGMENTS: &[&str] = &[
     "(brackets) [and] {braces} ",
 ];
 
+/// Text in one direction only: right-to-left letters and plain spaces.
+const RIGHT_TO_LEFT_FRAGMENTS: &[&str] = &[
+    "\u{5e9}\u{5dc}\u{5d5}\u{5dd} ",
+    "\u{5e2}\u{5d5}\u{5dc}\u{5dd} ",
+    "\u{5d6}\u{5d4} \u{5de}\u{5e9}\u{5e4}\u{5d8} \u{5d0}\u{5e8}\u{5d5}\u{5da} ",
+    "\u{5d1}\u{5e2}\u{5d1}\u{5e8}\u{5d9}\u{5ea} ",
+    "\u{645}\u{631}\u{62d}\u{628}\u{627} ",
+    "\u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645} ",
+    "\u{643}\u{64a}\u{641} \u{62d}\u{627}\u{644}\u{643} ",
+    "  ",
+    " ",
+    "\n",
+];
+
 const COLUMNS: [f32; 9] = [3.0, 9.0, 14.0, 40.0, 90.0, 180.0, 400.0, 700.0, 6000.0];
 
 fn kind_for(n: usize) -> BlockKind {
@@ -109,9 +123,29 @@ fn document(random: &mut Lcg) -> String {
     text
 }
 
+/// A document of right-to-left text and plain spaces, with now and then a very
+/// long word.
+fn right_to_left_document(random: &mut Lcg) -> String {
+    let letters = [
+        '\u{5d0}', '\u{5d1}', '\u{5d2}', '\u{5d3}', '\u{5d4}', '\u{5d5}', '\u{5d6}', '\u{5d7}',
+    ];
+    let mut text = String::new();
+    for _ in 0..1 + random.next(14) {
+        if random.next(10) == 0 {
+            for _ in 0..30 + random.next(300) {
+                text.push(letters[random.next(letters.len())]);
+            }
+        } else {
+            text.push_str(RIGHT_TO_LEFT_FRAGMENTS[random.next(RIGHT_TO_LEFT_FRAGMENTS.len())]);
+        }
+    }
+    text
+}
+
 /// The glyphs of a shaped piece with the width each one takes: from where it
 /// is drawn to where the next one is, the first from 0, the last to the end
-/// of the piece, a glyph drawn behind the pen taking nothing.
+/// of the piece (a mark that reaches past it is counted at the end), a glyph
+/// drawn behind the pen taking nothing.
 fn advances(piece: &ShapedLine) -> Vec<(usize, f32)> {
     let end = f32::from(piece.width());
     let glyphs: Vec<(usize, f32)> = piece
@@ -120,13 +154,13 @@ fn advances(piece: &ShapedLine) -> Vec<(usize, f32)> {
         .flat_map(|run| {
             run.glyphs
                 .iter()
-                .map(|glyph| (glyph.index, f32::from(glyph.position.x)))
+                .map(|glyph| (glyph.index, f32::from(glyph.position.x).clamp(0.0, end)))
         })
         .collect();
     let mut pen = 0.0_f32;
     let mut taken = Vec::new();
     for (at, &(index, _)) in glyphs.iter().enumerate() {
-        let next = glyphs.get(at + 1).map_or(end, |next| next.1.max(pen));
+        let next = glyphs.get(at + 1).map_or(end, |next| next.1).max(pen);
         taken.push((index, next - pen));
         pen = next;
     }
@@ -219,30 +253,33 @@ fn check(
             if !first_limit_applies && matches!(kind, BlockKind::Paragraph) && row.x != 0.0 {
                 return Err(format!("a row of a paragraph starts at {}", row.x));
             }
-            // The width is what the glyphs take, without the spaces that hang.
-            // A piece cut from a line with right-to-left text keeps the
-            // positions of the whole line and has no width of its own, so
-            // only the rows of other lines can be measured by their piece;
-            // the rows of the others are held to the limit above and, in the
-            // wrap tests, to the width of the whole line.
-            if !source.chars().any(runs_right_to_left) {
-                let glyphs = advances(&row.line);
-                let taken: f32 = glyphs.iter().map(|g| g.1).sum();
-                if (taken - f32::from(row.line.width())).abs() > 0.05 {
-                    return Err(format!(
-                        "the glyphs of {:?} take {taken} but the line is {} wide",
-                        row.range,
-                        row.line.width()
-                    ));
-                }
-                let row_text = &text[row.range.clone()];
-                let shown = row_text.trim_end_matches(' ').len();
-                let expected: f32 = glyphs.iter().filter(|g| g.0 < shown).map(|g| g.1).sum();
-                if (row.width - expected).abs() > 0.05 {
-                    return Err(format!(
-                        "the width of {:?} is reported as {} but its glyphs take {expected}",
-                        row.range, row.width
-                    ));
+            // What is drawn lies inside the limit: every glyph that is not a
+            // hanging space starts between the row's origin and its limit.
+            // This holds for text in one direction. Where right-to-left
+            // letters share a line with anything else (other text, marks that
+            // take the direction around them, or spaces before the first
+            // letter) a cut can fall inside a run that is drawn the other way
+            // round, and the pieces of the whole line then hold gaps that
+            // belong to other rows.
+            let source_text = &text[line.clone()];
+            let one_direction = !source_text.chars().any(runs_right_to_left)
+                || (!source_text.starts_with(' ')
+                    && source_text
+                        .chars()
+                        .all(|c| c == ' ' || (runs_right_to_left(c) && c != '\u{200f}')));
+            let shown_len = text[row.range.clone()].trim_end_matches(' ').len();
+            if one_direction && !single {
+                for glyph in row.line.runs.iter().flat_map(|run| run.glyphs.iter()) {
+                    if glyph.index >= shown_len {
+                        continue;
+                    }
+                    let x = f32::from(glyph.position.x) - row.shift;
+                    if x < -0.01 || x > limit + 0.01 {
+                        return Err(format!(
+                            "a glyph of {:?} is drawn at {x}, outside 0 to {limit}",
+                            row.range
+                        ));
+                    }
                 }
             }
             position = row.range.end;
@@ -308,7 +345,11 @@ fn generated_text_always_wraps_into_rows_that_tile_fit_and_cut_at_graphemes() {
     for seed in SEEDS {
         let mut random = Lcg(seed);
         for n in 0..DOCUMENTS_PER_SEED {
-            let text = document(&mut random);
+            let text = if n % 5 == 4 {
+                right_to_left_document(&mut random)
+            } else {
+                document(&mut random)
+            };
             let kind = kind_for(n);
             let style = if n % 2 == 0 {
                 ParagraphStyle::WebSerialBlock

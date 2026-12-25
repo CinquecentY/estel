@@ -69,7 +69,7 @@ impl FrameRows {
         &self.items
     }
 
-    /// The text of row `index`, as shaped (a tab is a space).
+    /// The text of row `index` as the writer wrote it.
     pub fn text(&self, index: usize) -> &str {
         &self.texts[index]
     }
@@ -187,10 +187,10 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
                     height: row.height,
                     color: row.color,
                 });
-                self.frame.texts.push(row.line.text.clone());
+                self.frame.texts.push(row.text.clone());
                 self.frame.items.push(PaintItem::Text {
                     line: row.line.clone(),
-                    x: left + row.x,
+                    x: left + row.x - row.shift,
                     y,
                     line_height: row.height,
                 });

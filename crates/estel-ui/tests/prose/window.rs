@@ -728,3 +728,23 @@ fn a_row_with_a_character_of_hundreds_of_bytes_still_has_its_run() {
         "its text is in a run"
     );
 }
+
+#[test]
+fn the_editor_value_and_the_screen_reader_runs_hold_the_writers_characters() {
+    let text = "tab\there nel\u{85}here ls\u{2028}here ps\u{2029}here vt\u{b}here";
+    let files = vec![("a.md".to_owned(), format!("{text}\n"))];
+    let mut page = open(&files);
+    assert_eq!(page.rows_text(), text);
+    VisualTestContext::from_window(page.handle, &page.cx).simulate_accessibility_activation();
+    let tree = page.with_window(|window, _| window.debug_a11y_tree_json().unwrap_or_default());
+    let editor =
+        page.with_window(|window, _| window.find("prose-editor").value().map(str::to_owned));
+    assert_eq!(editor.as_deref(), Some(text));
+    // The tree is written out as JSON: a tab and a vertical tab are escaped,
+    // the other separators stand as they are. The node and its one run hold
+    // the same text.
+    let written =
+        "\"value\": \"tab\\there nel\u{85}here ls\u{2028}here ps\u{2029}here vt\\u000bhere\"";
+    assert_eq!(tree.matches(written).count(), 2, "{tree}");
+    assert_eq!(tree.matches("\"role\": \"TextRun\"").count(), 1);
+}
