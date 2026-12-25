@@ -140,8 +140,7 @@ impl MainWindow {
     /// changed. Whatever could not be written is named on standard error and
     /// stays changed. True when everything is written.
     fn save_changes(&mut self, cx: &mut Context<Self>) -> bool {
-        self.prose
-            .update(cx, |prose, cx| prose.finish_composition(cx));
+        self.prose.update(cx, |prose, cx| prose.begin_action(cx));
         let failed = self.session.update(cx, |session, _| session.save_dirty());
         for (_, error) in &failed {
             eprintln!("estel: {error}");

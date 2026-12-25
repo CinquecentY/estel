@@ -195,6 +195,81 @@ fn a_new_composition_clears_the_record_of_the_late_result() {
 }
 
 #[test]
+fn a_key_action_or_a_click_ends_the_wait_for_a_late_result() {
+    use super::pointer::{point_of, press};
+    for how in ["a caret key", "a click", "an editing key"] {
+        let mut page = open(&files());
+        activate(&mut page);
+        with_input(&mut page, |input, cx| {
+            input.compose_text(None, "ab", Some(2..2), cx);
+        });
+        key(&mut page, "ctrl-s");
+        match how {
+            "a caret key" => key(&mut page, "home"),
+            "a click" => {
+                let at = point_of(&page, 0, 0, 0);
+                press(&mut page, at, 1, gpui_kit::Modifiers::default());
+                key(&mut page, "home");
+            }
+            _ => {
+                key(&mut page, "home");
+                key(&mut page, "delete");
+                key(&mut page, "ctrl-z");
+            }
+        }
+        // The same text, typed now, is typed and not taken for the late result.
+        with_input(&mut page, |input, cx| input.commit_text("ab", cx));
+        assert_eq!(
+            blocks(&page, 0)[0],
+            "p:ababFirst paragraph here.",
+            "after {how}"
+        );
+    }
+}
+
+#[test]
+fn an_editing_key_commits_what_is_composed_before_it_acts() {
+    let mut page = open(&files());
+    activate(&mut page);
+    with_input(&mut page, |input, cx| {
+        input.compose_text(None, "ab", Some(2..2), cx);
+    });
+    key(&mut page, "enter");
+    assert!(!composing(&page));
+    assert_eq!(blocks(&page, 0)[..2], ["p:ab", "p:First paragraph here."]);
+    assert_eq!(
+        steps(&page),
+        2,
+        "the composition is a step, the split another"
+    );
+
+    let mut page = open(&files());
+    activate(&mut page);
+    with_input(&mut page, |input, cx| {
+        input.compose_text(None, "ab", Some(2..2), cx);
+    });
+    key(&mut page, "backspace");
+    assert!(!composing(&page));
+    assert_eq!(blocks(&page, 0)[0], "p:aFirst paragraph here.");
+    assert_eq!(steps(&page), 2);
+}
+
+#[test]
+fn losing_the_focus_commits_what_is_composed() {
+    let mut page = open(&files());
+    activate(&mut page);
+    with_input(&mut page, |input, cx| {
+        input.compose_text(None, "ab", Some(2..2), cx);
+    });
+    assert!(composing(&page));
+    page.with_window(|window, cx| window.blur(cx));
+    page.frame();
+    assert!(!composing(&page));
+    assert_eq!(blocks(&page, 0)[0], "p:abFirst paragraph here.");
+    assert_eq!(steps(&page), 1);
+}
+
+#[test]
 fn a_scene_jump_while_composing_keeps_the_text_and_moves_the_caret() {
     let mut page = open(&files());
     activate(&mut page);
@@ -420,15 +495,35 @@ fn after_the_page_finished_a_composition_it_refuses_text_for_a_frame_so_the_syst
     finish(&mut page);
     assert!(!accepts_text(&mut page), "refused for the frame of the end");
     page.frame();
-    assert!(
-        !accepts_text(&mut page),
-        "a first frame is the one that ends it"
-    );
     page.frame();
     assert!(
         accepts_text(&mut page),
         "the page takes text again, so the input method is never left off"
     );
+}
+
+#[test]
+fn finishing_a_composition_asks_for_a_frame_because_the_system_ends_its_side_when_it_draws() {
+    let mut page = open(&files());
+    activate(&mut page);
+    let prose = page
+        .view
+        .read_with(&page.cx, |window, _| window.prose().clone());
+    let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+    let counter = asked.clone();
+    let _watch = page
+        .cx
+        .update(|cx| cx.observe(&prose, move |_, _| counter.set(counter.get() + 1)));
+    with_input(&mut page, |input, cx| {
+        input.compose_text(None, "ab", Some(2..2), cx);
+    });
+    let before = asked.get();
+    finish(&mut page);
+    assert!(asked.get() > before, "the page asked to be drawn");
+    // With nothing composing, finishing asks for nothing.
+    let before = asked.get();
+    finish(&mut page);
+    assert_eq!(asked.get(), before);
 }
 
 #[test]

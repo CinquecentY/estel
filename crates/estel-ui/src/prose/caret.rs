@@ -341,7 +341,7 @@ impl ProseView {
     /// A caret key: moves the head by `step`, or the whole selection, as the
     /// rules say, and brings the head into view.
     pub fn move_caret(&mut self, step: Step, extend: bool, cx: &mut Context<Self>) {
-        self.finish_composition(cx);
+        self.begin_action(cx);
         self.touch_caret(cx);
         let Some(selection) = self.caret.selection else {
             return;
@@ -419,7 +419,7 @@ impl ProseView {
     /// `Ctrl+A`: the scene that holds the caret, or the whole page when that
     /// is selected already.
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
-        self.finish_composition(cx);
+        self.begin_action(cx);
         self.touch_caret(cx);
         let Some(selection) = self.caret.selection else {
             return;

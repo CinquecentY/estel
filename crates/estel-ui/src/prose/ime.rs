@@ -202,6 +202,18 @@ impl ProseView {
         self.committing = true;
         self.committing_frames = 0;
         self.absorb = Some(text);
+        // The system ends its side of the composition when the page is drawn
+        // and finds that it takes no text input; without a frame it would stay
+        // open.
+        cx.notify();
+    }
+
+    /// What a key action, a click, a save does first: a result the system
+    /// still owed for an earlier commit is not waited for any longer, and a
+    /// composition that is open ends.
+    pub fn begin_action(&mut self, cx: &mut Context<Self>) {
+        self.absorb = None;
+        self.finish_composition(cx);
     }
 
     /// Records the composition as one step and forgets it. Returns the
