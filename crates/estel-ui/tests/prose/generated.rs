@@ -1,0 +1,306 @@
+//! Wrapping over generated text. Hand-picked cases miss what a writer's file
+//! can hold, so this lays out thousands of documents made from fragments that
+//! are hard for shaping, breaking and bidirectional text, at widths from
+//! narrower than one letter to wider than the text, and checks what has to be
+//! true of every one of them. The seeds are fixed; a failure prints the seed,
+//! the document and what was wrong.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::time::Instant;
+
+use estel_core::{Block, BlockId, BlockKind, grapheme_starts};
+use estel_ui::prose::layout::{BlockLayout, LayoutContext, layout_block};
+use estel_ui::prose::typography::{ParagraphStyle, Typography};
+use estel_ui::theme::{Theme, ThemeName};
+use gpui_kit::ShapedLine;
+
+use super::common::{Lcg, text_system};
+
+const SEEDS: [u64; 4] = [1, 2, 3, 4];
+const DOCUMENTS_PER_SEED: usize = 700;
+
+const FRAGMENTS: &[&str] = &[
+    "alpha",
+    "beta ",
+    "gamma delta epsilon ",
+    " ",
+    "   ",
+    "\t",
+    "a\tb",
+    "\u{a0}",
+    "x\u{a0}y",
+    "\u{85}",
+    "\u{85}\u{85}\u{85}\u{85}",
+    "\u{2028}",
+    "\u{2029}",
+    "\u{85}\u{85}\u{85}\u{2028}",
+    "\u{b}",
+    "\u{b}\u{b}\u{b}\u{b}",
+    "\u{c}",
+    "\r",
+    "\u{200b}",
+    "\u{200d}",
+    "\u{2060}",
+    "\u{feff}",
+    "\u{fe0f}",
+    "\u{301}",
+    "e\u{301}",
+    " \u{200d}e",
+    " \u{301}",
+    " \u{fe0f}",
+    "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}",
+    "\u{1f1eb}\u{1f1f7}",
+    "\u{1f44d}\u{1f3fd}",
+    "\u{1f600}",
+    "\u{65e5}\u{672c}\u{8a9e}\u{306e}\u{30c6}\u{30ad}\u{30b9}\u{30c8}",
+    "\u{d55c}\u{ad6d}\u{c5b4}",
+    "\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5e2}\u{5d5}\u{5dc}\u{5dd} \u{5d6}\u{5d4} \u{5de}\u{5e9}\u{5e4}\u{5d8} \u{5d0}\u{5e8}\u{5d5}\u{5da} \u{5d1}\u{5e2}\u{5d1}\u{5e8}\u{5d9}\u{5ea}",
+    "\u{645}\u{631}\u{62d}\u{628}\u{627} \u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645} \u{643}\u{64a}\u{641} \u{62d}\u{627}\u{644}\u{643}",
+    "abc \u{5e9}\u{5dc}\u{5d5}\u{5dd} def \u{645}\u{631}\u{62d}\u{628}\u{627} 123",
+    "\u{5d0}\u{5d1}",
+    "-",
+    "well-known ",
+    "\u{2014}",
+    "\n",
+    "\n",
+    "The lamp flickered twice ",
+    "before the long corridor went dark, ",
+    "and nobody spoke. ",
+    "https://example.com/a/b/c ",
+    "i",
+    "W",
+    "fi fl ffi ",
+    "12,345.67 ",
+    ".,;:!?",
+    "(brackets) [and] {braces} ",
+];
+
+const COLUMNS: [f32; 9] = [3.0, 9.0, 14.0, 40.0, 90.0, 180.0, 400.0, 700.0, 6000.0];
+
+fn kind_for(n: usize) -> BlockKind {
+    match n % 8 {
+        0 | 1 => BlockKind::Paragraph,
+        2 => BlockKind::Heading(1 + (n / 8 % 3) as u8),
+        3 => BlockKind::Blockquote,
+        4 => BlockKind::ListItem {
+            ordered: n % 16 < 8,
+            index: 100,
+            depth: (n / 8 % 3) as u8,
+        },
+        5 => BlockKind::RawPassthrough,
+        6 => BlockKind::Paragraph,
+        _ => BlockKind::Heading(3),
+    }
+}
+
+fn document(random: &mut Lcg) -> String {
+    let mut text = String::new();
+    for _ in 0..1 + random.next(9) {
+        if random.next(12) == 0 {
+            let length = 30 + random.next(400);
+            for _ in 0..length {
+                text.push((b'a' + random.next(26) as u8) as char);
+            }
+        } else {
+            text.push_str(FRAGMENTS[random.next(FRAGMENTS.len())]);
+        }
+    }
+    text
+}
+
+/// The glyphs of a shaped piece with the width each one takes: from where it
+/// is drawn to where the next one is, the first from 0, the last to the end
+/// of the piece, a glyph drawn behind the pen taking nothing.
+fn advances(piece: &ShapedLine) -> Vec<(usize, f32)> {
+    let end = f32::from(piece.width());
+    let glyphs: Vec<(usize, f32)> = piece
+        .runs
+        .iter()
+        .flat_map(|run| {
+            run.glyphs
+                .iter()
+                .map(|glyph| (glyph.index, f32::from(glyph.position.x)))
+        })
+        .collect();
+    let mut pen = 0.0_f32;
+    let mut taken = Vec::new();
+    for (at, &(index, _)) in glyphs.iter().enumerate() {
+        let next = glyphs.get(at + 1).map_or(end, |next| next.1.max(pen));
+        taken.push((index, next - pen));
+        pen = next;
+    }
+    taken
+}
+
+/// Whether the character is drawn right to left (Hebrew, Arabic and their
+/// neighbours, presentation forms, and the marks that set a direction).
+fn runs_right_to_left(c: char) -> bool {
+    matches!(c as u32,
+        0x0590..=0x08ff | 0x200f | 0x202b..=0x202e | 0x2067 | 0xfb1d..=0xfdff | 0xfe70..=0xfefe)
+}
+
+fn check(
+    layout: &BlockLayout,
+    text: &str,
+    style: ParagraphStyle,
+    kind: BlockKind,
+    column: f32,
+) -> Result<(), String> {
+    let t = Typography::STANDARD;
+    let mut at = 0;
+    let mut start = 0;
+    let mut lines = Vec::new();
+    for line in text.split('\n') {
+        lines.push(start..start + line.len());
+        start += line.len() + 1;
+    }
+    for line in lines {
+        let source = &text[line.clone()];
+        let graphemes = grapheme_starts(source);
+        if line.is_empty() {
+            let row = layout
+                .rows
+                .get(at)
+                .ok_or("a row is missing for an empty line")?;
+            if row.range != (line.start..line.start) {
+                return Err(format!("an empty line has the row {:?}", row.range));
+            }
+            at += 1;
+            continue;
+        }
+        let mut position = line.start;
+        while position < line.end {
+            let row = layout
+                .rows
+                .get(at)
+                .ok_or("the rows end before the line does")?;
+            let first_of_block = at == 0;
+            at += 1;
+            if row.range.start != position || row.range.end <= position || row.range.end > line.end
+            {
+                return Err(format!(
+                    "the rows do not tile the line: expected a row from {position}, got {:?}",
+                    row.range
+                ));
+            }
+            if row.range.end < line.end && !graphemes.contains(&(row.range.end - line.start)) {
+                return Err(format!(
+                    "a row is cut inside a grapheme at {}",
+                    row.range.end
+                ));
+            }
+            if row.line.len() != row.range.len() || row.line.text.len() != row.range.len() {
+                return Err(format!(
+                    "a row's text has another length than its range {:?}",
+                    row.range
+                ));
+            }
+            // Where the text of the row may reach: the right edge of the column.
+            let limit = (column - row.x).max(0.0);
+            let single = !graphemes
+                .iter()
+                .any(|&g| line.start + g > row.range.start && line.start + g < row.range.end);
+            if row.width > limit + 0.01 && !single {
+                return Err(format!(
+                    "a row of {:?} is {} wide in a limit of {limit}",
+                    row.range, row.width
+                ));
+            }
+            if row.width < 0.0 {
+                return Err(format!("a row of {:?} has a negative width", row.range));
+            }
+            let first_limit_applies = first_of_block
+                && matches!(kind, BlockKind::Paragraph)
+                && style == ParagraphStyle::BookIndent;
+            if first_limit_applies && (row.x - t.book_indent()).abs() > 0.01 {
+                return Err("the first row of a Book Indent paragraph is not pushed in".to_owned());
+            }
+            if !first_limit_applies && matches!(kind, BlockKind::Paragraph) && row.x != 0.0 {
+                return Err(format!("a row of a paragraph starts at {}", row.x));
+            }
+            // The width is what the glyphs take, without the spaces that hang.
+            // A piece cut from a line with right-to-left text keeps the
+            // positions of the whole line and has no width of its own, so
+            // only the rows of other lines can be measured by their piece;
+            // the rows of the others are held to the limit above and, in the
+            // wrap tests, to the width of the whole line.
+            if !source.chars().any(runs_right_to_left) {
+                let glyphs = advances(&row.line);
+                let taken: f32 = glyphs.iter().map(|g| g.1).sum();
+                if (taken - f32::from(row.line.width())).abs() > 0.05 {
+                    return Err(format!(
+                        "the glyphs of {:?} take {taken} but the line is {} wide",
+                        row.range,
+                        row.line.width()
+                    ));
+                }
+                let row_text = &text[row.range.clone()];
+                let shown = row_text.trim_end_matches(' ').len();
+                let expected: f32 = glyphs.iter().filter(|g| g.0 < shown).map(|g| g.1).sum();
+                if (row.width - expected).abs() > 0.05 {
+                    return Err(format!(
+                        "the width of {:?} is reported as {} but its glyphs take {expected}",
+                        row.range, row.width
+                    ));
+                }
+            }
+            position = row.range.end;
+        }
+    }
+    if at != layout.rows.len() {
+        return Err(format!("{} rows too many", layout.rows.len() - at));
+    }
+    Ok(())
+}
+
+#[test]
+fn generated_text_always_wraps_into_rows_that_tile_fit_and_cut_at_graphemes() {
+    let system = text_system();
+    let theme = Theme::new(ThemeName::SlateDark);
+    let started = Instant::now();
+    let mut documents = 0;
+    let mut rows = 0;
+    for seed in SEEDS {
+        let mut random = Lcg(seed);
+        for n in 0..DOCUMENTS_PER_SEED {
+            let text = document(&mut random);
+            let kind = kind_for(n);
+            let style = if n % 2 == 0 {
+                ParagraphStyle::WebSerialBlock
+            } else {
+                ParagraphStyle::BookIndent
+            };
+            let column = COLUMNS[random.next(COLUMNS.len())];
+            let block = Block::new(BlockId(1), kind, text.clone());
+            let laid_out = catch_unwind(AssertUnwindSafe(|| {
+                layout_block(
+                    &block,
+                    &LayoutContext {
+                        text: &system,
+                        typography: &Typography::STANDARD,
+                        style,
+                        theme: &theme,
+                        column,
+                    },
+                )
+            }));
+            let layout = match laid_out {
+                Ok(layout) => layout,
+                Err(_) => panic!(
+                    "seed {seed}, document {n}: laying out panicked; kind {kind:?}, style {style:?}, column {column}, text {text:?}"
+                ),
+            };
+            if let Err(wrong) = check(&layout, &text, style, kind, column) {
+                panic!(
+                    "seed {seed}, document {n}: {wrong}; kind {kind:?}, style {style:?}, column {column}, text {text:?}"
+                );
+            }
+            documents += 1;
+            rows += layout.rows.len();
+        }
+    }
+    println!(
+        "{documents} generated documents, {rows} rows, {:?}",
+        started.elapsed()
+    );
+}

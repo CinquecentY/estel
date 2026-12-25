@@ -4,6 +4,7 @@
 mod common;
 mod flow;
 mod frame;
+mod generated;
 mod layout;
 mod page;
 mod scroll;

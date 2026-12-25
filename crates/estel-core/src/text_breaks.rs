@@ -14,10 +14,17 @@ use unicode_segmentation::UnicodeSegmentation;
 /// A mandatory class inside the line (U+2028, U+0085, a form feed) is listed
 /// as an allowed cut, not a forced one: only the `\n` the writer typed ends
 /// a row for certain, and the caller has already split the text there.
+///
+/// An offset is only listed where a grapheme cluster starts. The line-breaking
+/// rules allow a cut after a space even when a joiner, a variation selector
+/// or an accent follows it, which would tear the cluster in two; those
+/// offsets are left out.
 pub fn break_opportunities(line: &str) -> Vec<usize> {
+    let clusters = grapheme_starts(line);
     linebreaks(line)
         .map(|(offset, _)| offset)
         .filter(|&offset| offset > 0 && offset < line.len())
+        .filter(|offset| clusters.binary_search(offset).is_ok())
         .collect()
 }
 
@@ -62,6 +69,22 @@ mod tests {
         for cut in cuts {
             assert!(line.is_char_boundary(cut));
         }
+    }
+
+    #[test]
+    fn no_cut_is_listed_inside_a_grapheme_cluster() {
+        for line in [
+            "- \u{200d}e",
+            "ab \u{fe0f}cd",
+            "ab \u{301}cd ef",
+            "a \u{1f469}\u{200d}\u{1f467} b",
+        ] {
+            let clusters = grapheme_starts(line);
+            for cut in break_opportunities(line) {
+                assert!(clusters.contains(&cut), "{line:?} may be cut at {cut}");
+            }
+        }
+        assert_eq!(break_opportunities("- \u{200d}e"), Vec::<usize>::new());
     }
 
     #[test]

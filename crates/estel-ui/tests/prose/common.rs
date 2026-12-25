@@ -63,10 +63,10 @@ pub fn blocks_of(markdown: &str) -> Vec<estel_core::Block> {
 
 /// A small, repeatable random run: the same seed always gives the same
 /// numbers, so a folder made from it is the same folder every time.
-struct Lcg(u64);
+pub struct Lcg(pub u64);
 
 impl Lcg {
-    fn next(&mut self, below: usize) -> usize {
+    pub fn next(&mut self, below: usize) -> usize {
         self.0 = self
             .0
             .wrapping_mul(6_364_136_223_846_793_005)

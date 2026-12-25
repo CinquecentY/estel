@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 
 use super::typography::{ParagraphStyle, Typography};
-use super::wrap::rows_of;
+use super::wrap::{rows_of, text_to_shape};
 use crate::theme::{Theme, Token};
 
 /// The family body text is set in.
@@ -227,20 +227,12 @@ fn text_rows(
     let mut rows: Vec<VisualRow> = Vec::new();
     for line in logical_lines(text) {
         let source = &text[line.clone()];
-        // A tab is one space of the font; the byte count stays the same, so
-        // every offset in the line is still the writer's.
-        let shaped_text;
-        let shaped_source = if source.contains('\t') {
-            shaped_text = source.replace('\t', " ");
-            &shaped_text
-        } else {
-            source
-        };
+        let shaped_source = text_to_shape(source);
         let runs = runs_for(face, text, &line, marks);
-        let shaped = face.shape(ctx.text, shaped_source, &runs);
+        let shaped = face.shape(ctx.text, &shaped_source, &runs);
         let first_row = rows.is_empty();
         let indent = if first_row { column.first_indent } else { 0.0 };
-        for (index, cut) in rows_of(&shaped, column.width - indent, column.width)
+        for (index, cut) in rows_of(&shaped, source, column.width - indent, column.width)
             .into_iter()
             .enumerate()
         {
