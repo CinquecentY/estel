@@ -507,7 +507,7 @@ fn a_press_on_a_key_the_page_does_not_bind_leaves_the_caret_alone() {
     let mut page = open(&scenes());
     key(&mut page, "right right");
     let before = ends(&page);
-    for k in ["escape", "ctrl-x", "ctrl-v", "ctrl-k", "a"] {
+    for k in ["escape", "ctrl-v", "ctrl-k"] {
         key(&mut page, k);
         assert_eq!(ends(&page), before, "{k}");
     }

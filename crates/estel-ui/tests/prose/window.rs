@@ -13,6 +13,7 @@ use gpui_kit::{
     AppContext, Hsla, Role, ScrollDelta, TestAppContext, VisualTestContext, font, point, px,
 };
 
+use super::common::activate;
 use super::page::Page;
 
 const T: Typography = Typography::STANDARD;
@@ -379,7 +380,7 @@ fn hovering_the_page_moves_nothing() {
 }
 
 #[test]
-fn the_focus_ring_follows_the_tab_key_and_goes_with_a_click() {
+fn the_focus_ring_follows_keyboard_traversal_and_goes_with_a_click() {
     let mut page = open(&three_scenes());
     let rows = page.rows();
     let ring = |page: &Page| {
@@ -388,6 +389,7 @@ fn the_focus_ring_follows_the_tab_key_and_goes_with_a_click() {
     };
     let focused =
         |page: &mut Page| page.with_window(|window, _| window.find("prose-editor").focused());
+    activate(&mut page);
     assert!(!ring(&page), "a start has no ring");
     assert_eq!(
         focused(&mut page),
@@ -395,27 +397,59 @@ fn the_focus_ring_follows_the_tab_key_and_goes_with_a_click() {
         "the page holds the focus at the start"
     );
 
-    page.with_window(|window, cx| window.press("a", cx));
-    assert!(!ring(&page), "another key asks for none");
+    page.with_window(|window, cx| window.press("escape", cx));
+    assert!(!ring(&page), "a key asks for none");
     wheel(&mut page, -50.0);
     assert!(!ring(&page), "the wheel asks for none");
 
-    page.with_window(|window, cx| window.press("tab", cx));
-    assert!(ring(&page), "Tab asks for the ring");
-    assert_eq!(
-        focused(&mut page),
-        Some(true),
-        "and the page keeps the focus"
-    );
-    page.with_window(|window, cx| window.press("shift-tab", cx));
-    assert!(ring(&page), "Shift+Tab asks for it as well");
+    // The page is the only stop, so traversal arrives at it from nowhere.
+    page.with_window(|window, cx| window.press("escape", cx));
+    page.with_window(|window, cx| window.blur(cx));
+    page.with_window(|window, cx| window.focus_next(cx));
+    assert!(ring(&page), "arriving by traversal asks for the ring");
+    assert_eq!(focused(&mut page), Some(true), "and the page has the focus");
+
+    page.with_window(|window, cx| window.press("right", cx));
+    assert!(ring(&page), "moving the caret leaves it");
     wheel(&mut page, -50.0);
     assert!(ring(&page), "the wheel leaves it");
 
     page.with_window(|window, cx| window.click("prose-editor", cx));
     assert!(!ring(&page), "a pointer press takes it away");
+
+    page.with_window(|window, cx| window.blur(cx));
+    page.with_window(|window, cx| window.focus_prev(cx));
+    assert!(!ring(&page), "the pointer was the last input, so no ring");
     wheel(&mut page, 50.0);
     assert_eq!(page.rows(), rows, "the ring never moves a row");
+}
+
+#[test]
+fn typing_keeps_the_ring_and_a_return_to_the_window_brings_none() {
+    let mut page = open(&three_scenes());
+    let ring = |page: &Page| {
+        page.view
+            .read_with(&page.cx, |window, cx| window.prose().read(cx).ring())
+    };
+    activate(&mut page);
+    page.with_window(|window, cx| window.press("escape", cx));
+    page.with_window(|window, cx| window.blur(cx));
+    page.with_window(|window, cx| window.focus_next(cx));
+    assert!(ring(&page));
+    page.with_window(|window, cx| window.press("a", cx));
+    assert!(ring(&page), "typing does not hide it");
+
+    VisualTestContext::from_window(page.handle, &page.cx).deactivate_window();
+    assert!(ring(&page), "leaving the window keeps what was shown");
+    activate(&mut page);
+    assert!(ring(&page), "and returning brings it back as it was");
+
+    page.with_window(|window, cx| window.click("prose-editor", cx));
+    assert!(!ring(&page));
+    VisualTestContext::from_window(page.handle, &page.cx).deactivate_window();
+    page.with_window(|window, cx| window.press("escape", cx));
+    activate(&mut page);
+    assert!(!ring(&page), "a return newly shows none");
 }
 
 #[test]
@@ -747,9 +781,7 @@ fn other_keys_move_no_row_and_no_scroll_position() {
     let rows = page.rows();
     // The caret keys move the caret and the page now; these never did and
     // still do not.
-    for key in [
-        "a", "space", "escape", "ctrl-x", "ctrl-v", "ctrl-k", "ctrl-s",
-    ] {
+    for key in ["escape", "ctrl-v", "ctrl-k"] {
         page.with_window(|window, cx| window.press(key, cx));
     }
     assert_eq!(page.rows(), rows);

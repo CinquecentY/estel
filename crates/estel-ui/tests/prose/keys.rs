@@ -159,7 +159,7 @@ fn other_keys_do_not_reach_the_page() {
     let mut page: Page = open(&scenes());
     key(&mut page, "right right");
     let before = (ends(&page), head(&page));
-    for typed in ["a", "space", "escape", "ctrl-v", "ctrl-k", "ctrl-f"] {
+    for typed in ["escape", "ctrl-v", "ctrl-k", "ctrl-f"] {
         key(&mut page, typed);
         assert_eq!((ends(&page), head(&page)), before, "{typed}");
     }

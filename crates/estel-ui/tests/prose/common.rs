@@ -574,3 +574,14 @@ pub fn activate(page: &mut super::page::Page) {
     page.cx.run_until_parked();
     page.frame();
 }
+
+/// Moves the focus to the page the way keyboard traversal does: from
+/// nowhere, after a key, in an active window.
+pub fn traverse(page: &mut super::page::Page) {
+    use gpui_kit::test::TestWindowExt;
+    activate(page);
+    page.with_window(|window, cx| window.press("escape", cx));
+    page.with_window(|window, cx| window.blur(cx));
+    page.with_window(|window, cx| window.focus_next(cx));
+    page.frame();
+}

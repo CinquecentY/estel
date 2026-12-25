@@ -156,10 +156,7 @@ fn the_focus_ring_is_a_two_pixel_accent_frame_at_the_edge_of_the_pane() {
             strips(&mut page).is_empty(),
             "no ring at the start in {theme:?}"
         );
-        page.with_window(|window, cx| {
-            use gpui_kit::test::TestWindowExt;
-            window.press("tab", cx);
-        });
+        super::common::traverse(&mut page);
         // A frame of equal edges reaches the screen as four quads over the
         // whole pane, each clipped to one strip along an edge of the pane as
         // thick as the ring.
@@ -253,10 +250,7 @@ fn the_ring_and_the_strikethrough_are_the_same_thickness_as_the_other_thin_lines
     for scale in SCALES {
         let mut page = Page::open(&files(), theme, ParagraphStyle::WebSerialBlock);
         at_scale(&mut page, scale);
-        page.with_window(|window, cx| {
-            use gpui_kit::test::TestWindowExt;
-            window.press("tab", cx);
-        });
+        super::common::traverse(&mut page);
         let accent = colour(theme, Token::AccentPrimary);
         let ring: Vec<Quad> = quads(&mut page)
             .into_iter()

@@ -15,7 +15,7 @@ use estel_io::clipboard::{Clipboard, SystemClipboard};
 use estel_workspace::WorkspaceSession;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Context, Entity, FocusHandle, Global, InteractiveElement,
-    IntoElement, KeyBinding, ParentElement, QuitMode, Render, Styled, Subscription, Task, TaskExt,
+    IntoElement, KeyBinding, ParentElement, QuitMode, Render, Styled, Task, TaskExt,
     TitlebarOptions, Window, WindowOptions, div,
 };
 use prose::nav::Step;
@@ -133,7 +133,6 @@ pub struct MainWindow {
     /// A close was refused because changes could not be written. The next
     /// request closes the window anyway.
     close_refused: bool,
-    _keys: Subscription,
 }
 
 impl MainWindow {
@@ -250,20 +249,6 @@ pub fn open_main_window_styled(
                 prose,
                 focus: cx.focus_handle(),
                 close_refused: false,
-                // Tab and Shift+Tab are taken by the window before a view sees
-                // them, so the ring is asked for by watching the keys instead.
-                _keys: cx.observe_keystrokes(|this: &mut MainWindow, event, window, cx| {
-                    if event.keystroke.key != "tab" {
-                        return;
-                    }
-                    let page = this.prose.clone();
-                    page.update(cx, |prose, cx| {
-                        if prose.focus_handle().is_focused(window) {
-                            prose.show_ring();
-                            cx.notify();
-                        }
-                    });
-                }),
             });
             let focus = {
                 let window_view = view.read(cx);

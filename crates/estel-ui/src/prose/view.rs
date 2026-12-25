@@ -215,6 +215,8 @@ pub struct ProseView {
     frame: FrameRows,
     focus: FocusHandle,
     ring: bool,
+    /// The focus last left the page while the window was active.
+    left_while_active: bool,
     /// Where the caret is and what is selected.
     pub(super) caret: Caret,
     pub(super) blink: Blink,
@@ -276,6 +278,7 @@ impl ProseView {
             frame: FrameRows::default(),
             focus: cx.focus_handle().tab_stop(true),
             ring: false,
+            left_while_active: false,
             caret,
             blink: Blink::default(),
             auto_scroll: AutoScroll::default(),
@@ -299,9 +302,23 @@ impl ProseView {
     pub fn attach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focus = self.focus.clone();
         self._subscriptions
-            .push(cx.on_focus_in(&focus, window, |_, _, cx| cx.notify()));
+            .push(cx.on_focus_in(&focus, window, |this, window, cx| {
+                // Focus that arrives while the last input was the keyboard,
+                // after it left while the window was active, came by
+                // traversal. The window's own focus at opening, the focus
+                // that comes back with the window, and a click are not that.
+                if this.left_while_active
+                    && window.is_window_active()
+                    && window.last_input_was_keyboard()
+                {
+                    this.show_ring();
+                }
+                this.left_while_active = false;
+                cx.notify();
+            }));
         self._subscriptions
-            .push(cx.on_focus_out(&focus, window, |this, _, _, cx| {
+            .push(cx.on_focus_out(&focus, window, |this, _, window, cx| {
+                this.left_while_active = window.is_window_active();
                 this.end_drag();
                 this.finish_composition(cx);
                 cx.notify();
