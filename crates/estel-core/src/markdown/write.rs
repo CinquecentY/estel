@@ -526,7 +526,7 @@ fn inline_within(
     let marks: Vec<Mark> = kept.iter().map(|p| p.mark.clone()).collect();
     let lost = lost_bits(block, &marks);
     if lost > 0
-        && let Some(whole) = marks_as_a_whole(block, heading, lost, labels, search)
+        && let Some(whole) = marks_as_a_whole(block, heading, lost, labels, search, &kept)
     {
         return whole;
     }
@@ -609,6 +609,7 @@ fn marks_as_a_whole(
     than: usize,
     labels: &[String],
     search: &Search,
+    fitted: &[Placed],
 ) -> Option<String> {
     // Marks that touch go together; the others do not change how a mark can be
     // written, and are settled one group after another.
@@ -631,14 +632,42 @@ fn marks_as_a_whole(
     let mut spent = 0;
     for group in &groups {
         let room = (than - 1).checked_sub(spent)?;
-        let ways = the_best_way_to_write(block, heading, &decided, group, labels, search, room)?;
+        // A group that reads back only with the marks after it in the text
+        // keeps the way it was fitted one by one.
+        let known = Known {
+            decided: &decided,
+            fitted,
+        };
+        let ways = the_best_way_to_write(block, heading, known, group, labels, search, room)
+            .unwrap_or_else(|| {
+                let (from, to) = (group[0].range.start, group[group.len() - 1].range.end);
+                fitted
+                    .iter()
+                    .filter(|placed| from <= placed.mark.range.start && placed.mark.range.end <= to)
+                    .cloned()
+                    .collect()
+            });
         let kept: Vec<Mark> = ways.iter().map(|p| p.mark.clone()).collect();
         spent += lost_among(block.text(), group, &kept);
         decided.extend(ways);
     }
     let chosen: Vec<Mark> = decided.iter().map(|p| p.mark.clone()).collect();
-    (lost_bits(block, &chosen) < than)
-        .then(|| inline_with_marks(block.text(), &decided, heading, labels))
+    if lost_bits(block, &chosen) >= than {
+        return None;
+    }
+    // The groups were each read with the ones before them; the whole is read
+    // once more, for the ones that were not found one by one.
+    let out = inline_with_marks(block.text(), &decided, heading, labels);
+    let whole = Block::from_parts(block.id, block.kind(), block.text().to_owned(), chosen);
+    super::load::reads_back(&out, &whole, heading).then_some(out)
+}
+
+/// What is known about the marks around a group: how the marks before it are
+/// written, and how each mark was fitted one by one.
+#[derive(Clone, Copy)]
+struct Known<'a> {
+    decided: &'a [Placed],
+    fitted: &'a [Placed],
 }
 
 /// How `group`, marks that touch, is written after the marks `decided`: the
@@ -647,12 +676,13 @@ fn marks_as_a_whole(
 fn the_best_way_to_write(
     block: &Block,
     heading: bool,
-    decided: &[Placed],
+    known: Known<'_>,
     group: &[Mark],
     labels: &[String],
     search: &Search,
     room: usize,
 ) -> Option<Vec<Placed>> {
+    let Known { decided, fitted } = known;
     // Every flag of every mark: the mark it is on and its place in DELIMITERS.
     let mut pairs: Vec<(usize, usize)> = Vec::new();
     for (at, mark) in group.iter().enumerate() {
@@ -750,6 +780,25 @@ fn the_best_way_to_write(
             assignments.sort_by_key(|pick| pick.iter().sum::<usize>());
         } else {
             assignments.push(vec![0; ranges.len()]);
+            // Too many to go through: the ranges the marks were fitted to
+            // one by one are tried as well.
+            let hinted: Vec<usize> = reduced
+                .iter()
+                .zip(&ranges)
+                .map(|(mark, each)| {
+                    fitted
+                        .iter()
+                        .filter(|p| {
+                            mark.range.start <= p.mark.range.start
+                                && p.mark.range.end <= mark.range.end
+                        })
+                        .find_map(|p| each.iter().position(|range| *range == p.mark.range))
+                        .unwrap_or(0)
+                })
+                .collect();
+            if hinted.iter().any(|&at| at != 0) {
+                assignments.push(hinted);
+            }
         }
         for pick in assignments {
             let narrowed_marks: Vec<Mark> = reduced

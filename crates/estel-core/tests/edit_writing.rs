@@ -1082,3 +1082,122 @@ fn a_mark_that_needs_the_delimiters_in_the_other_order_is_carried_by_it() {
     assert_eq!(file, "x~~*.*~~**~~y~~**(z)w\n");
     assert_eq!(letters(&file), "x|.is|ybs|(|z|)|w|");
 }
+
+/// A word of 72 letters made of 36 pieces that overlap by one letter and carry
+/// two marks each (bold and italic, italic and strike, strike and bold, in
+/// turn), as a person can build it by keyboard.
+fn a_word_of_overlapping_pieces() -> (String, Vec<(std::ops::Range<usize>, String)>) {
+    let text: String = ('a'..='z').cycle().take(72).collect();
+    let pair = |piece: usize| match piece % 3 {
+        0 => "bi",
+        1 => "is",
+        _ => "sb",
+    };
+    let mut per: Vec<String> = vec![String::new(); 72];
+    for piece in 0..36 {
+        for letters in &mut per[2 * piece..(2 * piece + 3).min(72)] {
+            for flag in pair(piece).chars() {
+                if !letters.contains(flag) {
+                    letters.push(flag);
+                }
+            }
+        }
+    }
+    let mut runs: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    for (letter, flags) in per.iter().enumerate() {
+        let mut sorted: Vec<char> = flags.chars().collect();
+        sorted.sort_unstable();
+        let flags: String = sorted.into_iter().collect();
+        match runs.last_mut() {
+            Some(last) if last.1 == flags => last.0.end = letter + 1,
+            _ => runs.push((letter..letter + 1, flags)),
+        }
+    }
+    (text, runs)
+}
+
+#[test]
+fn a_word_of_many_overlapping_pieces_is_written_whole_with_the_best_found() {
+    let (text, runs) = a_word_of_overlapping_pieces();
+    let marks: Vec<(std::ops::Range<usize>, &str)> = runs
+        .iter()
+        .map(|(range, flags)| (range.clone(), flags.as_str()))
+        .collect();
+    let file = save(vec![marked(&text, &marks)]);
+    // The writer stops asking the reader before it has the best choice for
+    // all 36 pieces (up to 8 pieces every mark stays, from 9 one flag goes,
+    // from 12 it stops searching): this is the choice it has when it stops.
+    // It is not the best there is, and a person who sees it may ask for a
+    // better one.
+    assert_eq!(file, FILE_OF_OVERLAPPING_PIECES);
+    // The text is whole, in order, and reads back as one paragraph.
+    let back = SceneDoc::parse(&file).unwrap();
+    assert_eq!(back.blocks.len(), 1);
+    assert_eq!(back.blocks[0].text(), text);
+    // Nothing appears that was not set: no letter has a flag it was not given,
+    // and what is lost is only flags (58 of them).
+    let set: Vec<String> = {
+        let mut per = vec![String::new(); 72];
+        for (range, flags) in &runs {
+            for letter in range.clone() {
+                per[letter] = flags.clone();
+            }
+        }
+        per
+    };
+    let mut lost = 0;
+    for (letter, wanted) in set.iter().enumerate() {
+        let got = back.blocks[0]
+            .marks()
+            .iter()
+            .find(|mark| mark.range.contains(&letter))
+            .map_or(estel_core::MarkFlags::NONE, |mark| mark.flags);
+        for (flag, name) in [
+            (estel_core::MarkFlags::BOLD, 'b'),
+            (estel_core::MarkFlags::ITALIC, 'i'),
+            (estel_core::MarkFlags::STRIKE, 's'),
+        ] {
+            if got.contains(flag) {
+                assert!(wanted.contains(name), "letter {letter} has {name}");
+            } else if wanted.contains(name) {
+                lost += 1;
+            }
+        }
+    }
+    assert_eq!(lost, 58);
+    // A second save writes the same bytes.
+    assert_eq!(save(back.blocks), file);
+}
+const FILE_OF_OVERLAPPING_PIECES: &str = "***abc****d****e***~~f~~***ghi****j****k***~~l~~***mno****p****q***~~r~~***stu****v****w***~~x~~***yza****b****c***~~d~~***efg****h****i***~~j~~***klm****n****o***~~p~~***qrs****t****u***~~v~~***wxy****z****a***~~b~~***cde****f****g***~~h~~***ijk****l****m***~~n~~***opq****r****s***~~**t**~~\n";
+
+#[test]
+fn a_heading_with_many_touching_marks_tries_every_edge_of_the_marks_it_has_to_narrow() {
+    // Eight marks in a row, the last ones on punctuation: the ways to pull
+    // their edges in are many, and the strike on the Arabic letter is one
+    // that no pulling in is needed for.
+    let text = " hea\u{645}\u{631}\u{62d}\u{628}\u{627}in**=1```[x](y)\u{1f44d}<. ==";
+    let mut heading = Block::created(
+        BlockId(1),
+        BlockKind::Heading(2),
+        text.to_owned(),
+        marked(
+            text,
+            &[
+                (4..10, "i"),
+                (10..12, "is"),
+                (12..14, "i"),
+                (14..15, "bi"),
+                (15..18, "is"),
+                (18..20, "i"),
+                (20..27, "bi"),
+                (27..34, "b"),
+            ],
+        )
+        .marks()
+        .to_vec(),
+    );
+    heading.set_text(text, heading.marks().to_vec());
+    let file = save(vec![heading]);
+    let flags = letters(&file);
+    assert!(flags.contains("\u{628}is|"), "{file:?} {flags}");
+}
