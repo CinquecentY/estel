@@ -3,7 +3,7 @@
 use estel_ui::prose::wrap::{Cut, rows_of};
 use gpui_kit::ShapedLine;
 
-use super::common::{body_line, text_system};
+use super::common::{Cases, body_line, text_system};
 
 /// Rows of a line whose shaped text is the text the writer wrote.
 fn rows_for(line: &ShapedLine, first_limit: f32, limit: f32) -> Vec<Cut> {
@@ -190,22 +190,26 @@ fn right_to_left_rows_fit_their_limit_and_hold_every_byte_once() {
     let system = text_system();
     let text = hebrew();
     let line = body_line(&system, &text);
+    let mut cases = Cases::new();
     for limit in [20.0, 60.0, 120.0, 200.0, 300.0] {
-        let rows = rows_for(&line, limit, limit);
-        let mut at = 0;
-        for row in &rows {
-            assert_eq!(row.range.start, at, "at {limit}");
-            assert!(
-                row.width <= limit + 0.01 || row.range.len() <= 2,
-                "{:?} is {} wide in {limit}",
-                row.range,
-                row.width
-            );
-            assert!(row.width >= 0.0);
-            at = row.range.end;
-        }
-        assert_eq!(at, text.len());
+        cases.assert(String::new, || {
+            let rows = rows_for(&line, limit, limit);
+            let mut at = 0;
+            for row in &rows {
+                assert_eq!(row.range.start, at, "at {limit}");
+                assert!(
+                    row.width <= limit + 0.01 || row.range.len() <= 2,
+                    "{:?} is {} wide in {limit}",
+                    row.range,
+                    row.width
+                );
+                assert!(row.width >= 0.0);
+                at = row.range.end;
+            }
+            assert_eq!(at, text.len());
+        });
     }
+    cases.finish("right_to_left_rows_fit_their_limit_and_hold_every_byte_once");
 }
 
 #[test]
@@ -215,15 +219,19 @@ fn the_widths_of_right_to_left_rows_add_up_to_the_width_of_the_line() {
     let text = "\u{5e9}\u{5dc}\u{5d5}\u{5dd}\u{5e2}\u{5d5}\u{5dc}\u{5dd}\u{5d6}\u{5d4}\u{5de}\u{5e9}\u{5e4}\u{5d8}";
     let line = body_line(&system, text);
     let whole = f32::from(line.width());
+    let mut cases = Cases::new();
     for limit in [8.0, 20.0, 45.0, 90.0] {
-        let rows = rows_for(&line, limit, limit);
-        assert!(rows.len() > 1, "at {limit}");
-        let total: f32 = rows.iter().map(|row| row.width).sum();
-        assert!(
-            (total - whole).abs() < 0.05,
-            "{total} against {whole} at {limit}"
-        );
+        cases.assert(String::new, || {
+            let rows = rows_for(&line, limit, limit);
+            assert!(rows.len() > 1, "at {limit}");
+            let total: f32 = rows.iter().map(|row| row.width).sum();
+            assert!(
+                (total - whole).abs() < 0.05,
+                "{total} against {whole} at {limit}"
+            );
+        });
     }
+    cases.finish("the_widths_of_right_to_left_rows_add_up_to_the_width_of_the_line");
 }
 
 #[test]
@@ -231,6 +239,7 @@ fn a_break_is_never_taken_inside_a_grapheme_cluster() {
     let system = text_system();
     // The line-breaking rules allow a break after the space even though a
     // joiner, a variation selector or an accent follows it.
+    let mut cases = Cases::new();
     for text in [
         "- \u{200d}e",
         "wide wide wide \u{fe0f}more words here",
@@ -240,20 +249,24 @@ fn a_break_is_never_taken_inside_a_grapheme_cluster() {
         let line = body_line(&system, text);
         let graphemes = estel_core::grapheme_starts(text);
         for limit in [1.0, 5.0, 12.0, 30.0, 60.0, 90.0] {
-            for row in rows_for(&line, limit, limit) {
-                assert!(
-                    row.range.end == text.len() || graphemes.contains(&row.range.end),
-                    "{text:?} is cut inside a cluster at {} in {limit}",
-                    row.range.end
-                );
-            }
+            cases.assert(String::new, || {
+                for row in rows_for(&line, limit, limit) {
+                    assert!(
+                        row.range.end == text.len() || graphemes.contains(&row.range.end),
+                        "{text:?} is cut inside a cluster at {} in {limit}",
+                        row.range.end
+                    );
+                }
+            });
         }
     }
+    cases.finish("a_break_is_never_taken_inside_a_grapheme_cluster");
 }
 
 #[test]
 fn separator_characters_that_the_shaper_gives_no_layout_for_are_still_cut() {
     let system = text_system();
+    let mut cases = Cases::new();
     for text in [
         "\u{85}\u{85}\u{85}\u{85}",
         "x\u{85}\u{85}\u{85}\u{85}y",
@@ -264,18 +277,31 @@ fn separator_characters_that_the_shaper_gives_no_layout_for_are_still_cut() {
         "\u{2028}\u{2029}\u{2028}\u{2029}\u{2028}",
     ] {
         let shaped = estel_ui::prose::wrap::text_to_shape(text);
-        assert_eq!(
-            shaped.len(),
-            text.len(),
-            "{text:?} changes length when shaped"
-        );
+        cases.assert(String::new, || {
+            assert_eq!(
+                shaped.len(),
+                text.len(),
+                "{text:?} changes length when shaped"
+            );
+        });
         let line = body_line(&system, &shaped);
         for limit in [3.0, 40.0, 4000.0] {
-            let rows = rows_of(&line, text, &[], limit, limit);
-            assert_eq!(rows.first().map(|row| row.range.start), Some(0));
-            assert_eq!(rows.last().map(|row| row.range.end), Some(text.len()));
+            cases.assert(String::new, || {
+                let rows = rows_of(&line, text, &[], limit, limit);
+                assert_eq!(
+                    rows.first().map(|row| row.range.start),
+                    Some(0),
+                    "{text:?} at {limit}"
+                );
+                assert_eq!(
+                    rows.last().map(|row| row.range.end),
+                    Some(text.len()),
+                    "{text:?} at {limit}"
+                );
+            });
         }
     }
+    cases.finish("separator_characters_that_the_shaper_gives_no_layout_for_are_still_cut");
 }
 
 #[test]

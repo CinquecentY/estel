@@ -320,3 +320,212 @@ pub fn facts(text: &str) -> String {
         .collect();
     format!("[shaped: {}]", lines.join("; "))
 }
+
+thread_local! {
+    /// Whether this thread is running a case of `Cases`, whose panics are
+    /// caught and reported at the end rather than printed one by one.
+    static COLLECTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The text a panic was raised with.
+pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| {
+            payload
+                .downcast_ref::<&str>()
+                .map(|text| (*text).to_owned())
+        })
+        .unwrap_or_else(|| "a panic without a message".to_owned())
+}
+
+/// How many failures a report shows in full.
+const SHOWN_IN_FULL: usize = 12;
+
+/// How much of one failure a report shows.
+const LONGEST_FAILURE: usize = 2_500;
+
+/// Many cases of one test, each of which may fail without stopping the rest.
+///
+/// A case that fails (by returning an error or by panicking, as an assertion
+/// does) is written down, and `finish` fails the test once, at the end, with
+/// how many cases were checked, how many failed, the first few failures in
+/// full and a count of each kind of failure. A run in which every case
+/// passes shows nothing.
+pub struct Cases {
+    checked: usize,
+    failures: Vec<(String, String)>,
+}
+
+impl Cases {
+    pub fn new() -> Self {
+        static HOOK: std::sync::Once = std::sync::Once::new();
+        HOOK.call_once(|| {
+            let previous = std::panic::take_hook();
+            std::panic::set_hook(Box::new(move |info| {
+                if !COLLECTING.with(std::cell::Cell::get) {
+                    previous(info);
+                }
+            }));
+        });
+        Self {
+            checked: 0,
+            failures: Vec::new(),
+        }
+    }
+
+    /// Runs one case. `context` says which case it was, and is only built if
+    /// the case fails. The value of a case that passed is returned.
+    pub fn case<T>(
+        &mut self,
+        context: impl FnOnce() -> String,
+        body: impl FnOnce() -> Result<T, String>,
+    ) -> Option<T> {
+        self.checked += 1;
+        COLLECTING.with(|collecting| collecting.set(true));
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
+        COLLECTING.with(|collecting| collecting.set(false));
+        let wrong: String = match outcome {
+            Ok(Ok(value)) => return Some(value),
+            Ok(Err(wrong)) => wrong,
+            Err(payload) => panic_message(payload.as_ref()),
+        };
+        let kind = kind_of(&wrong);
+        let context = context();
+        let mut text = if context.is_empty() {
+            wrong
+        } else {
+            format!("{context}: {wrong}")
+        };
+        if text.len() > LONGEST_FAILURE {
+            let mut end = LONGEST_FAILURE;
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            text.truncate(end);
+            text.push_str(" ...");
+        }
+        self.failures.push((kind, text));
+        None
+    }
+
+    /// A case that asserts and returns nothing.
+    pub fn assert(&mut self, context: impl FnOnce() -> String, body: impl FnOnce()) {
+        self.case(context, || {
+            body();
+            Ok(())
+        });
+    }
+
+    /// Fails the test if any case failed.
+    pub fn finish(self, test: &str) {
+        if self.failures.is_empty() {
+            return;
+        }
+        let mut report = format!(
+            "{test}: {} cases checked, {} failed.\n\nThe first {} failures:\n",
+            self.checked,
+            self.failures.len(),
+            self.failures.len().min(SHOWN_IN_FULL)
+        );
+        for (at, (_, text)) in self.failures.iter().take(SHOWN_IN_FULL).enumerate() {
+            report.push_str(&format!("\n{}. {text}\n", at + 1));
+        }
+        let mut kinds: Vec<(&str, usize)> = Vec::new();
+        for (kind, _) in &self.failures {
+            match kinds.iter_mut().find(|(known, _)| known == kind) {
+                Some((_, count)) => *count += 1,
+                None => kinds.push((kind, 1)),
+            }
+        }
+        kinds.sort_by_key(|&(_, count)| std::cmp::Reverse(count));
+        report.push_str("\nKinds of failure, with how many cases:\n");
+        for (kind, count) in kinds {
+            report.push_str(&format!("  {count:>6}  {kind}\n"));
+        }
+        panic!("{report}");
+    }
+}
+
+/// What kind of failure a message is: its first line, with the numbers, the
+/// quoted texts and the lists in it left out, cut short.
+fn kind_of(message: &str) -> String {
+    let first = message.lines().next().unwrap_or_default();
+    let mut kind = String::new();
+    let mut chars = first.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                while let Some(inner) = chars.next() {
+                    match inner {
+                        '\\' => {
+                            chars.next();
+                        }
+                        '"' => break,
+                        _ => {}
+                    }
+                }
+                kind.push_str("\"..\"");
+            }
+            '[' => {
+                let mut depth = 1;
+                for inner in chars.by_ref() {
+                    depth += i32::from(inner == '[') - i32::from(inner == ']');
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                kind.push_str("[..]");
+            }
+            digit
+                if digit.is_ascii_digit()
+                    || (digit == '-' && chars.peek().is_some_and(char::is_ascii_digit)) =>
+            {
+                while chars
+                    .peek()
+                    .is_some_and(|next| next.is_ascii_digit() || *next == '.')
+                {
+                    chars.next();
+                }
+                kind.push('N');
+            }
+            _ => kind.push(c),
+        }
+    }
+    kind.chars().take(110).collect()
+}
+
+#[test]
+fn a_run_of_cases_goes_on_after_a_failure_and_fails_once_at_the_end() {
+    let mut passing = Cases::new();
+    passing.assert(String::new, || assert_eq!(1 + 1, 2));
+    passing.finish("passing");
+
+    let mut cases = Cases::new();
+    for n in 0..20 {
+        cases.assert(
+            || format!("case {n}"),
+            || {
+                assert!(n % 4 != 0, "a multiple of four, {n}");
+                if n == 7 {
+                    panic!("seven");
+                }
+            },
+        );
+    }
+    cases.case(String::new, || Err::<(), _>("an error, 9".to_owned()));
+    let report = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cases.finish("many")))
+        .expect_err("a failed case fails the test");
+    let report = panic_message(report.as_ref());
+    assert!(report.contains("21 cases checked, 7 failed"), "{report}");
+    assert!(
+        report.contains("case 16: a multiple of four, 16"),
+        "{report}"
+    );
+    assert!(report.contains("case 7: seven"), "{report}");
+    assert!(
+        report.contains("      5  a multiple of four, N"),
+        "{report}"
+    );
+}

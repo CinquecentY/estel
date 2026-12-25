@@ -11,7 +11,7 @@ use estel_ui::prose::typography::ParagraphStyle;
 use estel_ui::theme::ThemeName;
 use gpui_kit::AppContext;
 
-use super::common::{arabic, blocks_of, facts, hebrew, tofu};
+use super::common::{Cases, arabic, blocks_of, facts, hebrew, tofu};
 use super::page::Page;
 
 /// The widths of the window, in logical pixels, from wider than the column to
@@ -227,33 +227,44 @@ fn check_row(row: &VisualRow, geometry: &RowGeometry, drawn: &Drawn, what: &str)
     }
 }
 
-fn check(markdown: &str, what: &str) {
+fn check(cases: &mut Cases, markdown: &str, what: &str) {
     for width in WIDTHS {
         let drawn = open(markdown, width);
-        assert!(!drawn.struck.is_empty(), "{what} has struck text");
+        cases.assert(String::new, || {
+            assert!(!drawn.struck.is_empty(), "{what} has struck text");
+        });
         for (row, geometry) in drawn.layout.rows.iter().zip(&drawn.rows) {
-            check_row(row, geometry, &drawn, &format!("{what} at {width}"));
+            cases.assert(String::new, || {
+                check_row(row, geometry, &drawn, &format!("{what} at {width}"));
+            });
         }
-        assert!(
-            !drawn.lines.is_empty(),
-            "{what} at {width} has a line {}",
-            facts(markdown)
-        );
+        cases.assert(String::new, || {
+            assert!(
+                !drawn.lines.is_empty(),
+                "{what} at {width} has a line {}",
+                facts(markdown)
+            );
+        });
     }
 }
 
 #[test]
 fn english_has_the_line_through_its_struck_words() {
+    let mut cases = Cases::new();
     check(
+        &mut cases,
         "The lantern road was quiet when ~~she remembered the old mill near the calm lake~~ and \
          the tall reeds below the stone arch.",
         "English",
     );
+    cases.finish("english_has_the_line_through_its_struck_words");
 }
 
 #[test]
 fn hebrew_has_the_line_through_its_struck_words() {
+    let mut cases = Cases::new();
     check(
+        &mut cases,
         &format!(
             "{}~~{}~~ {}",
             hebrew(4),
@@ -262,12 +273,19 @@ fn hebrew_has_the_line_through_its_struck_words() {
         ),
         "Hebrew",
     );
-    check(&format!("~~{}~~", hebrew(12).trim_end()), "all Hebrew");
+    check(
+        &mut cases,
+        &format!("~~{}~~", hebrew(12).trim_end()),
+        "all Hebrew",
+    );
+    cases.finish("hebrew_has_the_line_through_its_struck_words");
 }
 
 #[test]
 fn arabic_has_the_line_through_its_struck_words() {
+    let mut cases = Cases::new();
     check(
+        &mut cases,
         &format!(
             "{}~~{}~~ {}",
             arabic(4),
@@ -276,12 +294,19 @@ fn arabic_has_the_line_through_its_struck_words() {
         ),
         "Arabic",
     );
-    check(&format!("~~{}~~", arabic(12).trim_end()), "all Arabic");
+    check(
+        &mut cases,
+        &format!("~~{}~~", arabic(12).trim_end()),
+        "all Arabic",
+    );
+    cases.finish("arabic_has_the_line_through_its_struck_words");
 }
 
 #[test]
 fn letters_that_no_font_has_have_the_line_through_them_where_they_are_drawn() {
+    let mut cases = Cases::new();
     check(
+        &mut cases,
         &format!(
             "{}~~{}~~ {}",
             tofu(4),
@@ -291,17 +316,20 @@ fn letters_that_no_font_has_have_the_line_through_them_where_they_are_drawn() {
         "letters no font has",
     );
     check(
+        &mut cases,
         &format!(
             "English ~~{}~~ and more English words to fill the row.",
             tofu(3).trim_end()
         ),
         "letters no font has among English",
     );
+    cases.finish("letters_that_no_font_has_have_the_line_through_them_where_they_are_drawn");
 }
 
 #[test]
 fn struck_text_that_crosses_a_change_of_direction_has_the_line_where_the_text_is() {
-    let cases = [
+    let mut cases = Cases::new();
+    let texts = [
         format!(
             "English {} ~~struck {} and more English~~ then the plain English words that finish \
              the paragraph.",
@@ -326,14 +354,17 @@ fn struck_text_that_crosses_a_change_of_direction_has_the_line_where_the_text_is
             arabic(3).trim_end()
         ),
     ];
-    for (at, text) in cases.iter().enumerate() {
-        check(text, &format!("mixed case {at}"));
+    for (at, text) in texts.iter().enumerate() {
+        check(&mut cases, text, &format!("mixed case {at}"));
     }
+    cases.finish("struck_text_that_crosses_a_change_of_direction_has_the_line_where_the_text_is");
 }
 
 #[test]
 fn struck_text_that_is_also_bold_or_italic_has_the_line_where_the_text_is() {
+    let mut cases = Cases::new();
     check(
+        &mut cases,
         &format!(
             "English then ~~**{}**~~ and ~~*{}*~~ and the rest of the English paragraph words.",
             hebrew(2).trim_end(),
@@ -342,6 +373,7 @@ fn struck_text_that_is_also_bold_or_italic_has_the_line_where_the_text_is() {
         "bold and italic",
     );
     check(
+        &mut cases,
         &format!(
             "{}~~**{}**~~ {}",
             hebrew(3),
@@ -350,18 +382,21 @@ fn struck_text_that_is_also_bold_or_italic_has_the_line_where_the_text_is() {
         ),
         "bold Hebrew",
     );
+    cases.finish("struck_text_that_is_also_bold_or_italic_has_the_line_where_the_text_is");
 }
 
 #[test]
 fn struck_text_in_a_quote_and_in_a_list_item_has_the_line_where_the_text_is() {
+    let mut cases = Cases::new();
     let text = format!(
         "The lantern road was quiet {}~~{} english words~~ and then more English words.",
         hebrew(2),
         hebrew(3)
     );
-    check(&format!("> {text}"), "a quote");
-    check(&format!("- {text}"), "a list item");
+    check(&mut cases, &format!("> {text}"), "a quote");
+    check(&mut cases, &format!("- {text}"), "a list item");
     check(
+        &mut cases,
         &format!(
             "> {}~~{}~~ {}",
             hebrew(3),
@@ -370,6 +405,7 @@ fn struck_text_in_a_quote_and_in_a_list_item_has_the_line_where_the_text_is() {
         ),
         "a Hebrew quote",
     );
+    cases.finish("struck_text_in_a_quote_and_in_a_list_item_has_the_line_where_the_text_is");
 }
 
 /// How far below the top of its row a line is, how thick it is, and how far

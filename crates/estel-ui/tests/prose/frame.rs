@@ -9,7 +9,7 @@ use estel_ui::prose::typography::{ParagraphStyle, Typography};
 use estel_ui::theme::{Theme, ThemeName};
 
 use super::common::{
-    arabic, blocks_of, body_line, facts, hebrew, in_byte_order, text_system, tofu,
+    Cases, arabic, blocks_of, body_line, facts, hebrew, in_byte_order, text_system, tofu,
 };
 
 const COLUMN: f32 = 700.0;
@@ -194,34 +194,40 @@ fn glyph_starts(frame: &FrameRows) -> Vec<Vec<f32>> {
 #[test]
 fn wrapped_right_to_left_rows_are_drawn_inside_the_column() {
     // The column runs from 100 to 800 in the pane of 900.
+    let mut cases = Cases::new();
     for (name, text) in [("Hebrew", hebrew(30)), ("Arabic", arabic(30))] {
         let frame = frame_of(&[(&format!("{text}\n"), 0.0)], 4000.0);
-        assert!(frame.rows().len() >= 2, "{name} wraps onto several rows");
         let starts = glyph_starts(&frame);
-        assert_eq!(starts.len(), frame.rows().len());
+        cases.assert(String::new, || {
+            assert!(frame.rows().len() >= 2, "{name} wraps onto several rows");
+            assert_eq!(starts.len(), frame.rows().len());
+        });
         for (row, starts) in frame.rows().iter().zip(&starts) {
-            assert!(!starts.is_empty(), "{name} row {row:?} has glyphs");
-            let (first, last) = starts
-                .iter()
-                .fold((f32::MAX, f32::MIN), |(a, b), &x| (a.min(x), b.max(x)));
-            assert!(
-                first >= 100.0 - 0.01,
-                "{name}: a glyph at {first} is left of the column {}",
-                facts(&text)
-            );
-            assert!(
-                last <= 800.0 + 0.01,
-                "{name}: a glyph at {last} is right of the column {}",
-                facts(&text)
-            );
-            // What is drawn is where the row says it is.
-            near(first, row.x);
-            assert!(
-                last <= row.x + row.width + 0.01,
-                "{name}: {last} past {row:?}"
-            );
+            cases.assert(String::new, || {
+                assert!(!starts.is_empty(), "{name} row {row:?} has glyphs");
+                let (first, last) = starts
+                    .iter()
+                    .fold((f32::MAX, f32::MIN), |(a, b), &x| (a.min(x), b.max(x)));
+                assert!(
+                    first >= 100.0 - 0.01,
+                    "{name}: a glyph at {first} is left of the column {}",
+                    facts(&text)
+                );
+                assert!(
+                    last <= 800.0 + 0.01,
+                    "{name}: a glyph at {last} is right of the column {}",
+                    facts(&text)
+                );
+                // What is drawn is where the row says it is.
+                near(first, row.x);
+                assert!(
+                    last <= row.x + row.width + 0.01,
+                    "{name}: {last} past {row:?}"
+                );
+            });
         }
     }
+    cases.finish("wrapped_right_to_left_rows_are_drawn_inside_the_column");
 }
 
 #[test]
@@ -323,6 +329,7 @@ fn rows_of_a_line_that_mixes_directions_tile_it_at_every_width_without_panicking
     use estel_core::{Block, BlockId, BlockKind};
     let system = text_system();
     let theme = Theme::new(ThemeName::SlateDark);
+    let mut cases = Cases::new();
     for style in [ParagraphStyle::WebSerialBlock, ParagraphStyle::BookIndent] {
         for column in [90.0, 160.0, 240.0, 400.0, 700.0] {
             let ctx = LayoutContext {
@@ -333,27 +340,30 @@ fn rows_of_a_line_that_mixes_directions_tile_it_at_every_width_without_panicking
                 column,
             };
             for text in mixed_lines() {
-                let block = Block::new(BlockId(1), BlockKind::Paragraph, text.clone());
-                let layout = layout_block(&block, &ctx);
-                let mut at = 0;
-                for row in &layout.rows {
-                    assert_eq!(
-                        row.range.start, at,
-                        "{text:?} at {column}: a gap or an overlap"
-                    );
-                    assert!(row.range.end > at, "{text:?} at {column}: an empty row");
-                    assert!(
-                        text.is_char_boundary(row.range.end),
-                        "{text:?} at {column}: a cut inside a character"
-                    );
-                    at = row.range.end;
-                }
-                assert_eq!(at, text.len(), "{text:?} at {column}: the rows stop early");
-                let shown: String = layout.rows.iter().map(|row| row.text.as_ref()).collect();
-                assert_eq!(shown, text, "{text:?} at {column}");
+                cases.assert(String::new, || {
+                    let block = Block::new(BlockId(1), BlockKind::Paragraph, text.clone());
+                    let layout = layout_block(&block, &ctx);
+                    let mut at = 0;
+                    for row in &layout.rows {
+                        assert_eq!(
+                            row.range.start, at,
+                            "{text:?} at {column}: a gap or an overlap"
+                        );
+                        assert!(row.range.end > at, "{text:?} at {column}: an empty row");
+                        assert!(
+                            text.is_char_boundary(row.range.end),
+                            "{text:?} at {column}: a cut inside a character"
+                        );
+                        at = row.range.end;
+                    }
+                    assert_eq!(at, text.len(), "{text:?} at {column}: the rows stop early");
+                    let shown: String = layout.rows.iter().map(|row| row.text.as_ref()).collect();
+                    assert_eq!(shown, text, "{text:?} at {column}");
+                });
             }
         }
     }
+    cases.finish("rows_of_a_line_that_mixes_directions_tile_it_at_every_width_without_panicking");
 }
 
 /// What `check_mixed_rows` saw.
@@ -369,11 +379,13 @@ struct Mixed {
 impl Mixed {
     /// A line the shaper gave out of the order of its bytes is drawn in
     /// stretches, and when a row is cut inside such a line one of them is cut.
-    fn assert_cut_in_pieces(&self, what: &str) {
-        assert!(
-            !self.out_of_order || self.pieced > 0,
-            "{what}: the shaper gave a line out of the order of its bytes, but no row is cut in pieces"
-        );
+    fn assert_cut_in_pieces(&self, cases: &mut Cases, what: &str) {
+        cases.assert(String::new, || {
+            assert!(
+                !self.out_of_order || self.pieced > 0,
+                "{what}: the shaper gave a line out of the order of its bytes, but no row is cut in pieces"
+            );
+        });
     }
 }
 
@@ -381,7 +393,7 @@ impl Mixed {
 /// what has to be true of it on any font: its glyphs lie in the column, the
 /// pieces come one after the other without overlapping, and the rows hold
 /// the text. Returns how many rows were drawn in more than one piece.
-fn check_mixed_rows(text: &str, columns: &[f32]) -> Mixed {
+fn check_mixed_rows(cases: &mut Cases, text: &str, columns: &[f32]) -> Mixed {
     use estel_core::{Block, BlockId, BlockKind};
     let system = text_system();
     let theme = Theme::new(ThemeName::SlateDark);
@@ -395,72 +407,74 @@ fn check_mixed_rows(text: &str, columns: &[f32]) -> Mixed {
         ))
     });
     for &column in columns {
-        let ctx = LayoutContext {
-            text: &system,
-            typography: &Typography::STANDARD,
-            style: ParagraphStyle::WebSerialBlock,
-            theme: &theme,
-            column,
-        };
-        let block = Block::new(BlockId(1), BlockKind::Paragraph, text.to_owned());
-        let layout = layout_block(&block, &ctx);
-        let shown: String = layout.rows.iter().map(|row| row.text.as_ref()).collect();
-        assert_eq!(
-            shown,
-            text,
-            "{text:?} at {column}: the rows hold the text {}",
-            facts(text)
-        );
-        for row in &layout.rows {
-            pieced += usize::from(row.pieces.len() > 1);
-            if row.width > column + 0.01 {
-                continue; // one grapheme wider than the column
-            }
-            let kept = row.text.trim_end_matches(' ').len();
-            let mut reached = f32::MIN;
-            let mut first_ink = f32::MAX;
-            for piece in &row.pieces {
-                assert!(
-                    piece.shift >= -0.01,
-                    "{text:?} at {column}: the piece {:?} is drawn {} to the right of where it starts {}",
-                    piece.range,
-                    -piece.shift,
-                    facts(text)
-                );
-                assert!(
-                    piece.x >= reached - 0.01,
-                    "{text:?} at {column}: the piece {:?} starts at {} where the one before it reaches {reached} {}",
-                    piece.range,
-                    piece.x,
-                    facts(text)
-                );
-                for glyph in piece.line.runs.iter().flat_map(|run| run.glyphs.iter()) {
-                    let at = piece.range.start + glyph.index;
-                    let character = text[at..].chars().next();
-                    if at >= row.range.start + kept
-                        || character
-                            .is_some_and(|c| matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}'))
-                    {
-                        continue;
-                    }
-                    let x = piece.x + f32::from(glyph.position.x) - piece.shift;
-                    assert!(
-                        (-0.01..=column + 0.01).contains(&x),
-                        "{text:?} at {column}: a glyph of {:?} is at {x} {}",
-                        row.range,
-                        facts(text)
-                    );
-                    reached = reached.max(x);
-                    first_ink = first_ink.min(x);
-                }
-            }
-            assert!(
-                first_ink == f32::MAX || first_ink.abs() <= FIRST_INK_REACH,
-                "{text:?} at {column}: the text of {:?} starts at {first_ink}, not at the row's origin {}",
-                row.range,
+        cases.assert(String::new, || {
+            let ctx = LayoutContext {
+                text: &system,
+                typography: &Typography::STANDARD,
+                style: ParagraphStyle::WebSerialBlock,
+                theme: &theme,
+                column,
+            };
+            let block = Block::new(BlockId(1), BlockKind::Paragraph, text.to_owned());
+            let layout = layout_block(&block, &ctx);
+            let shown: String = layout.rows.iter().map(|row| row.text.as_ref()).collect();
+            assert_eq!(
+                shown,
+                text,
+                "{text:?} at {column}: the rows hold the text {}",
                 facts(text)
             );
-        }
+            for row in &layout.rows {
+                pieced += usize::from(row.pieces.len() > 1);
+                if row.width > column + 0.01 {
+                    continue; // one grapheme wider than the column
+                }
+                let kept = row.text.trim_end_matches(' ').len();
+                let mut reached = f32::MIN;
+                let mut first_ink = f32::MAX;
+                for piece in &row.pieces {
+                    assert!(
+                        piece.shift >= -0.01,
+                        "{text:?} at {column}: the piece {:?} is drawn {} to the right of where it starts {}",
+                        piece.range,
+                        -piece.shift,
+                        facts(text)
+                    );
+                    assert!(
+                        piece.x >= reached - 0.01,
+                        "{text:?} at {column}: the piece {:?} starts at {} where the one before it reaches {reached} {}",
+                        piece.range,
+                        piece.x,
+                        facts(text)
+                    );
+                    for glyph in piece.line.runs.iter().flat_map(|run| run.glyphs.iter()) {
+                        let at = piece.range.start + glyph.index;
+                        let character = text[at..].chars().next();
+                        if at >= row.range.start + kept
+                            || character
+                                .is_some_and(|c| matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}'))
+                        {
+                            continue;
+                        }
+                        let x = piece.x + f32::from(glyph.position.x) - piece.shift;
+                        assert!(
+                            (-0.01..=column + 0.01).contains(&x),
+                            "{text:?} at {column}: a glyph of {:?} is at {x} {}",
+                            row.range,
+                            facts(text)
+                        );
+                        reached = reached.max(x);
+                        first_ink = first_ink.min(x);
+                    }
+                }
+                assert!(
+                    first_ink == f32::MAX || first_ink.abs() <= FIRST_INK_REACH,
+                    "{text:?} at {column}: the text of {:?} starts at {first_ink}, not at the row's origin {}",
+                    row.range,
+                    facts(text)
+                );
+            }
+        });
     }
     Mixed {
         pieced,
@@ -478,42 +492,54 @@ const WIDTHS: [f32; 12] = [
 
 #[test]
 fn english_with_a_hebrew_phrase_that_crosses_a_row_end_stays_in_the_column() {
+    let mut cases = Cases::new();
     let text = format!(
         "She read the sign that said {} above the door of the old stone arch while the bells rang.",
         hebrew(5).trim_end()
     );
-    check_mixed_rows(&text, &WIDTHS).assert_cut_in_pieces("a phrase cut by a row end");
+    check_mixed_rows(&mut cases, &text, &WIDTHS)
+        .assert_cut_in_pieces(&mut cases, "a phrase cut by a row end");
+    cases.finish("english_with_a_hebrew_phrase_that_crosses_a_row_end_stays_in_the_column");
 }
 
 #[test]
 fn hebrew_with_a_year_stays_in_the_column() {
+    let mut cases = Cases::new();
     let text = format!("{}2024 {}", hebrew(4), hebrew(4).trim_end());
-    check_mixed_rows(&text, &WIDTHS);
+    check_mixed_rows(&mut cases, &text, &WIDTHS);
     check_mixed_rows(
+        &mut cases,
         &format!("{}in 1999 and 2024, {}", hebrew(3), hebrew(3)),
         &WIDTHS,
     );
+    cases.finish("hebrew_with_a_year_stays_in_the_column");
 }
 
 #[test]
 fn a_line_that_starts_with_spaces_before_right_to_left_text_stays_in_the_column() {
+    let mut cases = Cases::new();
     for lead in ["  ", " ", "\u{a0}\u{a0}", "\u{2005}"] {
-        check_mixed_rows(&format!("{lead}{}", hebrew(10)), &WIDTHS);
-        check_mixed_rows(&format!("{lead}{}", arabic(10)), &WIDTHS);
+        check_mixed_rows(&mut cases, &format!("{lead}{}", hebrew(10)), &WIDTHS);
+        check_mixed_rows(&mut cases, &format!("{lead}{}", arabic(10)), &WIDTHS);
     }
+    cases.finish("a_line_that_starts_with_spaces_before_right_to_left_text_stays_in_the_column");
 }
 
 #[test]
 fn arabic_then_english_stays_in_the_column() {
+    let mut cases = Cases::new();
     let text = format!(
         "{}then the sentence goes on in English for long enough to take several rows.",
         arabic(5)
     );
-    check_mixed_rows(&text, &WIDTHS).assert_cut_in_pieces("Arabic then English");
+    check_mixed_rows(&mut cases, &text, &WIDTHS)
+        .assert_cut_in_pieces(&mut cases, "Arabic then English");
+    cases.finish("arabic_then_english_stays_in_the_column");
 }
 
 #[test]
 fn letters_that_no_font_has_stay_in_the_column() {
+    let mut cases = Cases::new();
     // The code points are not assigned, so every font draws the box for a
     // missing glyph. This is what a machine without a Hebrew or an Arabic font
     // draws for those letters, and what the other tests of mixed text see
@@ -528,16 +554,20 @@ fn letters_that_no_font_has_stay_in_the_column() {
         format!("  {}", tofu(10)),
         format!("{}and {}and {}", tofu(3), tofu(2), tofu(4)),
     ] {
-        let mixed = check_mixed_rows(&text, &WIDTHS);
-        assert!(
-            mixed.out_of_order || mixed.pieced == 0,
-            "{text:?}: a line in the order of its bytes is drawn in one piece per row"
-        );
+        let mixed = check_mixed_rows(&mut cases, &text, &WIDTHS);
+        cases.assert(String::new, || {
+            assert!(
+                mixed.out_of_order || mixed.pieced == 0,
+                "{text:?}: a line in the order of its bytes is drawn in one piece per row"
+            );
+        });
     }
+    cases.finish("letters_that_no_font_has_stay_in_the_column");
 }
 
 #[test]
 fn an_arabic_letter_mark_before_english_moves_no_row_to_the_right() {
+    let mut cases = Cases::new();
     for text in [
         "\u{61c}text and more words follow here to wrap the row over several rows".to_owned(),
         "words then \u{61c}text and more words follow here to wrap the row over several rows"
@@ -552,6 +582,7 @@ fn an_arabic_letter_mark_before_english_moves_no_row_to_the_right() {
             arabic(4)
         ),
     ] {
-        check_mixed_rows(&text, &WIDTHS);
+        check_mixed_rows(&mut cases, &text, &WIDTHS);
     }
+    cases.finish("an_arabic_letter_mark_before_english_moves_no_row_to_the_right");
 }

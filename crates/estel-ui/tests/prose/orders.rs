@@ -17,7 +17,7 @@ use estel_core::{break_opportunities, grapheme_starts};
 use estel_ui::prose::wrap::{Cut, in_visual_order, rows_of, text_to_shape};
 use gpui_kit::ShapedLine;
 
-use super::common::{body_line, hand_made, listed_backwards, text_system};
+use super::common::{Cases, body_line, hand_made, listed_backwards, text_system};
 
 /// How far a number worked out twice may differ, in pixels.
 const SAME: f32 = 0.05;
@@ -182,11 +182,13 @@ pub fn model_with(
     } else {
         on_screen_list.clone()
     };
+    // The text system is handed the shaped text, and the glyphs index it.
+    let shaped = text_to_shape(&text);
     Model {
         push,
         lists: vec![
-            ("screen order", hand_made(&text, total, &on_screen_list)),
-            ("reading order", hand_made(&text, total, &reading_list)),
+            ("screen order", hand_made(&shaped, total, &on_screen_list)),
+            ("reading order", hand_made(&shaped, total, &reading_list)),
         ],
         text,
     }
@@ -413,14 +415,18 @@ fn between(text: &str, from: &str, to: &str) -> Range<usize> {
     start..end
 }
 
-fn check_all(stretches: &[(&str, bool)], struck_by: &dyn Fn(&str) -> Vec<Vec<Range<usize>>>) {
+fn check_all(
+    cases: &mut Cases,
+    stretches: &[(&str, bool)],
+    struck_by: &dyn Fn(&str) -> Vec<Vec<Range<usize>>>,
+) {
     for paragraph_rtl in [false, true] {
         let model = model(stretches, paragraph_rtl);
         for struck in struck_by(&model.text) {
             for (name, line) in &model.lists {
                 let name = format!("{name}, paragraph rtl {paragraph_rtl}");
                 for limit in LIMITS {
-                    check(&model, &name, line, &struck, limit);
+                    cases.assert(String::new, || check(&model, &name, line, &struck, limit));
                 }
             }
         }
@@ -432,8 +438,9 @@ const MORE_HEBREW: &str = "\u{5d0}\u{5e8}\u{5d5}\u{5da} \u{5d1}\u{5e2}\u{5d1}\u{
 
 #[test]
 fn a_line_of_right_to_left_text_is_cut_and_drawn_the_same_from_either_list() {
+    let mut cases = Cases::new();
     let part: String = [HEBREW, MORE_HEBREW, HEBREW, MORE_HEBREW].concat();
-    check_all(&[(&part, true)], &|text| {
+    check_all(&mut cases, &[(&part, true)], &|text| {
         vec![
             Vec::new(),
             vec![between(
@@ -444,11 +451,14 @@ fn a_line_of_right_to_left_text_is_cut_and_drawn_the_same_from_either_list() {
             vec![0..text.len()],
         ]
     });
+    cases.finish("a_line_of_right_to_left_text_is_cut_and_drawn_the_same_from_either_list");
 }
 
 #[test]
 fn a_line_that_mixes_directions_is_cut_and_drawn_the_same_from_either_list() {
+    let mut cases = Cases::new();
     check_all(
+        &mut cases,
         &[
             ("The lantern road ", false),
             (HEBREW, true),
@@ -465,11 +475,14 @@ fn a_line_that_mixes_directions_is_cut_and_drawn_the_same_from_either_list() {
             ]
         },
     );
+    cases.finish("a_line_that_mixes_directions_is_cut_and_drawn_the_same_from_either_list");
 }
 
 #[test]
 fn a_right_to_left_paragraph_with_english_in_it_is_cut_and_drawn_the_same_from_either_list() {
+    let mut cases = Cases::new();
     check_all(
+        &mut cases,
         &[
             (HEBREW, true),
             ("English words in the middle ", false),
@@ -485,11 +498,16 @@ fn a_right_to_left_paragraph_with_english_in_it_is_cut_and_drawn_the_same_from_e
             ]
         },
     );
+    cases.finish(
+        "a_right_to_left_paragraph_with_english_in_it_is_cut_and_drawn_the_same_from_either_list",
+    );
 }
 
 #[test]
 fn struck_text_inside_one_word_has_the_line_through_it_alone() {
+    let mut cases = Cases::new();
     check_all(
+        &mut cases,
         &[(HEBREW, true), ("and more English words ", false)],
         &|text| {
             let at = text.find('\u{5e2}').expect("a letter");
@@ -500,6 +518,7 @@ fn struck_text_inside_one_word_has_the_line_through_it_alone() {
             ]
         },
     );
+    cases.finish("struck_text_inside_one_word_has_the_line_through_it_alone");
 }
 
 /// The glyphs of a line as `(byte, left edge)` in the order of its list.
@@ -513,6 +532,7 @@ fn list_of(line: &ShapedLine) -> Vec<(usize, f32)> {
 
 #[test]
 fn lines_are_listed_from_left_to_right_whatever_list_they_come_in() {
+    let mut cases = Cases::new();
     for paragraph_rtl in [false, true] {
         let model = model(
             &[
@@ -525,12 +545,17 @@ fn lines_are_listed_from_left_to_right_whatever_list_they_come_in() {
         );
         let (_, screen) = &model.lists[0];
         let (_, reading) = &model.lists[1];
-        assert_eq!(list_of(&in_visual_order(screen)), list_of(screen));
-        assert_eq!(list_of(&in_visual_order(reading)), list_of(screen));
-        let again = in_visual_order(&in_visual_order(reading));
-        assert_eq!(list_of(&again), list_of(screen), "once is enough");
-        assert_eq!(in_visual_order(reading).width(), reading.width());
-        assert_eq!(in_visual_order(reading).len(), reading.len());
+        cases.assert(
+            || format!("paragraph rtl {paragraph_rtl}"),
+            || {
+                assert_eq!(list_of(&in_visual_order(screen)), list_of(screen));
+                assert_eq!(list_of(&in_visual_order(reading)), list_of(screen));
+                let again = in_visual_order(&in_visual_order(reading));
+                assert_eq!(list_of(&again), list_of(screen), "once is enough");
+                assert_eq!(in_visual_order(reading).width(), reading.width());
+                assert_eq!(in_visual_order(reading).len(), reading.len());
+            },
+        );
     }
     for text in ["", "a", "\u{5d0}"] {
         let line = hand_made(
@@ -542,8 +567,11 @@ fn lines_are_listed_from_left_to_right_whatever_list_they_come_in() {
                 vec![(0, 0.0)]
             },
         );
-        assert_eq!(list_of(&in_visual_order(&line)), list_of(&line), "{text:?}");
+        cases.assert(String::new, || {
+            assert_eq!(list_of(&in_visual_order(&line)), list_of(&line), "{text:?}");
+        });
     }
+    cases.finish("lines_are_listed_from_left_to_right_whatever_list_they_come_in");
 }
 
 #[test]
@@ -562,34 +590,40 @@ fn a_zero_width_glyph_drawn_beside_its_letter_moves_no_row_from_the_start_of_the
         }
     }
     let on_screen = hand_made(text, pen, &glyphs);
+    let mut cases = Cases::new();
     for (name, line) in [
         ("screen order", on_screen.clone()),
         ("reading order", listed_backwards(&on_screen)),
     ] {
         for limit in LIMITS {
-            for row in rows_of(&line, text, &[], limit, limit) {
-                for piece in &row.pieces {
+            cases.assert(String::new, || {
+                for row in rows_of(&line, text, &[], limit, limit) {
+                    for piece in &row.pieces {
+                        assert!(
+                            piece.shift >= -SAME,
+                            "{name}, limit {limit}: the piece {:?} is drawn {} to the right of \
+                             where it starts",
+                            piece.range,
+                            -piece.shift
+                        );
+                    }
+                    let first_ink = drawn_glyphs(&row)
+                        .into_iter()
+                        .filter(|&(at, _)| !text[at..].starts_with('\u{61c}'))
+                        .map(|glyph| glyph.1)
+                        .fold(f32::MAX, f32::min);
                     assert!(
-                        piece.shift >= -SAME,
-                        "{name}, limit {limit}: the piece {:?} is drawn {} to the right of where it \
-                         starts",
-                        piece.range,
-                        -piece.shift
+                        first_ink == f32::MAX || first_ink.abs() <= SAME,
+                        "{name}, limit {limit}: the ink of the row {:?} starts at {first_ink}",
+                        row.range
                     );
                 }
-                let first_ink = drawn_glyphs(&row)
-                    .into_iter()
-                    .filter(|&(at, _)| !text[at..].starts_with('\u{61c}'))
-                    .map(|glyph| glyph.1)
-                    .fold(f32::MAX, f32::min);
-                assert!(
-                    first_ink == f32::MAX || first_ink.abs() <= SAME,
-                    "{name}, limit {limit}: the ink of the row {:?} starts at {first_ink}",
-                    row.range
-                );
-            }
+            });
         }
     }
+    cases.finish(
+        "a_zero_width_glyph_drawn_beside_its_letter_moves_no_row_from_the_start_of_the_line",
+    );
 }
 
 /// English with no space in it, as the generated text had it.
@@ -597,24 +631,33 @@ const LONG_WORD: &str = "qnbhvlqmpinusnsxohrnxjomviokrzxysdkwmxfmvdmgqbymfkenrtu
 
 #[test]
 fn english_behind_leading_controls_in_a_right_to_left_paragraph_is_drawn_in_the_column() {
+    let mut cases = Cases::new();
     // The first strong character is the Arabic letter mark, so on Linux the
     // paragraph runs right to left: the two controls and the spaces after them
     // lie at the right end of the unwrapped line, the English from the left
     // end on, thousands of pixels from them.
     let lead = "\u{2060}\u{61c}\u{85}\u{85}\u{85}\u{2028}";
-    check_all(&[(lead, true), (LONG_WORD, false), ("\t", true)], &|text| {
-        vec![
-            Vec::new(),
-            vec![between(text, "qn", "xohr")],
-            vec![0..text.len()],
-        ]
-    });
+    check_all(
+        &mut cases,
+        &[(lead, true), (LONG_WORD, false), ("\t", true)],
+        &|text| {
+            vec![
+                Vec::new(),
+                vec![between(text, "qn", "xohr")],
+                vec![0..text.len()],
+            ]
+        },
+    );
+    cases.finish(
+        "english_behind_leading_controls_in_a_right_to_left_paragraph_is_drawn_in_the_column",
+    );
 }
 
 #[test]
 fn controls_and_neutral_characters_in_any_place_of_either_paragraph_are_drawn_in_the_column() {
+    let mut cases = Cases::new();
     let english = "English words go on and on and on in a long line of text here ";
-    let cases: Vec<Vec<(&str, bool)>> = vec![
+    let lines: Vec<Vec<(&str, bool)>> = vec![
         vec![("\u{2060}\u{61c}", true)],
         vec![("\u{61c}  \u{200f}", true)],
         vec![("   ", true)],
@@ -640,8 +683,8 @@ fn controls_and_neutral_characters_in_any_place_of_either_paragraph_are_drawn_in
         ],
         vec![("\u{200e}\u{200f}", false), (english, false)],
     ];
-    for stretches in &cases {
-        check_all(stretches, &|text| {
+    for stretches in &lines {
+        check_all(&mut cases, stretches, &|text| {
             vec![Vec::new(), vec![text.len() / 3..text.len() * 2 / 3]]
                 .into_iter()
                 .map(|struck| {
@@ -659,17 +702,21 @@ fn controls_and_neutral_characters_in_any_place_of_either_paragraph_are_drawn_in
                 .collect()
         });
     }
+    cases.finish(
+        "controls_and_neutral_characters_in_any_place_of_either_paragraph_are_drawn_in_the_column",
+    );
 }
 
 #[test]
 fn a_line_of_two_glyphs_is_cut_and_drawn_the_same_from_either_list() {
+    let mut cases = Cases::new();
     for word in [
         "\u{5d0}\u{5d1}",
         "\u{5db}\u{5df}",
         "\u{644}\u{627}",
         "\u{645}\u{631}",
     ] {
-        check_all(&[(word, true)], &|text| {
+        check_all(&mut cases, &[(word, true)], &|text| {
             vec![
                 Vec::new(),
                 vec![0..text.len()],
@@ -679,10 +726,44 @@ fn a_line_of_two_glyphs_is_cut_and_drawn_the_same_from_either_list() {
         });
         // Two English letters in a paragraph that runs right to left, and one
         // letter before a Hebrew one.
-        check_all(&[("ab", false)], &|text| {
+        check_all(&mut cases, &[("ab", false)], &|text| {
             vec![Vec::new(), vec![0..text.len()]]
         });
     }
+    cases.finish("a_line_of_two_glyphs_is_cut_and_drawn_the_same_from_either_list");
+}
+
+#[test]
+fn a_mark_behind_a_form_feed_stands_at_the_right_end_and_is_cut_and_drawn_where_it_is() {
+    // The form feed is shaped as a space, and the mark after it joins the
+    // space's cluster there: the shaped text has one letter, where the
+    // writer's text has two. On Linux the glyphs of the line, as they were
+    // seen, are at 0, 0 and 5 of a width of 5: the space takes the room and
+    // the mark has none.
+    let text = "\u{200d}\u{c}\u{301}";
+    let shaped = text_to_shape(text);
+    let line = hand_made(&shaped, 5.0, &[(0, 0.0), (3, 0.0), (4, 5.0)]);
+    assert!(is_listed_as(&line, &line), "the list runs left to right");
+    let mut cases = Cases::new();
+    let model = model_with(&[(text, false)], false, &|_, c| match c {
+        '\u{301}' | '\u{200d}' => 0.0,
+        _ => 5.0,
+    });
+    for (name, list) in &model.lists {
+        for limit in LIMITS {
+            let ranges: [Vec<Range<usize>>; 3] = [
+                Vec::new(),
+                std::iter::once(3..4).collect(),
+                std::iter::once(0..text.len()).collect(),
+            ];
+            for struck in ranges {
+                cases.assert(String::new, || check(&model, name, list, &struck, limit));
+            }
+        }
+    }
+    cases.finish(
+        "a_mark_behind_a_form_feed_stands_at_the_right_end_and_is_cut_and_drawn_where_it_is",
+    );
 }
 
 /// The glyphs of a list as `(byte, left edge)`, in its order.
@@ -692,6 +773,7 @@ fn is_listed_as(line: &ShapedLine, want: &ShapedLine) -> bool {
 
 #[test]
 fn a_list_is_put_left_to_right_only_where_its_first_letter_is_right_of_its_last() {
+    let mut cases = Cases::new();
     let screen = |text: &str, glyphs: &[(usize, f32)]| hand_made(text, 40.0, glyphs);
     // Lines in the order of the screen, which are left as they are. A mark
     // is drawn left of the letter listed before it, and a letter mark or a
@@ -738,7 +820,9 @@ fn a_list_is_put_left_to_right_only_where_its_first_letter_is_right_of_its_last(
     ];
     for (what, text, glyphs) in &kept {
         let line = screen(text, glyphs);
-        assert!(is_listed_as(&line, &line), "{what} is left as it is");
+        cases.assert(String::new, || {
+            assert!(is_listed_as(&line, &line), "{what} is left as it is");
+        });
     }
     // The same lines read the other way round, which put the first letter
     // to the right of the last, and are turned.
@@ -763,39 +847,50 @@ fn a_list_is_put_left_to_right_only_where_its_first_letter_is_right_of_its_last(
     for (what, text, glyphs) in &turned {
         let on_screen = screen(text, glyphs);
         let backwards = listed_backwards(&on_screen);
-        assert!(is_listed_as(&backwards, &on_screen), "{what} is put back");
+        cases.assert(String::new, || {
+            assert!(is_listed_as(&backwards, &on_screen), "{what} is put back");
+        });
     }
     // A line whose glyphs are all in one place says nothing by their
     // positions; the room goes to the last glyph of the list, so a list that
     // ends in what draws nothing after what draws is the mirrored one.
     let one_place = screen(" \u{61c}\u{2069}", &[(3, 0.0), (1, 0.0), (0, 0.0)]);
     let listed = screen(" \u{61c}\u{2069}", &[(0, 0.0), (1, 0.0), (3, 0.0)]);
-    assert!(
-        is_listed_as(&listed, &one_place),
-        "everything in one place, the space listed before what draws nothing, is turned"
-    );
+    cases.assert(String::new, || {
+        assert!(
+            is_listed_as(&listed, &one_place),
+            "everything in one place, the space listed before what draws nothing, is turned"
+        );
+    });
     // Listed the other way round, with what draws last, nothing is turned.
     let drawn_last = screen(" \u{61c}", &[(1, 0.0), (0, 0.0)]);
-    assert!(
-        is_listed_as(&drawn_last, &drawn_last),
-        "a space listed after what draws nothing stays"
-    );
+    cases.assert(String::new, || {
+        assert!(
+            is_listed_as(&drawn_last, &drawn_last),
+            "a space listed after what draws nothing stays"
+        );
+    });
     // Letters less than the least apart are in one place, in either list.
     let close = screen("ab", &[(0, 0.0), (1, 0.3)]);
-    assert!(
-        is_listed_as(&listed_backwards(&close), &listed_backwards(&close)),
-        "letters in one place"
-    );
+    cases.assert(String::new, || {
+        assert!(
+            is_listed_as(&listed_backwards(&close), &listed_backwards(&close)),
+            "letters in one place"
+        );
+    });
     // A mark in the middle of a line read the other way round is turned, with
     // the mark where it lies.
     let marked = screen(
         "ab\u{301}cd",
         &[(0, 0.0), (1, 8.0), (2, 5.0), (4, 16.0), (5, 24.0)],
     );
-    assert!(
-        is_listed_as(&listed_backwards(&marked), &marked),
-        "a mark does not stop a turn"
-    );
+    cases.assert(String::new, || {
+        assert!(
+            is_listed_as(&listed_backwards(&marked), &marked),
+            "a mark does not stop a turn"
+        );
+    });
+    cases.finish("a_list_is_put_left_to_right_only_where_its_first_letter_is_right_of_its_last");
 }
 
 #[test]
@@ -803,31 +898,35 @@ fn the_characters_a_text_system_splits_a_line_at_are_not_handed_to_the_shaper() 
     // The text system of Linux shapes each part between two characters of the
     // class paragraph separator on its own and puts the parts one after the
     // other from the left (`cosmic_text_system.rs`, `contains_paragraph_separator`).
+    let mut cases = Cases::new();
     for c in [
         '\u{1c}', '\u{1d}', '\u{1e}', '\u{b}', '\u{c}', '\r', '\u{85}', '\u{2028}', '\u{2029}',
     ] {
         let source = format!("a{c}b\u{5d0}{c}\u{5d1}");
         let shaped = text_to_shape(&source);
-        assert_eq!(
-            shaped.len(),
-            source.len(),
-            "{c:?} keeps the length in bytes"
-        );
-        assert!(
-            !shaped.chars().any(|shaped| matches!(
-                shaped,
-                '\n' | '\r' | '\u{1c}'..='\u{1e}' | '\u{85}' | '\u{2029}'
-            )),
-            "{c:?} is not handed to the shaper"
-        );
-        for (at, _) in source.char_indices() {
+        cases.assert(String::new, || {
             assert_eq!(
-                source.is_char_boundary(at),
-                shaped.is_char_boundary(at),
-                "{c:?} keeps the characters where they are"
+                shaped.len(),
+                source.len(),
+                "{c:?} keeps the length in bytes"
             );
-        }
+            assert!(
+                !shaped.chars().any(|shaped| matches!(
+                    shaped,
+                    '\n' | '\r' | '\u{1c}'..='\u{1e}' | '\u{85}' | '\u{2029}'
+                )),
+                "{c:?} is not handed to the shaper"
+            );
+            for (at, _) in source.char_indices() {
+                assert_eq!(
+                    source.is_char_boundary(at),
+                    shaped.is_char_boundary(at),
+                    "{c:?} keeps the characters where they are"
+                );
+            }
+        });
     }
+    cases.finish("the_characters_a_text_system_splits_a_line_at_are_not_handed_to_the_shaper");
 }
 
 #[test]
@@ -839,6 +938,7 @@ fn lines_holding_the_separators_are_cut_whole_from_either_list_of_real_glyphs() 
         "\u{1c}\u{5e9}\u{5dc}\u{5d5}\u{5dd} and \u{1e}words\u{1d}",
         "\u{1c}\u{1d}\u{1e}",
     ];
+    let mut cases = Cases::new();
     for source in lines {
         let shaped = body_line(&system, &text_to_shape(source));
         for (name, line) in [
@@ -846,18 +946,21 @@ fn lines_holding_the_separators_are_cut_whole_from_either_list_of_real_glyphs() 
             ("backwards", listed_backwards(&shaped)),
         ] {
             for limit in [5.0, 40.0, 90.0, 300.0, 5000.0] {
-                let rows = rows_of(&line, source, &[], limit, limit);
-                let mut at = 0;
-                for row in &rows {
-                    assert_eq!(row.range.start, at, "{name}, {source:?}, {limit}");
-                    at = row.range.end;
-                }
-                assert_eq!(
-                    at,
-                    source.len(),
-                    "{name}, {source:?}, {limit}: rows tile the text"
-                );
+                cases.assert(String::new, || {
+                    let rows = rows_of(&line, source, &[], limit, limit);
+                    let mut at = 0;
+                    for row in &rows {
+                        assert_eq!(row.range.start, at, "{name}, {source:?}, {limit}");
+                        at = row.range.end;
+                    }
+                    assert_eq!(
+                        at,
+                        source.len(),
+                        "{name}, {source:?}, {limit}: rows tile the text"
+                    );
+                });
             }
         }
     }
+    cases.finish("lines_holding_the_separators_are_cut_whole_from_either_list_of_real_glyphs");
 }

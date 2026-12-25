@@ -16,7 +16,9 @@ use estel_ui::prose::wrap::{Piece, in_visual_order, rows_of, text_to_shape};
 use estel_ui::theme::{Theme, ThemeName};
 use gpui_kit::{ShapedLine, WindowTextSystem};
 
-use super::common::{Lcg, body_line, describe, facts, listed_backwards, text_system};
+use super::common::{
+    Cases, Lcg, body_line, describe, facts, listed_backwards, panic_message, text_system,
+};
 use super::orders::{check as check_by_hand, is_silent, model_with, stretches_of};
 
 /// A glyph or a line shorter than this is not told from none, in logical
@@ -243,6 +245,74 @@ fn advances(piece: &ShapedLine) -> Vec<(usize, f32)> {
     taken
 }
 
+/// How much room each character of a shaped line takes, by byte, for a line
+/// laid out by hand. Glyphs are taken from left to right; where several lie in
+/// one place the room up to the next place goes to the first of them that
+/// draws something, and a character that draws nothing takes room only when
+/// it is alone. Where two that draw share a place (a letter with a mark of its
+/// own) the second gets none: positions cannot say which of the two has it.
+fn room_of_characters(line: &ShapedLine, shaped_text: &str) -> Vec<f32> {
+    let end = f32::from(line.width());
+    let mut glyphs: Vec<(usize, f32)> = line
+        .runs
+        .iter()
+        .flat_map(|run| {
+            run.glyphs
+                .iter()
+                .map(|glyph| (glyph.index, f32::from(glyph.position.x).clamp(0.0, end)))
+        })
+        .collect();
+    glyphs.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let mut room = vec![0.0_f32; line.len() + 1];
+    let mut at = 0;
+    while at < glyphs.len() {
+        let place = glyphs[at].1;
+        let group_end = glyphs[at..]
+            .iter()
+            .position(|glyph| glyph.1 > place + 0.01)
+            .map_or(glyphs.len(), |offset| at + offset);
+        let next = glyphs.get(group_end).map_or(end, |glyph| glyph.1);
+        let group = &glyphs[at..group_end];
+        let draws = |index: usize| {
+            shaped_text[index..]
+                .chars()
+                .next()
+                .is_some_and(|c| !is_silent(c))
+        };
+        let taker = group
+            .iter()
+            .find(|glyph| draws(glyph.0))
+            .unwrap_or(&group[0]);
+        room[taker.0] += next - place;
+        at = group_end;
+    }
+    // One glyph can stand for several graphemes (a ligature): the characters
+    // of the line are laid out one glyph each, so they share its room.
+    let starts = grapheme_starts(shaped_text);
+    let mut indexes: Vec<usize> = glyphs.iter().map(|glyph| glyph.0).collect();
+    indexes.sort_unstable();
+    indexes.dedup();
+    for (at, &index) in indexes.iter().enumerate() {
+        let stop = indexes.get(at + 1).copied().unwrap_or(line.len());
+        let drawing: Vec<usize> = std::iter::once(index)
+            .chain(starts.iter().copied().filter(|&s| s > index && s < stop))
+            .filter(|&s| {
+                shaped_text[s..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| !is_silent(c))
+            })
+            .collect();
+        if drawing.len() >= 2 {
+            let share = room[index] / drawing.len() as f32;
+            for &s in &drawing {
+                room[s] = share;
+            }
+        }
+    }
+    room
+}
+
 /// What is drawn for a row lies in the column and is drawn once. Every glyph
 /// that is not a hanging space starts between the row's origin and its limit,
 /// and the pieces come one after the other without overlapping. `row_start` is
@@ -400,7 +470,14 @@ fn pushes(line: &ShapedLine) -> Vec<f32> {
 /// right to left, in both the lists the text systems give, with the width of
 /// each character from `pushes` (rounded to a sixty-fourth of a pixel, so that
 /// sums and differences of them are exact), unstruck and struck in the middle.
-fn check_laid_out_by_hand(line: &str, pushes: &[f32], limit: f32) -> Result<(), String> {
+/// Each list is a case of its own.
+fn check_laid_out_by_hand(
+    cases: &mut Cases,
+    context: &dyn Fn() -> String,
+    line: &str,
+    pushes: &[f32],
+    limit: f32,
+) {
     let stretches = stretches_of(line);
     let borrowed: Vec<(&str, bool)> = stretches
         .iter()
@@ -421,16 +498,18 @@ fn check_laid_out_by_hand(line: &str, pushes: &[f32], limit: f32) -> Result<(), 
     // character that draws nothing took in the real list) shares its place
     // with the glyph beside it.
     let graphemes = grapheme_starts(line);
-    let drawing: Vec<(usize, char)> = line
+    let shaped_text = text_to_shape(line);
+    let shaped_starts = grapheme_starts(&shaped_text);
+    let drawing: Vec<(usize, char)> = shaped_text
         .char_indices()
-        .filter(|&(at, c)| (at == 0 || graphemes.binary_search(&at).is_ok()) && !is_silent(c))
+        .filter(|&(at, c)| (at == 0 || shaped_starts.binary_search(&at).is_ok()) && !is_silent(c))
         .collect();
     // A line of one letter and characters that draw nothing is the same:
     // with a glyph of such a character drawn to the right of the letter and
     // listed first, the two text systems give one and the same list.
     let ambiguous = drawing.len() < 2 || drawing.iter().any(|&(at, c)| width(at, c) < 0.05);
     if ambiguous {
-        return Ok(());
+        return;
     }
     let laid = model_with(&borrowed, true, &width);
     // Struck text starts and ends between graphemes, as the writer's marks do.
@@ -447,26 +526,58 @@ fn check_laid_out_by_hand(line: &str, pushes: &[f32], limit: f32) -> Result<(), 
     };
     for struck in [&[][..], &struck] {
         for (name, list) in &laid.lists {
-            let outcome = catch_unwind(AssertUnwindSafe(|| {
-                check_by_hand(&laid, name, list, struck, limit);
-            }));
-            if let Err(payload) = outcome {
-                let message = payload
-                    .downcast_ref::<String>()
-                    .cloned()
-                    .or_else(|| {
-                        payload
-                            .downcast_ref::<&str>()
-                            .map(|text| (*text).to_owned())
-                    })
-                    .unwrap_or_default();
-                return Err(format!(
-                    "laid out by hand, right to left paragraph: {message}"
-                ));
-            }
+            cases.assert(
+                || format!("{}: laid out by hand, right to left paragraph", context()),
+                || check_by_hand(&laid, name, list, struck, limit),
+            );
         }
     }
-    Ok(())
+}
+
+/// Whether a list of glyphs, as `(byte, left edge)`, has a direction in the
+/// terms the product reads one: its first and its last letter (the start of a
+/// grapheme that draws something) are in different places. The glyphs index
+/// the text that was shaped, whose graphemes are not always those of the
+/// writer's text (a form feed shaped as a space takes a mark behind it into
+/// its cluster), so the letters are taken from `shaped_text`.
+fn shows_direction(shaped_text: &str, places: &[(usize, f32)]) -> bool {
+    let starts = grapheme_starts(shaped_text);
+    let letters: Vec<&(usize, f32)> = places
+        .iter()
+        .filter(|(index, _)| {
+            (*index == 0 || starts.contains(index))
+                && shaped_text[*index..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| !is_silent(c))
+        })
+        .collect();
+    let leftmost = |index: usize| {
+        letters
+            .iter()
+            .filter(|letter| letter.0 == index)
+            .map(|letter| letter.1)
+            .fold(f32::MAX, f32::min)
+    };
+    match (letters.first(), letters.last()) {
+        (Some(first), Some(last)) => leftmost(first.0) < leftmost(last.0) - 0.5,
+        _ => false,
+    }
+}
+
+#[test]
+fn a_list_shows_a_direction_by_the_letters_of_the_text_that_was_shaped() {
+    // As the glyphs of a joiner, a form feed shaped as a space and a mark came
+    // out on Linux: the mark is a letter of its own in the writer's text, but
+    // not in the shaped one, where it belongs to the space.
+    let places = [(0, 0.0), (3, 0.0), (4, 5.0)];
+    assert!(!shows_direction(
+        &text_to_shape("\u{200d}\u{c}\u{301}"),
+        &places
+    ));
+    assert!(shows_direction("ab", &[(0, 0.0), (1, 8.0)]));
+    assert!(shows_direction("ab", &[(1, 0.0), (0, 8.0)]));
+    assert!(!shows_direction("a", &[(0, 0.0)]));
 }
 
 /// The rows of one line, cut from its whole shaped line, against the glyphs of
@@ -475,7 +586,13 @@ fn check_laid_out_by_hand(line: &str, pushes: &[f32], limit: f32) -> Result<(), 
 /// this prints the places of the glyphs of the line when it fails. This holds for
 /// text drawn against the order of its bytes, which a piece cut from the line
 /// cannot show.
-fn check_cuts(system: &WindowTextSystem, line: &str, limit: f32) -> Result<(usize, bool), String> {
+fn check_cuts(
+    cases: &mut Cases,
+    context: &dyn Fn() -> String,
+    system: &WindowTextSystem,
+    line: &str,
+    limit: f32,
+) -> Option<(usize, bool)> {
     let listed = body_line(system, &text_to_shape(line));
     // The text systems list right-to-left text in either direction: the rows
     // come out the same from the list the system gave and from the list read
@@ -492,40 +609,15 @@ fn check_cuts(system: &WindowTextSystem, line: &str, limit: f32) -> Result<(usiz
             .collect()
     };
     let places = glyphs_of(&screen);
-    // A line has a direction where its first and its last letter (the start of
-    // a grapheme that draws something) are in different places.
-    let starts = grapheme_starts(line);
-    let silent = |c: char| {
-        matches!(
-            c,
-            '\u{61c}'
-                | '\u{200b}'..='\u{200f}'
-                | '\u{202a}'..='\u{202e}'
-                | '\u{2060}'
-                | '\u{2066}'..='\u{2069}'
-                | '\u{feff}'
-        )
-    };
-    let letters: Vec<&(usize, f32)> = places
-        .iter()
-        .filter(|(index, _)| {
-            (*index == 0 || starts.contains(index))
-                && line[*index..].chars().next().is_some_and(|c| !silent(c))
-        })
-        .collect();
-    let leftmost = |index: usize| {
-        letters
-            .iter()
-            .filter(|letter| letter.0 == index)
-            .map(|letter| letter.1)
-            .fold(f32::MAX, f32::min)
-    };
-    let shows_direction = match (letters.first(), letters.last()) {
-        (Some(first), Some(last)) => leftmost(first.0) < leftmost(last.0) - 0.5,
-        _ => false,
-    };
-    if shows_direction && glyphs_of(&in_visual_order(&backwards)) != places {
-        return Err("a list of glyphs read the other way round is not put back".to_owned());
+    let shows_direction = shows_direction(&text_to_shape(line), &places);
+    if shows_direction {
+        cases.case(context, || {
+            if glyphs_of(&in_visual_order(&backwards)) == places {
+                Ok(())
+            } else {
+                Err("a list of glyphs read the other way round is not put back".to_owned())
+            }
+        });
     }
     let boundary = |from: usize| (from..=line.len()).find(|&at| line.is_char_boundary(at));
     let struck: Vec<Range<usize>> = match (boundary(line.len() / 3), boundary(line.len() * 2 / 3)) {
@@ -538,44 +630,57 @@ fn check_cuts(system: &WindowTextSystem, line: &str, limit: f32) -> Result<(usiz
         }
         let rows = rows_of(&listed, line, struck, limit, limit);
         let other = rows_of(&backwards, line, struck, limit, limit);
-        if describe(&rows) != describe(&other) {
-            return Err(format!(
-                "the rows differ when the list of glyphs is read the other way round, struck \
-                 {struck:?}"
-            ));
-        }
+        cases.case(context, || {
+            if describe(&rows) == describe(&other) {
+                Ok(())
+            } else {
+                Err(format!(
+                    "the rows differ when the list of glyphs is read the other way round, \
+                     struck {struck:?}"
+                ))
+            }
+        });
     }
     // The line laid out by hand as the text system of Linux lays out a
     // paragraph that runs right to left, from the widths of its characters
     // alone, whatever way the machine's own text system listed it.
-    check_laid_out_by_hand(line, &pushes(&screen), limit)?;
+    check_laid_out_by_hand(
+        cases,
+        context,
+        line,
+        &room_of_characters(&screen, &text_to_shape(line)),
+        limit,
+    );
     let shaped = screen;
     let pushes = pushes(&shaped);
     let rows = rows_of(&listed, line, &[], limit, limit);
-    let (apart_rows, out_of_order) = check_what_is_drawn(&shaped, line, limit, &rows)?;
-    let mut total = 0.0;
-    for row in &rows {
-        let all: f32 = pushes[row.range.clone()].iter().sum();
-        let hanging = row.range.len() - line[row.range.clone()].trim_end_matches(' ').len();
-        let hanging: f32 = pushes[row.range.end - hanging..row.range.end].iter().sum();
-        if (row.width - (all - hanging)).abs() > 0.05 {
+    let drawn = cases.case(context, || check_what_is_drawn(&shaped, line, limit, &rows));
+    cases.case(context, || {
+        let mut total = 0.0;
+        for row in &rows {
+            let all: f32 = pushes[row.range.clone()].iter().sum();
+            let hanging = row.range.len() - line[row.range.clone()].trim_end_matches(' ').len();
+            let hanging: f32 = pushes[row.range.end - hanging..row.range.end].iter().sum();
+            if (row.width - (all - hanging)).abs() > 0.05 {
+                return Err(format!(
+                    "the row {:?} is reported {} wide but its glyphs take {}",
+                    row.range,
+                    row.width,
+                    all - hanging
+                ));
+            }
+            total += all;
+        }
+        check_fill(line, limit, &pushes, &rows)?;
+        if (total - f32::from(shaped.width())).abs() > 0.05 {
             return Err(format!(
-                "the row {:?} is reported {} wide but its glyphs take {}",
-                row.range,
-                row.width,
-                all - hanging
+                "the rows take {total} together but the line is {} wide",
+                shaped.width()
             ));
         }
-        total += all;
-    }
-    check_fill(line, limit, &pushes, &rows)?;
-    if (total - f32::from(shaped.width())).abs() > 0.05 {
-        return Err(format!(
-            "the rows take {total} together but the line is {} wide",
-            shaped.width()
-        ));
-    }
-    Ok((apart_rows, out_of_order))
+        Ok(())
+    });
+    drawn
 }
 
 /// What is drawn for each row of one line, worked out from the glyphs of the
@@ -758,9 +863,8 @@ fn lay_out(
     block: &Block,
     style: ParagraphStyle,
     column: f32,
-    context: &str,
-) -> BlockLayout {
-    let laid_out = catch_unwind(AssertUnwindSafe(|| {
+) -> Result<BlockLayout, String> {
+    catch_unwind(AssertUnwindSafe(|| {
         layout_block(
             block,
             &LayoutContext {
@@ -771,11 +875,8 @@ fn lay_out(
                 column,
             },
         )
-    }));
-    match laid_out {
-        Ok(layout) => layout,
-        Err(_) => panic!("{context}: laying out panicked"),
-    }
+    }))
+    .map_err(|payload| format!("laying out panicked: {}", panic_message(payload.as_ref())))
 }
 
 /// Marks that follow the rows of a layout: one row bold, the next italic, the
@@ -911,6 +1012,7 @@ fn generated_text_always_wraps_into_rows_that_tile_fit_and_cut_at_graphemes() {
     let mut apart_rows = 0;
     let mut unordered_lines = 0;
     let mut seen = std::collections::BTreeSet::new();
+    let mut cases = Cases::new();
     for seed in SEEDS {
         let mut random = Lcg(seed);
         for n in 0..DOCUMENTS_PER_SEED {
@@ -921,6 +1023,7 @@ fn generated_text_always_wraps_into_rows_that_tile_fit_and_cut_at_graphemes() {
             } else {
                 document(&mut random)
             };
+            seen.extend(text.chars().filter(|c| BIDI_CONTROLS.contains(c)));
             let kind = kind_for(n);
             let style = if n % 2 == 0 {
                 ParagraphStyle::WebSerialBlock
@@ -932,51 +1035,68 @@ fn generated_text_always_wraps_into_rows_that_tile_fit_and_cut_at_graphemes() {
             let context = format!(
                 "seed {seed}, document {n}: kind {kind:?}, style {style:?}, column {column}, text {text:?}"
             );
-            let layout = lay_out(&system, &theme, &block, style, column, &context);
-            if let Err(wrong) = check(&layout, &text, style, kind, column) {
-                panic!("{context}: {wrong}, {}", facts(&text));
-            }
+            let facts_of_text = || format!(", {}", facts(&text));
+            let laid = cases.case(
+                || context.clone(),
+                || lay_out(&system, &theme, &block, style, column),
+            );
+            let Some(layout) = laid else { continue };
+            cases.case(
+                || format!("{context}{}", facts_of_text()),
+                || check(&layout, &text, style, kind, column),
+            );
             // The same text again with bold and italic marks that start and end
             // exactly where the rows were cut.
             if n % 2 == 0 {
                 let marks = marks_on_the_cuts(&layout);
                 block.set_text(text.clone(), marks.clone());
                 let context = format!("{context}, marks {marks:?}");
-                let marked = lay_out(&system, &theme, &block, style, column, &context);
-                if let Err(wrong) = check(&marked, &text, style, kind, column) {
-                    panic!("{context}: {wrong}, {}", facts(&text));
+                if let Some(marked) = cases.case(
+                    || context.clone(),
+                    || lay_out(&system, &theme, &block, style, column),
+                ) {
+                    cases.case(
+                        || format!("{context}{}", facts_of_text()),
+                        || check(&marked, &text, style, kind, column),
+                    );
+                    marked_rows += marked.rows.len();
                 }
-                marked_rows += marked.rows.len();
             } else {
                 // The same text again with lines struck through, from the middle
                 // of one row to the middle of the next.
                 let marks = strike_marks(&layout, &text);
                 block.set_text(text.clone(), marks.clone());
                 let context = format!("{context}, marks {marks:?}");
-                let struck = lay_out(&system, &theme, &block, style, column, &context);
-                if let Err(wrong) = check(&struck, &text, style, kind, column) {
-                    panic!("{context}: {wrong}, {}", facts(&text));
+                if let Some(struck) = cases.case(
+                    || context.clone(),
+                    || lay_out(&system, &theme, &block, style, column),
+                ) {
+                    cases.case(
+                        || format!("{context}{}", facts_of_text()),
+                        || check(&struck, &text, style, kind, column),
+                    );
+                    // The source of a raw block is shown as it is: no mark applies.
+                    if kind != BlockKind::RawPassthrough {
+                        cases.case(
+                            || format!("{context}{}", facts_of_text()),
+                            || check_strikes(&struck, &text, &marks),
+                        );
+                    }
+                    struck_rows += struck.rows.len();
                 }
-                // The source of a raw block is shown as it is: no mark applies.
-                if kind != BlockKind::RawPassthrough
-                    && let Err(wrong) = check_strikes(&struck, &text, &marks)
-                {
-                    panic!("{context}: {wrong}, {}", facts(&text));
-                }
-                struck_rows += struck.rows.len();
             }
             for line in text.split('\n').filter(|line| !line.is_empty()) {
-                match check_cuts(&system, line, column) {
-                    Ok((apart, out_of_order)) => {
-                        apart_rows += apart;
-                        unordered_lines += usize::from(out_of_order);
-                    }
-                    Err(wrong) => {
-                        panic!(
-                            "seed {seed}, document {n}: {wrong}; column {column}, line {line:?}, {}",
-                            facts(line)
-                        )
-                    }
+                let context = || {
+                    format!(
+                        "seed {seed}, document {n}: column {column}, line {line:?}, {}",
+                        facts(line)
+                    )
+                };
+                if let Some((apart, out_of_order)) =
+                    check_cuts(&mut cases, &context, &system, line, column)
+                {
+                    apart_rows += apart;
+                    unordered_lines += usize::from(out_of_order);
                 }
             }
             documents += 1;
@@ -986,9 +1106,9 @@ fn generated_text_always_wraps_into_rows_that_tile_fit_and_cut_at_graphemes() {
                 .iter()
                 .filter(|row| row.pieces.len() > 1)
                 .count();
-            seen.extend(text.chars().filter(|c| BIDI_CONTROLS.contains(c)));
         }
     }
+    cases.finish("generated text");
     println!(
         "{documents} generated documents, {rows} rows, {marked_rows} rows again with marks, {struck_rows} rows again with strikethrough, \
          {pieced_rows} rows drawn in more than one piece, {apart_rows} rows with glyphs of one \
