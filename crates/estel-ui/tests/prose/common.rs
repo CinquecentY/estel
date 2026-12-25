@@ -356,6 +356,20 @@ const LONGEST_FAILURE: usize = 2_500;
 pub struct Cases {
     checked: usize,
     failures: Vec<(String, String)>,
+    finished: bool,
+}
+
+impl Drop for Cases {
+    /// A run of cases that is not finished never reports its failures, so a
+    /// test that forgets `finish` fails here (unless it is panicking anyway).
+    fn drop(&mut self) {
+        assert!(
+            self.finished || std::thread::panicking(),
+            "a run of cases was dropped without `finish`: {} cases checked, {} failed",
+            self.checked,
+            self.failures.len()
+        );
+    }
 }
 
 impl Cases {
@@ -372,6 +386,7 @@ impl Cases {
         Self {
             checked: 0,
             failures: Vec::new(),
+            finished: false,
         }
     }
 
@@ -418,8 +433,10 @@ impl Cases {
         });
     }
 
-    /// Fails the test if any case failed.
-    pub fn finish(self, test: &str) {
+    /// Fails the test if any case failed, or if no case was checked at all.
+    pub fn finish(mut self, test: &str) {
+        self.finished = true;
+        assert!(self.checked > 0, "{test}: no case was checked");
         if self.failures.is_empty() {
             return;
         }
@@ -528,4 +545,24 @@ fn a_run_of_cases_goes_on_after_a_failure_and_fails_once_at_the_end() {
         report.contains("      5  a multiple of four, N"),
         "{report}"
     );
+}
+
+#[test]
+fn a_run_of_cases_that_is_dropped_without_finish_or_has_no_case_fails() {
+    let forgotten = std::panic::catch_unwind(|| {
+        let mut cases = Cases::new();
+        cases.assert(String::new, || panic!("a failing case"));
+    });
+    let message = panic_message(forgotten.expect_err("not finished").as_ref());
+    assert!(message.contains("without `finish`"), "{message}");
+
+    let forgotten = std::panic::catch_unwind(|| {
+        let mut cases = Cases::new();
+        cases.assert(String::new, || ());
+    });
+    assert!(forgotten.is_err(), "not finished, though every case passed");
+
+    let empty = std::panic::catch_unwind(|| Cases::new().finish("empty"));
+    let message = panic_message(empty.expect_err("no case").as_ref());
+    assert!(message.contains("no case was checked"), "{message}");
 }
