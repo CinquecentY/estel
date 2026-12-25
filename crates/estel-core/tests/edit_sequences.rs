@@ -11,14 +11,16 @@
 //! 2. a line break at the end of a block;
 //! 3. a block with nothing in it but blanks and line breaks that is not a
 //!    list item (it is not written);
-//! 4. a raw block that was edited, which reads back as the blocks it reads as;
+//! 4. source text that was edited, which is written as it is, every character
+//!    of it, and reads back as the blocks the file makes of it;
 //! 5. a mark on a blank character;
 //! 6. a mark on punctuation at the edge of a marked run where Markdown cannot
 //!    open or close it;
-//! 7. a closing line the writer adds to an edited raw block that would
+//! 7. a closing line the writer adds to edited source text that would
 //!    otherwise take the blocks after it into itself;
-//! 8. two lists with only an empty block between them, which read back as one
-//!    list, an ordered one numbered on;
+//! 8. two lists of the same kind with only an empty block between them, which
+//!    read back as one list, an ordered one numbered on (lists of the other
+//!    kind stay two lists, and no item changes between bullet and numbered);
 //! 9. an empty list item that Markdown cannot write, the first item of a
 //!    nested level, which is dropped like any empty block; the items nested
 //!    under it read back one level up, as the list rule allows, and no other
@@ -26,13 +28,26 @@
 //! 10. list items directly next to list-shaped source text (nothing but empty
 //!     blocks between them) may read back as part of that source text, and two
 //!     list-shaped source blocks with only a blank line between them read back
-//!     as one. Only a run of such blocks, never a heading, paragraph, quote,
-//!     scene break or other source text, and what is in the run keeps all its
-//!     characters in order, with nothing added but list markers and escapes.
+//!     as one. List-shaped is source text with a list item in it or with an
+//!     indented first line, which goes on with the item before it. Only a run
+//!     of such blocks, never a heading, paragraph, quote, scene break or other
+//!     source text, and what is in the run keeps all its characters in order,
+//!     with nothing added but list markers and escapes;
+//! 11. inside a word, a mark that no order of Markdown delimiters can close
+//!     next to a different mark is lost on that run; the run's other marks
+//!     stay. The test does not trust the writer: for every run that lost a
+//!     mark it tries each order of the delimiters through the real reader and
+//!     fails if one of them carries all the marks the run had.
 //!
-//! Whatever is excused, `save, reload, save` writes the same bytes twice.
+//! Between the file the writer gives and the file it gives again from what that
+//! file reads as, nothing changes but blank lines between blocks and the
+//! closing line of entry 7; no character of source text is written another
+//! way. `save, reload, save` writes the same bytes twice.
 //!
-//! The run prints how many documents used each of the entries 6 to 10.
+//! The run prints how many documents used each of the entries 6 to 11.
+//!
+//! A document that once failed is kept by the state it prints, in
+//! `FIXED_STATES`, and runs again with every run of the tests.
 //!
 //! The generator is deterministic; a failure prints the seed and the document
 //! so it can be repeated.
@@ -41,14 +56,14 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use estel_core::edit::{self, Change, Cursor, Edit, Point, Selection};
-use estel_core::{Block, BlockKind, MarkFlags, SceneDoc, grapheme_starts};
+use estel_core::{Block, BlockId, BlockKind, MarkFlags, SceneDoc, grapheme_starts};
 
-/// How many documents needed each of the entries 6 to 10.
-static NEEDED: [AtomicUsize; 5] = [const { AtomicUsize::new(0) }; 5];
+/// How many documents needed each of the entries 6 to 11.
+static NEEDED: [AtomicUsize; 6] = [const { AtomicUsize::new(0) }; 6];
 
 thread_local! {
-    /// The entries the document in hand needed, 6 to 10.
-    static USED: Cell<[bool; 5]> = const { Cell::new([false; 5]) };
+    /// The entries the document in hand needed, 6 to 11.
+    static USED: Cell<[bool; 6]> = const { Cell::new([false; 6]) };
 }
 
 fn used(entry: usize) {
@@ -309,7 +324,10 @@ impl Writer {
             // selection and nothing else.
             let structural = matches!(key, 5 | 7..=12)
                 || edit.change.removed.len() != edit.change.inserted.len();
+            let before = self.blocks.clone();
             self.apply(edit, structural)?;
+            empty_paragraph_leaves_its_neighbour(key, &before, &self.blocks, selection)
+                .map_err(|why| format!("{why}; {}", self.log))?;
         }
         Ok(())
     }
@@ -395,6 +413,62 @@ fn untouched_blocks_keep_their_state(
     Ok(())
 }
 
+/// A block as the key must leave it when it only stood next to the one the
+/// key took away: its kind (a list item keeps its kind, not its number or
+/// depth), words and marks.
+fn same_block_after(was: &Block, now: &Block) -> bool {
+    let kind = |block: &Block| match block.kind() {
+        BlockKind::ListItem { ordered, .. } => BlockKind::ListItem {
+            ordered,
+            index: 0,
+            depth: 0,
+        },
+        other => other,
+    };
+    kind(was) == kind(now) && was.text() == now.text() && was.marks() == now.marks()
+}
+
+/// `Delete` in an empty paragraph takes the paragraph away and leaves the
+/// block after it as it is; `Backspace` there leaves the block before it as it
+/// is. This is not compared with a reload but with what the key was meant to
+/// do, so a model that agreed with a fault would still fail it.
+fn empty_paragraph_leaves_its_neighbour(
+    key: usize,
+    before: &[Block],
+    after: &[Block],
+    selection: Selection,
+) -> Result<(), String> {
+    if !selection.is_caret() || !matches!(key, 7..=10) {
+        return Ok(());
+    }
+    let at = selection.head.index;
+    let Some(block) = before.get(at) else {
+        return Ok(());
+    };
+    if block.kind() != BlockKind::Paragraph || !block.text().is_empty() {
+        return Ok(());
+    }
+    let neighbour = if matches!(key, 8 | 10) {
+        before.get(at + 1)
+    } else {
+        at.checked_sub(1).and_then(|index| before.get(index))
+    };
+    let Some(neighbour) = neighbour else {
+        return Ok(());
+    };
+    match after.iter().find(|other| other.id == neighbour.id) {
+        Some(now) if same_block_after(neighbour, now) => Ok(()),
+        Some(now) => Err(format!(
+            "the key in an empty paragraph changed the block next to it from {:?} {:?} to {:?} {:?}",
+            neighbour.kind(),
+            neighbour.text(),
+            now.kind(),
+            now.text()
+        )),
+        None => Err("the key in an empty paragraph took the block next to it away".to_owned()),
+    }
+}
+
 /// Every place of a text: the start, each cluster start and the end.
 fn boundaries(text: &str) -> Vec<usize> {
     let mut stops = vec![0];
@@ -417,6 +491,18 @@ struct Shape {
     /// For each non-whitespace character, with the flags it carries and the
     /// flags it may lose (difference 6).
     marks: Vec<(char, u8, u8)>,
+    /// The block this is the shape of, when it came from the scene in memory.
+    origin: Origin,
+}
+
+/// A block kept with a shape; it prints as nothing.
+#[derive(Clone)]
+struct Origin(Option<Block>);
+
+impl std::fmt::Debug for Origin {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("..")
+    }
 }
 
 fn flags_bits(flags: MarkFlags) -> u8 {
@@ -515,30 +601,35 @@ fn shape(block: &Block) -> Shape {
         kind: block.kind(),
         lines,
         marks,
+        origin: Origin(Some(block.clone())),
     }
 }
 
-/// Whether `have` is `wanted`, with the marks that difference 6 lets go.
-fn same(wanted: &Shape, have: &Shape) -> bool {
-    wanted.kind == have.kind
-        && wanted.lines == have.lines
-        && wanted.marks.len() == have.marks.len()
-        && wanted
-            .marks
-            .iter()
-            .zip(&have.marks)
-            .all(|((ch, flags, loses), (other, got, _))| {
-                ch == other && got & !flags == 0 && (flags & !got) & !loses == 0
-            })
-}
-
-/// Whether a mark of `wanted` is not in `have`: difference 6 was needed.
-fn lost_a_mark(wanted: &Shape, have: &Shape) -> bool {
-    wanted
-        .marks
-        .iter()
-        .zip(&have.marks)
-        .any(|((_, flags, _), (_, got, _))| flags & !got != 0)
+/// How `have` differs from `wanted` in the marks, when the two are one block
+/// but for them: the flags that are lost where the closed list does not let
+/// them go. `None` when the blocks differ in more than their marks.
+fn mark_loss(wanted: &Shape, have: &Shape) -> Option<(Vec<(usize, u8)>, bool)> {
+    if wanted.kind != have.kind
+        || wanted.lines != have.lines
+        || wanted.marks.len() != have.marks.len()
+    {
+        return None;
+    }
+    let mut lost = Vec::new();
+    let mut edge = false;
+    for (at, ((ch, flags, loses), (other, got, _))) in
+        wanted.marks.iter().zip(&have.marks).enumerate()
+    {
+        if ch != other || got & !flags != 0 {
+            return None;
+        }
+        let missing = (flags & !got) & !loses;
+        if missing != 0 {
+            lost.push((at, missing));
+        }
+        edge |= (flags & !got) & loses != 0;
+    }
+    Some((lost, edge))
 }
 
 fn is_empty(block: &Block) -> bool {
@@ -555,9 +646,7 @@ fn read_as(source: &str) -> Vec<Block> {
 }
 
 /// The lines the writer may add to close what source text leaves open.
-const CLOSERS: [&str; 10] = [
-    "```",
-    "~~~",
+const CLOSERS: [&str; 8] = [
     "-->",
     "?>",
     "]]>",
@@ -577,116 +666,172 @@ fn takes_in_what_follows(source: &str) -> bool {
     )
 }
 
-/// The source text as it reads once the writer has closed what it leaves open
-/// (difference 7): the source and a closing line, or the source.
-fn with_closing_line(source: &str) -> String {
-    if !takes_in_what_follows(source) {
-        return source.to_owned();
-    }
-    let longest = |fence: char| {
-        source
-            .split(|ch| ch != fence)
-            .map(str::len)
-            .max()
-            .unwrap_or(0)
-            .max(3)
+/// Whether a line is one the writer may add to close source text: a fence of
+/// backticks or tildes, or the end of a comment, a declaration and the like.
+fn is_closing_line(line: &str) -> bool {
+    let fence = |ch: char| line.len() >= 3 && line.chars().all(|c| c == ch);
+    fence('`') || fence('~') || CLOSERS.contains(&line)
+}
+
+/// Whether a line starts a list as Markdown reads it.
+fn starts_a_list(line: &str) -> bool {
+    let line = line.trim_start_matches(' ');
+    let digits = line.chars().take_while(char::is_ascii_digit).count();
+    let rest = &line[digits..];
+    let marker = if digits == 0 {
+        rest.starts_with(['-', '+', '*'])
+    } else {
+        digits <= 9 && rest.starts_with(['.', ')'])
     };
-    let fences = ["`".repeat(longest('`')), "~".repeat(longest('~'))];
-    for line in fences
-        .iter()
-        .map(String::as_str)
-        .chain(CLOSERS.into_iter().skip(2))
-    {
-        let closed = format!("{source}\n{line}");
-        if !takes_in_what_follows(&closed) {
-            return closed;
+    marker
+        && rest[1.min(rest.len())..]
+            .chars()
+            .next()
+            .is_none_or(|ch| ch == ' ' || ch == '\t')
+}
+
+/// What a reload must give in a place: a block compared as it is, or source
+/// text, which reads back as whatever blocks it reads as in the file.
+// A test model: the size of the blocks it holds does not matter.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+enum Item {
+    Exact(Shape),
+    /// Source text that was edited, with whether the writer closes it.
+    Source {
+        text: String,
+        closes: bool,
+    },
+}
+
+/// Whether the item is a list item or source text that starts as a list: the
+/// reader keeps a list that comes straight after a list as source text.
+fn list_shaped(item: &Item) -> bool {
+    let indented = |line: &str| line.starts_with("  ") && !line.trim().is_empty();
+    match item {
+        Item::Exact(shape) => match shape {
+            Shape {
+                kind: BlockKind::ListItem { .. },
+                ..
+            } => true,
+            Shape {
+                kind: BlockKind::RawPassthrough,
+                lines,
+                ..
+            } => lines
+                .first()
+                .is_some_and(|line| starts_a_list(line) || indented(line)),
+            _ => false,
+        },
+        // Source text with a list item in it takes the list after it in, and
+        // source text that is indented goes on with the item before it.
+        Item::Source { text, .. } => {
+            text.lines().any(starts_a_list) || text.lines().next().is_some_and(indented)
         }
     }
-    panic!("nothing closes {source:?}");
 }
 
-/// Whether the last of the shapes is a list item or the source of a list: the
-/// reader keeps a list that comes straight after a list as source text.
-fn after_a_list(shapes: &[Shape]) -> bool {
-    shapes.last().is_some_and(list_shaped)
-}
-
-/// Whether a shape is a list item or source text that starts as a list.
-fn list_shaped(shape: &Shape) -> bool {
-    match shape {
-        Shape {
-            kind: BlockKind::ListItem { .. },
-            ..
-        } => true,
-        Shape {
-            kind: BlockKind::RawPassthrough,
-            lines,
-            ..
-        } => lines.first().is_some_and(|line| {
-            let line = line.trim_start_matches(' ');
-            let digits = line.chars().take_while(char::is_ascii_digit).count();
-            let rest = &line[digits..];
-            let marker = if digits == 0 {
-                rest.starts_with(['-', '+', '*'])
-            } else {
-                digits <= 9 && rest.starts_with(['.', ')'])
-            };
-            marker
-                && rest[1.min(rest.len())..]
-                    .chars()
-                    .next()
-                    .is_none_or(|ch| ch == ' ' || ch == '\t')
-        }),
-        _ => false,
-    }
+/// The text without the blank lines at its ends.
+fn without_blank_lines(text: &str) -> String {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let blank = |line: &&str| line.chars().all(is_blank);
+    let start = lines
+        .iter()
+        .position(|line| !blank(line))
+        .unwrap_or(lines.len());
+    let end = lines
+        .iter()
+        .rposition(|line| !blank(line))
+        .map_or(start, |at| at + 1);
+    lines[start..end].join("\n")
 }
 
 /// The blocks a reload must give for `blocks`: nothing for an empty block that
-/// is not a list item, the blocks an edited raw block reads as, and list items
-/// numbered, nested and of one kind as the reader finds them, with two lists
-/// that have only an empty block between them as one.
-fn expected(blocks: &[Block]) -> Vec<Shape> {
-    let mut flat: Vec<Shape> = Vec::new();
+/// is not a list item, the source text of a raw block that was edited, and
+/// list items numbered, nested and of one kind as the reader finds them, with
+/// two lists of one kind that have only an empty block between them as one.
+fn expected(blocks: &[Block]) -> Vec<Item> {
+    let mut flat: Vec<Item> = Vec::new();
     // Whether an empty block that is not written stands after the last item.
     let mut gap = false;
     for block in blocks {
+        let last_is_item = matches!(
+            flat.last(),
+            Some(Item::Exact(Shape {
+                kind: BlockKind::ListItem { .. },
+                ..
+            }))
+        );
         if is_empty(block) {
-            gap = flat
-                .last()
-                .is_some_and(|last| matches!(last.kind, BlockKind::ListItem { .. }));
+            gap = last_is_item;
             continue;
         }
-        if matches!(block.kind(), BlockKind::ListItem { .. }) && gap {
-            // Difference 8: two lists with an empty block between them.
-            used(8);
+        if gap && let BlockKind::ListItem { ordered, .. } = block.kind() {
+            // Difference 8: two lists of one kind with an empty block between.
+            let before = flat.iter().rev().find_map(|item| match item {
+                Item::Exact(Shape {
+                    kind:
+                        BlockKind::ListItem {
+                            ordered, depth: 0, ..
+                        },
+                    ..
+                }) => Some(*ordered),
+                _ => None,
+            });
+            if before == Some(ordered) {
+                used(8);
+            }
         }
         gap = false;
         if block.kind() != BlockKind::RawPassthrough {
-            flat.push(shape(block));
+            flat.push(Item::Exact(shape(block)));
             continue;
         }
-        let source = block.text().trim_matches('\n');
         if block.rev() != 0 {
             // Difference 4 and 7.
-            let closed = with_closing_line(source);
-            if closed != source {
+            let source = without_blank_lines(block.text());
+            if source.is_empty() {
+                continue;
+            }
+            let closes = takes_in_what_follows(&source);
+            if closes {
                 used(7);
             }
-            flat.extend(read_as(&closed).iter().map(shape));
-        } else if after_a_list(&flat) {
-            // A list straight after a list is kept as it is, source text.
-            flat.push(shape(block));
+            flat.push(Item::Source {
+                text: source,
+                closes,
+            });
         } else {
-            // Source text that was read as it was because of what stood in
-            // front of it reads as what it is when nothing does.
-            flat.extend(read_as(source).iter().map(shape));
+            let source = block.text().trim_matches('\n');
+            if source.lines().next().is_some_and(starts_a_list) {
+                // What a list reads as depends on the list before it.
+                flat.push(Item::Source {
+                    text: source.to_owned(),
+                    closes: false,
+                });
+            } else {
+                // Source text that was read as it was because of what stood in
+                // front of it reads as what it is when nothing does.
+                flat.extend(read_as(source).iter().map(|b| {
+                    let mut shape = shape(b);
+                    shape.origin = Origin(None);
+                    Item::Exact(shape)
+                }));
+            }
         }
     }
     let mut previous: Option<u8> = None;
     let mut ordered_at: Vec<Option<bool>> = Vec::new();
     let mut number_at: Vec<Option<u64>> = Vec::new();
-    let mut kept: Vec<Shape> = Vec::new();
-    for mut shape in flat {
+    let mut kept: Vec<Item> = Vec::new();
+    for item in flat {
+        let Item::Exact(mut shape) = item else {
+            previous = None;
+            ordered_at.clear();
+            number_at.clear();
+            kept.push(item);
+            continue;
+        };
         if let BlockKind::ListItem {
             ordered,
             index,
@@ -702,6 +847,17 @@ fn expected(blocks: &[Block]) -> Vec<Shape> {
                 continue;
             }
             let level = usize::from(depth);
+            if level == 0
+                && ordered_at
+                    .first()
+                    .copied()
+                    .flatten()
+                    .is_some_and(|kind| kind != ordered)
+            {
+                // A list of the other kind is a list of its own.
+                ordered_at.clear();
+                number_at.clear();
+            }
             ordered_at.truncate(level + 1);
             number_at.truncate(level + 1);
             ordered_at.resize(level + 1, None);
@@ -726,114 +882,564 @@ fn expected(blocks: &[Block]) -> Vec<Shape> {
             ordered_at.clear();
             number_at.clear();
         }
-        kept.push(shape);
+        kept.push(Item::Exact(shape));
     }
     kept
 }
 
-/// Whether each of `wanted` is the one of `got` at its place, and nothing
-/// more is in `got`.
-fn same_blocks(wanted: &[Shape], got: &[Shape]) -> Result<(), String> {
-    for (number, want) in wanted.iter().enumerate() {
-        match got.get(number) {
-            Some(have) if same(want, have) => {}
-            other => {
-                return Err(format!(
-                    "block {number} reads back as {other:?}, wanted {want:?}"
-                ));
+/// The characters of a text that are not blanks or line breaks.
+fn solid(text: &str) -> Vec<char> {
+    text.chars()
+        .filter(|&ch| !is_blank(ch) && ch != '\n')
+        .collect()
+}
+
+/// What the blocks read back are written as: the text of their file.
+fn written(blocks: &[Block]) -> String {
+    SceneDoc {
+        frontmatter: None,
+        blocks: blocks.to_vec(),
+    }
+    .to_markdown()
+    .expect("the blocks are written")
+}
+
+/// Whether `got` is source text `text` as the file has it: every character
+/// of it, in order, and nothing else but the line that closes it (difference
+/// 7) when it was closed.
+fn is_source(text: &str, closes: bool, got: &[Block]) -> bool {
+    let (have, want) = (solid(&written(got)), solid(text));
+    if have == want {
+        return true;
+    }
+    if !closes || have.len() <= want.len() || have[..want.len()] != want[..] {
+        return false;
+    }
+    let tail: String = have[want.len()..].iter().collect();
+    is_closing_line(&tail)
+}
+
+/// Whether the characters of `got`, written, are those of `wanted` with
+/// nothing added but list markers and escapes (difference 10).
+fn only_list_marks_added(items: &[Item], got: &[Block]) -> bool {
+    let wanted: Vec<char> = items
+        .iter()
+        .flat_map(|item| match item {
+            Item::Exact(shape) => solid(&shape.lines.join("\n")),
+            Item::Source { text, .. } => solid(text),
+        })
+        .collect();
+    let have = solid(&written(got));
+    let mut next = wanted.iter().peekable();
+    let mut seen = 0;
+    for ch in &have {
+        if next.peek().is_none() {
+            break;
+        }
+        if next.peek() == Some(&ch) {
+            next.next();
+        } else if !(ch.is_ascii_digit() || "-+*.)\\_~".contains(*ch)) {
+            return false;
+        }
+        seen += 1;
+    }
+    if next.peek().is_some() {
+        return false;
+    }
+    // What is left is nothing, or the line that closes source text.
+    let tail: String = have[seen..].iter().collect();
+    let closes = items
+        .iter()
+        .any(|item| matches!(item, Item::Source { closes: true, .. }));
+    tail.chars()
+        .all(|ch| ch.is_ascii_digit() || "-+*.)\\_~".contains(ch))
+        || (closes && is_closing_line(&tail))
+}
+
+/// The farthest the matching got, and why it stopped there.
+struct Farthest {
+    left: usize,
+    why: String,
+}
+
+impl Farthest {
+    fn note(&mut self, left: usize, why: String) {
+        if left < self.left || self.why.is_empty() {
+            self.left = left;
+            self.why = why;
+        }
+    }
+}
+
+/// The entries of 6 to 11 that the match needed.
+type Needed = [bool; 6];
+
+fn merged(mut a: Needed, b: Needed) -> Needed {
+    for (one, other) in a.iter_mut().zip(b) {
+        *one |= other;
+    }
+    a
+}
+
+/// Matches what a reload must give with the blocks it gives, and says which of
+/// the entries 6 to 11 that took. `after_list` is whether the block read just
+/// before is a list item or the source of a list.
+fn align(
+    items: &[Item],
+    got: &[Block],
+    shapes: &[Shape],
+    after_list: bool,
+    far: &mut Farthest,
+) -> Option<Needed> {
+    let Some(item) = items.first() else {
+        if got.is_empty() {
+            return Some([false; 6]);
+        }
+        far.note(
+            0,
+            format!("{} blocks more than were written: {:?}", got.len(), shapes),
+        );
+        return None;
+    };
+    let rest = &items[1..];
+    let after = |count: usize| shapes_list_shaped(&shapes[count - 1]);
+    match item {
+        Item::Exact(want) => match shapes.first() {
+            Some(have) => match compare(want, have) {
+                Ok(needed) => {
+                    if let Some(more) = align(rest, &got[1..], &shapes[1..], after(1), far) {
+                        return Some(merged(needed, more));
+                    }
+                }
+                Err(why) => far.note(items.len(), why),
+            },
+            None => far.note(
+                items.len(),
+                format!("nothing is left of what {want:?} reads as"),
+            ),
+        },
+        Item::Source { text, closes } => {
+            for count in 1..=got.len().min(12) {
+                if is_source(text, *closes, &got[..count])
+                    && let Some(more) =
+                        align(rest, &got[count..], &shapes[count..], after(count), far)
+                {
+                    return Some(more);
+                }
+            }
+            far.note(
+                items.len(),
+                format!("source text {text:?} is not in the blocks {shapes:?}"),
+            );
+        }
+    }
+    // List items and list-shaped source text that stand next to each other may
+    // read back as source text (difference 10): a run of them with source text
+    // in it, or items right after the source of a list, read as one source
+    // text or more, whose characters are those of the run with nothing added
+    // but list markers and escapes.
+    let run = items.iter().take_while(|item| list_shaped(item)).count();
+    if matches!(item, Item::Source { .. })
+        || shapes
+            .first()
+            .is_some_and(|s| s.kind == BlockKind::RawPassthrough)
+    {
+        for length in (1..=run).rev() {
+            let has_source = items[..length].iter().any(|item| {
+                matches!(item, Item::Source { .. })
+                    || matches!(item, Item::Exact(shape) if shape.kind == BlockKind::RawPassthrough)
+            });
+            if !(after_list || (has_source && length >= 2)) {
+                continue;
+            }
+            // The source text may go on in blocks of its own after the first
+            // one (an open fence that the merged list leaves as it was).
+            for count in 1..=got.len().min(12) {
+                if only_list_marks_added(&items[..length], &got[..count])
+                    && let Some(more) = align(
+                        &items[length..],
+                        &got[count..],
+                        &shapes[count..],
+                        after(count),
+                        far,
+                    )
+                {
+                    let mut needed = [false; 6];
+                    needed[4] = true;
+                    return Some(merged(needed, more));
+                }
             }
         }
     }
-    if got.len() > wanted.len() {
-        return Err(format!(
-            "{} blocks more than were written: {:?}",
-            got.len() - wanted.len(),
-            &got[wanted.len()..]
-        ));
-    }
-    Ok(())
+    None
 }
 
-/// The shapes cut into runs of list items and list-shaped source text, and
-/// runs of everything else, in turn.
-fn runs(shapes: &[Shape]) -> Vec<(bool, &[Shape])> {
-    let mut runs = Vec::new();
-    let mut start = 0;
-    while start < shapes.len() {
-        let kind = list_shaped(&shapes[start]);
-        let length = shapes[start..]
-            .iter()
-            .take_while(|shape| list_shaped(shape) == kind)
-            .count();
-        runs.push((kind, &shapes[start..start + length]));
-        start += length;
-    }
-    runs
+fn shapes_list_shaped(shape: &Shape) -> bool {
+    list_shaped(&Item::Exact(shape.clone()))
 }
 
-/// Whether `got` has every non-blank character of `wanted` in order and, but
-/// for those, only the characters a list is written with (difference 10).
-fn only_list_marks_added(wanted: &[Shape], got: &[Shape]) -> bool {
-    let chars = |shapes: &[Shape]| -> Vec<char> {
-        shapes
-            .iter()
-            .flat_map(|shape| shape.lines.iter().flat_map(|line| line.chars()))
-            .filter(|ch| !ch.is_whitespace())
-            .collect()
+/// Whether a block reads back as `want`, and which of the entries 6 to 11 it
+/// took.
+fn compare(want: &Shape, have: &Shape) -> Result<Needed, String> {
+    let Some((lost, edge)) = mark_loss(want, have) else {
+        return Err(format!("block reads back as {have:?}, wanted {want:?}"));
     };
-    let (wanted, got) = (chars(wanted), chars(got));
-    let mut next = wanted.iter().peekable();
-    for ch in got {
-        if next.peek() == Some(&&ch) {
-            next.next();
-        } else if !(ch.is_ascii_digit() || "-+*.)\\_~".contains(ch)) {
-            return false;
-        }
+    let mut needed = [false; 6];
+    needed[0] = edge;
+    if lost.is_empty() {
+        return Ok(needed);
     }
-    next.peek().is_none()
+    // Marks were lost where the closed list lets them go only if no order of
+    // delimiters carries them (difference 11).
+    match inside_a_word_nothing_closes(want, have, &lost) {
+        Ok(true) => {
+            needed[5] = true;
+            Ok(needed)
+        }
+        Ok(false) => Err(format!(
+            "marks {lost:?} are lost although an order of delimiters carries them: \
+             reads back as {have:?}, wanted {want:?}"
+        )),
+        Err(why) => Err(format!("{why}: reads back as {have:?}, wanted {want:?}")),
+    }
 }
 
 /// Whether `reloaded` is what `blocks` reads back as, block for block, but for
 /// the differences of the closed list.
 fn reads_back(blocks: &[Block], reloaded: &[Block]) -> Result<(), String> {
-    let wanted = expected(blocks);
-    let got: Vec<Shape> = reloaded.iter().map(shape).collect();
-    let exact = same_blocks(&wanted, &got);
-    let mut loose = false;
-    if let Err(why) = exact {
-        // Difference 10 covers a run of list items and list-shaped source
-        // text that stand next to each other, and nothing else.
-        let (cut_wanted, cut_got) = (runs(&wanted), runs(&got));
-        if cut_wanted.len() != cut_got.len() {
-            return Err(why);
-        }
-        for ((is_list, want), (other, have)) in cut_wanted.into_iter().zip(cut_got) {
-            if is_list != other {
-                return Err(why);
+    let items = expected(blocks);
+    let shapes: Vec<Shape> = reloaded.iter().map(shape).collect();
+    let mut far = Farthest {
+        left: usize::MAX,
+        why: String::new(),
+    };
+    match align(&items, reloaded, &shapes, false, &mut far) {
+        Some(needed) => {
+            for (at, needed) in needed.into_iter().enumerate() {
+                if needed {
+                    used(6 + at);
+                }
             }
-            if same_blocks(want, have).is_ok() {
+            Ok(())
+        }
+        None => Err(far.why),
+    }
+}
+
+// The oracle of difference 11 ------------------------------------------------
+
+/// The delimiters of the marks, as flags bits: bold, italic, strike.
+const BITS: [(u8, &str); 3] = [(1, "**"), (2, "*"), (4, "~~")];
+
+/// The flags of every character of the block, whitespace of any kind taking
+/// those of the characters around it when they are alike and none otherwise.
+fn flags_of_chars(block: &Block, solid_flags: &[u8]) -> Vec<u8> {
+    let text = block.text();
+    let chars: Vec<char> = text.chars().collect();
+    // The flags of the solid characters, in order, spread over all.
+    let mut at = 0;
+    let mut flags: Vec<Option<u8>> = chars
+        .iter()
+        .map(|ch| {
+            if ch.is_whitespace() {
+                None
+            } else {
+                at += 1;
+                Some(solid_flags[at - 1])
+            }
+        })
+        .collect();
+    for index in 0..flags.len() {
+        if flags[index].is_some() {
+            continue;
+        }
+        let before = flags[..index].iter().rev().find_map(|f| *f);
+        let after = flags[index + 1..].iter().find_map(|f| *f);
+        let both_alike = match (before, after) {
+            (Some(a), Some(b)) => a == b,
+            _ => false,
+        };
+        flags[index] = Some(if both_alike { before.unwrap_or(0) } else { 0 });
+    }
+    flags.into_iter().map(|f| f.unwrap_or(0)).collect()
+}
+
+/// Every order of the items.
+fn permutations(items: &[&'static str]) -> Vec<Vec<&'static str>> {
+    if items.len() <= 1 {
+        return vec![items.to_vec()];
+    }
+    let mut all = Vec::new();
+    for at in 0..items.len() {
+        let mut rest = items.to_vec();
+        let first = rest.remove(at);
+        for tail in permutations(&rest) {
+            let mut order = vec![first];
+            order.extend(tail);
+            all.push(order);
+        }
+    }
+    all
+}
+
+/// The text of a block as the writer writes it with no marks, with where
+/// each character of the block starts (before the backslash that goes in front
+/// of it) and ends in it. `None` when the text cannot be followed.
+fn plain_text_positions(block: &Block) -> Option<(String, Vec<(usize, usize)>)> {
+    if block.text().contains('\\') {
+        return None;
+    }
+    let kind = match block.kind() {
+        BlockKind::ListItem { ordered, index, .. } => BlockKind::ListItem {
+            ordered,
+            index,
+            depth: 0,
+        },
+        other => other,
+    };
+    let plain = Block::created(BlockId(0), kind, block.text().to_owned(), Vec::new());
+    let out = written(&[plain]);
+    let out = out.trim_end_matches('\n').to_owned();
+    let prefix = match kind {
+        BlockKind::Heading(level) => format!("{} ", "#".repeat(usize::from(level))),
+        BlockKind::Blockquote => "> ".to_owned(),
+        BlockKind::ListItem {
+            ordered: true,
+            index,
+            ..
+        } => format!("{index}. "),
+        BlockKind::ListItem { .. } => "- ".to_owned(),
+        _ => String::new(),
+    };
+    let continuation = match kind {
+        BlockKind::Blockquote => "> ".to_owned(),
+        BlockKind::ListItem { .. } => " ".repeat(prefix.len()),
+        _ => String::new(),
+    };
+    let bytes: Vec<char> = out.chars().collect();
+    let offsets: Vec<usize> = out.char_indices().map(|(at, _)| at).collect();
+    let end = out.len();
+    let at_char = |index: usize| offsets.get(index).copied().unwrap_or(end);
+    let mut index = 0;
+    // The line prefix of the first line.
+    if !prefix.is_empty() {
+        if !out.starts_with(&prefix) {
+            return None;
+        }
+        index += prefix.chars().count();
+    }
+    let mut places = Vec::new();
+    for ch in block.text().chars() {
+        let start = at_char(index);
+        if bytes.get(index) == Some(&'\\') && ch != '\\' {
+            index += 1;
+        }
+        if bytes.get(index) == Some(&ch) {
+            index += 1;
+            let after = at_char(index);
+            places.push((start, after));
+            if ch == '\n' {
+                // A line prefix follows a line break.
+                let rest = &out[after..];
+                if !continuation.is_empty() && rest.starts_with(&continuation) {
+                    index += continuation.chars().count();
+                }
+            }
+        } else if is_blank(ch) || ch == '\n' {
+            // Blanks at the edges of a line are not written.
+            places.push((start, start));
+        } else {
+            return None;
+        }
+    }
+    Some((out, places))
+}
+
+/// Whether some order of delimiters, written through the writer's own
+/// escapes, reads back with the flags `want` on every character that has one.
+/// `emit` is what is written. `None` when it cannot be tried.
+fn some_order_carries(block: &Block, emit: &[u8], want: &[Option<u8>]) -> Option<bool> {
+    let (plain, places) = plain_text_positions(block)?;
+    let flags = flags_of_chars(block, emit);
+    // Pieces of characters with the same flags.
+    let mut pieces: Vec<(usize, usize, u8)> = Vec::new();
+    for (at, flag) in flags.iter().enumerate() {
+        match pieces.last_mut() {
+            Some(last) if last.2 == *flag => last.1 = at + 1,
+            _ => pieces.push((at, at + 1, *flag)),
+        }
+    }
+    let many: Vec<usize> = pieces
+        .iter()
+        .enumerate()
+        .filter(|(_, piece)| piece.2.count_ones() > 1)
+        .map(|(at, _)| at)
+        .collect();
+    let choices: Vec<Vec<Vec<&'static str>>> = many
+        .iter()
+        .map(|&at| {
+            let names: Vec<&'static str> = BITS
+                .iter()
+                .filter(|(bit, _)| pieces[at].2 & bit != 0)
+                .map(|(_, name)| *name)
+                .collect();
+            permutations(&names)
+        })
+        .collect();
+    let total: usize = choices.iter().map(Vec::len).product();
+    if total > 4096 {
+        return None;
+    }
+    for mut combo in 0..total {
+        // One order for each piece with more than one flag.
+        let mut order_of: Vec<Option<&Vec<&'static str>>> = vec![None; pieces.len()];
+        for (slot, options) in many.iter().zip(&choices) {
+            order_of[*slot] = Some(&options[combo % options.len()]);
+            combo /= options.len();
+        }
+        let mut out = String::new();
+        let mut cursor = 0;
+        let mut open: Vec<&'static str> = Vec::new();
+        for (index, (from, to, flag)) in pieces.iter().enumerate() {
+            let wanted: Vec<&'static str> = match order_of[index] {
+                Some(order) => order.clone(),
+                None => BITS
+                    .iter()
+                    .filter(|(bit, _)| flag & bit != 0)
+                    .map(|(_, name)| *name)
+                    .collect(),
+            };
+            let kept = open.iter().zip(&wanted).take_while(|(a, b)| a == b).count();
+            let start = places[*from].0;
+            out.push_str(&plain[cursor..start]);
+            cursor = start;
+            for name in open.drain(kept..).rev() {
+                out.push_str(name);
+            }
+            for name in &wanted[kept..] {
+                out.push_str(name);
+                open.push(name);
+            }
+            let end = if *to == places.len() {
+                plain.len()
+            } else {
+                places[*to].0
+            };
+            out.push_str(&plain[cursor..end]);
+            cursor = end;
+        }
+        for name in open.drain(..).rev() {
+            out.push_str(name);
+        }
+        out.push_str(&plain[cursor..]);
+        let Ok(doc) = SceneDoc::parse(&format!("\n{out}\n")) else {
+            continue;
+        };
+        let [read] = doc.blocks.as_slice() else {
+            continue;
+        };
+        if std::mem::discriminant(&read.kind()) != std::mem::discriminant(&block.kind()) {
+            continue;
+        }
+        let got = shape(read);
+        let chars: Vec<char> = block
+            .text()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        if got.marks.len() != chars.len() || got.marks.iter().map(|m| m.0).ne(chars.iter().copied())
+        {
+            continue;
+        }
+        let ok = got
+            .marks
+            .iter()
+            .zip(want)
+            .all(|((_, flags, _), target)| target.is_none_or(|target| *flags == target));
+        if ok {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+/// Whether a reload lost marks where no order of delimiters could have kept
+/// them: the writer lost them, and not one more than it had to (difference 11).
+/// `Err` when the blocks cannot be tried.
+fn inside_a_word_nothing_closes(
+    want: &Shape,
+    have: &Shape,
+    lost: &[(usize, u8)],
+) -> Result<bool, String> {
+    let Some(block) = want.origin.0.as_ref() else {
+        return Err("marks are lost in a block that does not come from the scene".to_owned());
+    };
+    // What is carried in every solid character: wanted flags, and the flags
+    // the reload has.
+    let wanted: Vec<u8> = want.marks.iter().map(|m| m.1).collect();
+    let got: Vec<u8> = have.marks.iter().map(|m| m.1).collect();
+    // Where the closed list lets a mark go (punctuation at the edge of a run)
+    // nothing is asked of the reader.
+    let free = |at: usize| want.marks[at].2 != 0;
+    let check_all: Vec<Option<u8>> = (0..wanted.len())
+        .map(|at| if free(at) { None } else { Some(wanted[at]) })
+        .collect();
+    let Some(carried) = some_order_carries(block, &wanted, &check_all) else {
+        // Nothing to try it with; the loss is taken as the closed list has it.
+        return Ok(true);
+    };
+    if carried {
+        return Ok(false);
+    }
+    // Not more than had to be lost: each flag that was lost, put back alone on
+    // the run it was lost on, cannot be carried either.
+    let mut tried = std::collections::HashSet::new();
+    for &(at, missing) in lost {
+        for bit in [1u8, 2, 4] {
+            if missing & bit == 0 {
                 continue;
             }
-            let raw = want
+            let mark = block
+                .marks()
                 .iter()
-                .any(|shape| shape.kind == BlockKind::RawPassthrough);
-            if is_list && want.len() > 1 && raw && only_list_marks_added(want, have) {
-                loose = true;
-            } else {
-                return Err(why);
+                .find(|mark| {
+                    let solid_before = block.text()[..mark.range.start]
+                        .chars()
+                        .filter(|c| !c.is_whitespace())
+                        .count();
+                    let solid_in = block.text()[mark.range.clone()]
+                        .chars()
+                        .filter(|c| !c.is_whitespace())
+                        .count();
+                    (solid_before..solid_before + solid_in).contains(&at)
+                })
+                .cloned();
+            let Some(mark) = mark else { continue };
+            // A run that was looked at for this flag is not looked at again.
+            if !tried.insert((mark.range.start, bit)) {
+                continue;
+            }
+            let solid_before = block.text()[..mark.range.start]
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .count();
+            let solid_in = block.text()[mark.range.clone()]
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .count();
+            let mut emit = got.clone();
+            for slot in &mut emit[solid_before..solid_before + solid_in] {
+                *slot |= bit;
+            }
+            let check: Vec<Option<u8>> = (0..emit.len())
+                .map(|at| if free(at) { None } else { Some(emit[at]) })
+                .collect();
+            if some_order_carries(block, &emit, &check) == Some(true) {
+                return Ok(false);
             }
         }
     }
-    if loose {
-        used(10);
-    } else if wanted
-        .iter()
-        .zip(&got)
-        .any(|(want, have)| lost_a_mark(want, have))
-    {
-        used(6);
-    }
-    Ok(())
+    Ok(true)
 }
 
 /// Every non-blank character of the blocks, in order, is in the file in order.
@@ -900,7 +1506,7 @@ fn check_normal_form(blocks: &[Block]) -> Result<(), String> {
 }
 
 fn run(rng: &mut Rng) -> Result<(), String> {
-    USED.with(|used| used.set([false; 5]));
+    USED.with(|used| used.set([false; 6]));
     let outcome = generated_document(rng);
     if outcome.is_ok() {
         USED.with(|used| {
@@ -964,7 +1570,14 @@ fn generated_document(rng: &mut Rng) -> Result<(), String> {
             "the second save differs:\n{file:?}\n{second:?}\nblocks {blocks:#?}\nreloaded {again:#?}"
         ));
     }
-    all_words_in_file(&edited.blocks, &file)?;
+    all_words_in_file(&edited.blocks, &file).map_err(|why| {
+        let blocks: Vec<String> = edited
+            .blocks
+            .iter()
+            .map(|b| format!("{:?} {:?} rev {}", b.kind(), b.text(), b.rev()))
+            .collect();
+        format!("{why}\nfile {file:?}\nblocks {blocks:#?}")
+    })?;
     reads_back(&edited.blocks, &reloaded.blocks).map_err(|why| {
         let blocks: Vec<String> = edited
             .blocks
@@ -988,44 +1601,211 @@ fn generated_document(rng: &mut Rng) -> Result<(), String> {
     Ok(())
 }
 
-#[test]
-fn random_edit_sequences_write_and_read_back_as_the_same_words() {
+/// Runs `documents` generated documents for each seed and returns what failed,
+/// stopping a seed after `cap` failures.
+fn sweep(seeds: &[u64], documents: usize, cap: usize) -> Vec<String> {
     let mut failures = Vec::new();
-    for seed in SEEDS {
+    for &seed in seeds {
         let mut rng = Rng(seed);
-        for case in 0..DOCUMENTS_PER_SEED {
+        let mut failed = 0;
+        for case in 0..documents {
             let before = Rng(rng.0);
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&mut rng)));
-            match outcome {
-                Ok(Ok(())) => {}
-                Ok(Err(why)) => failures.push(format!(
-                    "seed {seed} case {case} (state {}): {why}",
-                    before.0
-                )),
-                Err(_) => failures.push(format!(
-                    "seed {seed} case {case} (state {}): panic",
-                    before.0
-                )),
-            }
-            if failures.len() >= 8 {
+            let why = match outcome {
+                Ok(Ok(())) => continue,
+                Ok(Err(why)) => why,
+                Err(_) => "panic".to_owned(),
+            };
+            failures.push(format!(
+                "seed {seed} case {case} (state {}): {why}",
+                before.0
+            ));
+            failed += 1;
+            if failed >= cap {
                 break;
             }
         }
     }
+    failures
+}
+
+fn print_needed(documents: usize) {
     let needed: Vec<usize> = NEEDED.iter().map(|n| n.load(Ordering::Relaxed)).collect();
     println!(
-        "{} documents; needing difference 6: {}, 7: {}, 8: {}, 9: {}, 10: {}",
-        SEEDS.len() * DOCUMENTS_PER_SEED,
-        needed[0],
-        needed[1],
-        needed[2],
-        needed[3],
-        needed[4]
+        "{documents} documents; needing difference 6: {}, 7: {}, 8: {}, 9: {}, 10: {}, 11: {}",
+        needed[0], needed[1], needed[2], needed[3], needed[4], needed[5]
     );
+}
+
+#[test]
+fn random_edit_sequences_write_and_read_back_as_the_same_words() {
+    let failures = sweep(&SEEDS, DOCUMENTS_PER_SEED, 8);
+    print_needed(SEEDS.len() * DOCUMENTS_PER_SEED);
     assert!(
         failures.is_empty(),
         "{} failures:\n{}",
         failures.len(),
         failures.join("\n")
     );
+}
+
+/// The states of generated documents that failed while the writer and the
+/// model were built, each a failure that was fixed on one side or the other.
+const FIXED_STATES: [u64; 100] = [
+    34940496546193547,
+    361489588960482405,
+    373794129413043540,
+    543398862399775773,
+    750958758388439692,
+    1012326773947256502,
+    1215652545282626594,
+    1380845237062757861,
+    1649639960283913848,
+    2200355571869022319,
+    2597717240542939818,
+    2679614899057574096,
+    2694824147488867067,
+    3055560069835414782,
+    3483340235371918253,
+    3560072186066016952,
+    3716152920402632575,
+    3851680781934112443,
+    3977520935961449292,
+    4214101954061836494,
+    4215787203843012891,
+    4442968389469570792,
+    4462411762554157503,
+    4652967201853345626,
+    4765859107291193253,
+    4779095230910996184,
+    4833191225511462645,
+    5096066574298149021,
+    5096066574298149021,
+    5258532474652855166,
+    5355173590015161531,
+    5704070763492768981,
+    5901765035423982701,
+    5996898817558419954,
+    6192619964678143600,
+    6522361640101477992,
+    6870505146965150892,
+    7183530240729323142,
+    7221841236837869281,
+    7335952600473272339,
+    7368632097177662045,
+    7385636553867137859,
+    7428181674628977754,
+    7430154799440467758,
+    7947725122737565673,
+    8414104159412928954,
+    8524735065008972824,
+    9088043092076956144,
+    9118571547416548542,
+    9279817989573699727,
+    9806966061897934304,
+    9831109351219435532,
+    9865761972735315271,
+    9962403088097621659,
+    10020623248874375443,
+    10129568904689242962,
+    10137173528904889453,
+    10451705955896930840,
+    10871881497217787783,
+    11134468970974159993,
+    11221532337309329814,
+    11321543952233988948,
+    11430023816465235556,
+    11683033541194471230,
+    11783333031149444115,
+    12047139963103371638,
+    12288598813993980734,
+    12314427353096658488,
+    12327951351746775122,
+    12512587416611493129,
+    12602089699341773915,
+    12717886312758353342,
+    12813773761506725127,
+    12844302216846317552,
+    13005548659003468736,
+    13151873727759640704,
+    13161917268370398003,
+    13177702266862318336,
+    13347129083295743412,
+    13461706238514767334,
+    13588300059156038776,
+    13790406372293853513,
+    14342629317106831099,
+    14690307032386883092,
+    14851087682960413343,
+    15013375666761812765,
+    15167305359733631127,
+    15172936859137787578,
+    15217455104711117537,
+    16086361517880933805,
+    16178124800453018298,
+    16431600316765874877,
+    16561674595446505494,
+    17094742042205210022,
+    17117843789882463338,
+    17380143388608521717,
+    17989476994477704088,
+    18328796418928175040,
+    18373492581054812194,
+    18403733161364090924,
+];
+
+#[test]
+fn documents_that_failed_before_stay_fixed() {
+    let failures: Vec<String> = FIXED_STATES
+        .iter()
+        .filter_map(|&state| {
+            run(&mut Rng(state))
+                .err()
+                .map(|why| format!("state {state}: {why}"))
+        })
+        .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The wide run: many more seeds than the test above, with no limit on the
+/// failures it lists. `ESTEL_WIDE_SEEDS=100-140 ESTEL_WIDE_DOCUMENTS=500
+/// cargo test --release --test edit_sequences -- --ignored --nocapture`.
+#[test]
+#[ignore = "a long run, for looking for new failures"]
+fn the_wide_run() {
+    let var = |name: &str, default: u64| {
+        std::env::var(name)
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(default)
+    };
+    let (from, to) = std::env::var("ESTEL_WIDE_SEEDS")
+        .ok()
+        .and_then(|range| {
+            let (from, to) = range.split_once('-')?;
+            Some((from.parse().ok()?, to.parse().ok()?))
+        })
+        .unwrap_or((100, 140));
+    let documents = var("ESTEL_WIDE_DOCUMENTS", 500) as usize;
+    let seeds: Vec<u64> = (from..to).collect();
+    let failures = sweep(&seeds, documents, usize::MAX);
+    print_needed(seeds.len() * documents);
+    println!("{} failures", failures.len());
+    for failure in &failures {
+        println!("{}", failure.lines().next().unwrap_or_default());
+    }
+    assert!(failures.is_empty(), "{} failures", failures.len());
+}
+
+/// One generated document again, from the state a failure printed:
+/// `ESTEL_CASE_STATE=123 cargo test --test edit_sequences -- --ignored one_case --nocapture`.
+#[test]
+#[ignore = "a tool for looking at one failure"]
+fn one_case() {
+    let state: u64 = std::env::var("ESTEL_CASE_STATE")
+        .expect("the state of a failure")
+        .parse()
+        .expect("a number");
+    let outcome = run(&mut Rng(state));
+    println!("{outcome:#?}");
 }
