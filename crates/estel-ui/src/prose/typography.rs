@@ -116,6 +116,13 @@ typography! {
     divider_content_min: 20.0, Grid,
     divider_title_size: 12.0, Scale,
     divider_title_weight: 500.0, Scale,
+    // The caret
+    caret_width: 1.5, Design,
+    caret_height_em: 1.15, Scale,
+    caret_above_baseline_em: 0.95, Scale,
+    caret_below_baseline_em: 0.2, Scale,
+    caret_blink_s: 1.06, Scale,
+    caret_margin_lines: 1.0, Scale,
 }
 
 impl Typography {
@@ -186,6 +193,18 @@ impl Typography {
         2.0 * self.divider_line_width + 2.0 * self.divider_padding + self.divider_content_min
     }
 
+    /// How long the caret stays shown, and then hidden, in milliseconds: half
+    /// its blinking period.
+    pub fn caret_phase_millis(&self) -> u64 {
+        (self.caret_blink_s * 500.0).round() as u64
+    }
+
+    /// How much room the caret keeps between its row and the edge of the pane
+    /// when a key moves it, in logical pixels.
+    pub fn caret_margin(&self) -> f32 {
+        self.body_line_height() * self.caret_margin_lines
+    }
+
     /// A number that changes when any value of the table, the paragraph style
     /// or the theme changes. A laid-out block carries the colours of its
     /// theme, so the theme is part of it.
@@ -240,6 +259,18 @@ mod tests {
         near(T.divider_height(), 30.0);
     }
 
+    #[test]
+    fn the_caret_numbers_are_the_ones_the_design_gives() {
+        assert_eq!(T.caret_width, 1.5);
+        assert_eq!(T.caret_height_em, 1.15);
+        assert_eq!(T.caret_above_baseline_em, 0.95);
+        assert_eq!(T.caret_below_baseline_em, 0.2);
+        assert_eq!(T.caret_blink_s, 1.06);
+        assert_eq!(T.caret_margin_lines, 1.0);
+        assert_eq!(T.caret_phase_millis(), 530);
+        near(T.caret_margin(), T.body_line_height());
+    }
+
     fn named(source: Source) -> Vec<&'static str> {
         T.entries()
             .into_iter()
@@ -276,6 +307,7 @@ mod tests {
                 "column_min",
                 "focus_ring_width",
                 "divider_line_width",
+                "caret_width",
             ]
         );
     }
@@ -337,6 +369,12 @@ mod tests {
                 "divider_content_min" => copy.divider_content_min += 4.0,
                 "divider_title_size" => copy.divider_title_size += 1.0,
                 "divider_title_weight" => copy.divider_title_weight += 100.0,
+                "caret_width" => copy.caret_width += 0.5,
+                "caret_height_em" => copy.caret_height_em += 0.05,
+                "caret_above_baseline_em" => copy.caret_above_baseline_em += 0.05,
+                "caret_below_baseline_em" => copy.caret_below_baseline_em += 0.05,
+                "caret_blink_s" => copy.caret_blink_s += 0.1,
+                "caret_margin_lines" => copy.caret_margin_lines += 1.0,
                 other => panic!("{other} is in the table but this test does not know it"),
             }
             assert_ne!(
