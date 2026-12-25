@@ -55,7 +55,10 @@ mod tests {
     fn japanese_text_may_be_cut_between_characters() {
         let line = "日本語のテキスト";
         let cuts = break_opportunities(line);
-        assert!(cuts.len() >= 3, "kana and kanji may be cut between characters: {cuts:?}");
+        assert!(
+            cuts.len() >= 3,
+            "kana and kanji may be cut between characters: {cuts:?}"
+        );
         for cut in cuts {
             assert!(line.is_char_boundary(cut));
         }

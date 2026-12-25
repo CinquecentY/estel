@@ -546,19 +546,56 @@ fn a_block_changed_by_its_marks_or_kind_is_not_written_from_old_source() {
 }
 
 #[test]
-fn changing_a_block_counts_a_revision() {
+fn changing_a_block_takes_a_new_larger_revision_each_time() {
     let mut doc = parse("A __bold__ word.\n");
     let block = &mut doc.blocks[0];
     assert_eq!(block.rev(), 0);
     block.set_text("New.", Vec::new());
-    assert_eq!(block.rev(), 1);
+    let after_text = block.rev();
+    assert!(after_text > 0);
     block.set_marks(vec![Mark {
         range: 0..3,
         flags: BOLD,
     }]);
-    assert_eq!(block.rev(), 2);
+    let after_marks = block.rev();
+    assert!(after_marks > after_text);
     block.set_kind(BlockKind::Blockquote);
-    assert_eq!(block.rev(), 3);
+    assert!(block.rev() > after_marks);
+}
+
+#[test]
+fn a_clone_keeps_the_revision_and_two_edited_clones_never_share_one() {
+    let mut doc = parse("One.\n");
+    doc.blocks[0].set_text("Two.", Vec::new());
+    let original = doc.blocks[0].clone();
+    let untouched = original.clone();
+    assert_eq!(untouched.rev(), original.rev());
+
+    let mut left = original.clone();
+    let mut right = original.clone();
+    left.set_text("Left.", Vec::new());
+    right.set_text("Right.", Vec::new());
+    assert_ne!(left.rev(), right.rev());
+    assert!(left.rev() > original.rev() && right.rev() > original.rev());
+    assert!(!left.same_content(&right));
+}
+
+#[test]
+fn blocks_changed_in_one_scene_never_share_a_revision() {
+    let mut doc = parse("One.\n\nTwo.\n");
+    doc.blocks[0].set_text("First.", Vec::new());
+    doc.blocks[1].set_text("Second.", Vec::new());
+    assert_ne!(doc.blocks[0].rev(), doc.blocks[1].rev());
+}
+
+#[test]
+fn a_block_kept_from_before_an_edit_keeps_its_older_revision_and_text() {
+    let mut doc = parse("Before.\n");
+    let before = doc.blocks[0].clone();
+    doc.blocks[0].set_text("After.", Vec::new());
+    assert_eq!(before.rev(), 0);
+    assert_eq!(before.text(), "Before.");
+    assert!(doc.blocks[0].rev() > before.rev());
 }
 
 #[test]

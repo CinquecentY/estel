@@ -1,6 +1,7 @@
 //! A scene as blocks of text with marks.
 
 use std::ops::{BitOr, Range};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use estel_io::frontmatter::{Frontmatter, FrontmatterError};
 
@@ -88,8 +89,12 @@ pub enum BlockKind {
 /// One block of a scene.
 ///
 /// The kind, the words and the marks can only be changed through the
-/// `set_*` methods, and each of them counts a revision when it really changes
-/// something. Whatever caches by `(id, rev)` can therefore trust the pair.
+/// `set_*` methods, and each of them takes a new revision number when it
+/// really changes something. The number comes from one counter for the whole
+/// program and is never used twice, and a clone keeps the number of the block
+/// it was copied from. Two blocks of one scene that carry the same `(id, rev)`
+/// therefore have the same content, so whatever caches by that pair can trust
+/// it, even when a block is edited in two copies.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Block {
     pub id: BlockId,
@@ -115,6 +120,15 @@ struct Verbatim {
     marks: Vec<Mark>,
 }
 
+/// The last revision number handed out. A block as it was read has 0, so the
+/// first real change takes 1.
+static LAST_REVISION: AtomicU64 = AtomicU64::new(0);
+
+/// A revision number no block has had before in this program.
+fn fresh_revision() -> u64 {
+    LAST_REVISION.fetch_add(1, Ordering::Relaxed) + 1
+}
+
 impl Block {
     pub fn new(id: BlockId, kind: BlockKind, text: impl Into<String>) -> Self {
         Self::from_parts(id, kind, text.into(), Vec::new())
@@ -132,7 +146,8 @@ impl Block {
         }
     }
 
-    /// How many times the block's content has changed.
+    /// A number that names this content: 0 for a block as it was read, and a
+    /// new, larger number each time its content really changes.
     pub fn rev(&self) -> u64 {
         self.rev
     }
@@ -155,30 +170,30 @@ impl Block {
         self.kind == other.kind && self.text == other.text && self.marks == other.marks
     }
 
-    /// Replaces the text and the marks. Counts a revision unless both are
+    /// Replaces the text and the marks. Takes a new revision unless both are
     /// what they were.
     pub fn set_text(&mut self, text: impl Into<String>, marks: Vec<Mark>) {
         let text = text.into();
         if self.text != text || self.marks != marks {
             self.text = text;
             self.marks = marks;
-            self.rev += 1;
+            self.rev = fresh_revision();
         }
     }
 
-    /// Replaces the marks. Counts a revision unless they are what they were.
+    /// Replaces the marks. Takes a new revision unless they are what they were.
     pub fn set_marks(&mut self, marks: Vec<Mark>) {
         if self.marks != marks {
             self.marks = marks;
-            self.rev += 1;
+            self.rev = fresh_revision();
         }
     }
 
-    /// Changes what the block is. Counts a revision unless it is that already.
+    /// Changes what the block is. Takes a new revision unless it is that already.
     pub fn set_kind(&mut self, kind: BlockKind) {
         if self.kind != kind {
             self.kind = kind;
-            self.rev += 1;
+            self.rev = fresh_revision();
         }
     }
 
