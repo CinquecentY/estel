@@ -47,7 +47,7 @@ fn marks_of(runs: Vec<(Range<usize>, MarkFlags)>) -> Vec<Mark> {
 
 /// The marks after `removed` of a text of `len` bytes is replaced by `inserted`
 /// bytes that carry `flags`.
-pub(super) fn replace(
+pub(crate) fn replace(
     len: usize,
     marks: &[Mark],
     removed: Range<usize>,
@@ -72,7 +72,7 @@ pub(super) fn replace(
 }
 
 /// The marks of `marks` that lie in `range`, moved so that the range starts at 0.
-pub(super) fn slice(marks: &[Mark], range: Range<usize>) -> Vec<Mark> {
+pub(crate) fn slice(marks: &[Mark], range: Range<usize>) -> Vec<Mark> {
     marks
         .iter()
         .filter_map(|mark| {
@@ -87,7 +87,7 @@ pub(super) fn slice(marks: &[Mark], range: Range<usize>) -> Vec<Mark> {
 }
 
 /// `marks` moved forward by `by` bytes.
-pub(super) fn shifted(marks: &[Mark], by: usize) -> Vec<Mark> {
+pub(crate) fn shifted(marks: &[Mark], by: usize) -> Vec<Mark> {
     marks
         .iter()
         .map(|mark| Mark {
@@ -99,7 +99,7 @@ pub(super) fn shifted(marks: &[Mark], by: usize) -> Vec<Mark> {
 
 /// The marks of `first` followed by the marks of `second` (which is moved by
 /// `offset`), with neighbouring marks of equal flags made one.
-pub(super) fn joined(first: &[Mark], second: &[Mark], offset: usize) -> Vec<Mark> {
+pub(crate) fn joined(first: &[Mark], second: &[Mark], offset: usize) -> Vec<Mark> {
     let mut out: Vec<(Range<usize>, MarkFlags)> = first
         .iter()
         .map(|mark| (mark.range.clone(), mark.flags))
@@ -114,7 +114,7 @@ pub(super) fn joined(first: &[Mark], second: &[Mark], offset: usize) -> Vec<Mark
 
 /// The flags of the character that ends at `at`: what text typed there
 /// carries. At the start of a text it is none.
-pub(super) fn flags_before(marks: &[Mark], at: usize) -> MarkFlags {
+pub(crate) fn flags_before(marks: &[Mark], at: usize) -> MarkFlags {
     marks
         .iter()
         .find(|mark| mark.range.start < at && at <= mark.range.end)
@@ -123,7 +123,7 @@ pub(super) fn flags_before(marks: &[Mark], at: usize) -> MarkFlags {
 
 /// The flags of every byte of `range`, as runs: the marks inside it with the
 /// plain gaps between them.
-pub(super) fn flags_in(
+pub(crate) fn flags_in(
     len: usize,
     marks: &[Mark],
     range: Range<usize>,
@@ -139,7 +139,7 @@ pub(super) fn flags_in(
 }
 
 /// `marks` with `flag` set (or cleared) over `range`.
-pub(super) fn with_flag(
+pub(crate) fn with_flag(
     len: usize,
     marks: &[Mark],
     range: Range<usize>,

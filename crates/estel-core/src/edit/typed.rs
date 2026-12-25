@@ -316,7 +316,7 @@ fn plan(block: &Block, caret: usize, c: char, typing: &Typing) -> Option<Plan> {
 
 /// Whether a quote typed after `before` opens: at the start of the block,
 /// after white space, an opening bracket, an opening quote or a dash.
-fn opens_quote(before: &str) -> bool {
+pub(crate) fn opens_quote(before: &str) -> bool {
     match before.chars().next_back() {
         None => true,
         Some(c) => c.is_whitespace() || opens_after(c),

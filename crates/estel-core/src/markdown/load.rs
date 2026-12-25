@@ -9,7 +9,7 @@ use std::ops::Range;
 
 use estel_io::frontmatter::{Frontmatter, split};
 use estel_io::text::{is_blank, normalize};
-use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 use super::write;
 use crate::scene::{Block, BlockId, BlockKind, Mark, MarkFlags, SceneDoc, SceneError};
@@ -190,6 +190,37 @@ fn read_blocks(body: &str, defined: &write::Defined, check: bool) -> Vec<Block> 
         push(&mut blocks, raw(tail), None);
     }
     blocks
+}
+
+/// The byte ranges of the fenced code blocks and the tables of `text`, each as
+/// the loader would keep it: the whole lines of the block, from its first line
+/// to its last that holds something. The text is read the way a file is, except
+/// that tables are switched on to see a table as a block (a file reads one as a
+/// paragraph kept as source text); every other block ends where it does there.
+pub(crate) fn verbatim_runs(text: &str) -> Vec<Range<usize>> {
+    let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES;
+    let events: Vec<_> = Parser::new_ext(text, options).into_offset_iter().collect();
+    let mut runs = Vec::new();
+    let mut covered = 0;
+    let mut index = 0;
+    while index < events.len() {
+        let last = block_end(&events, index);
+        let range = events[index].1.clone();
+        let line_start = text[..range.start]
+            .rfind('\n')
+            .map_or(0, |newline| newline + 1)
+            .max(covered);
+        let source = trim_trailing_blank_lines(&text[line_start..range.end]);
+        if matches!(
+            events[index].0,
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_)) | Tag::Table(_))
+        ) {
+            runs.push(line_start..line_start + source.len());
+        }
+        covered = line_start + source.len();
+        index = last + 1;
+    }
+    runs
 }
 
 /// A block to compare with the source; its id does not matter.

@@ -101,6 +101,19 @@ impl Page {
         }
     }
 
+    /// Pastes blocks at the selection, as the page does.
+    pub fn paste(&mut self, pasted: &[Block], verbatim: &str) -> bool {
+        match estel_core::edit::paste(&self.blocks, self.selection, pasted, verbatim) {
+            Some(edit) => {
+                self.apply(edit);
+                self.dash = None;
+                self.pending = None;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Takes back the last edit (one step of the history).
     pub fn undo(&mut self) {
         let (edit, before) = self.done.pop().expect("something to undo");

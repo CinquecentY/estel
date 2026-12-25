@@ -3,6 +3,7 @@
 
 pub mod edit;
 mod markdown;
+pub mod paste;
 mod scene;
 mod text_breaks;
 
