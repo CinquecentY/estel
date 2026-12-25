@@ -144,6 +144,11 @@ fn delete_ahead(blocks: &[Block], selection: Selection, word: bool) -> Option<Ed
         }
         draft.new.remove(w);
         (w, 0)
+    } else if is_empty_paragraph(&draft.new[w]) {
+        // Nothing to join: the paragraph goes and what follows it stays as it
+        // is, whatever it is.
+        draft.new.remove(w);
+        (w, 0)
     } else {
         let at_join = draft.new[w].text().len();
         let joined = join(&draft.new[w], &next);

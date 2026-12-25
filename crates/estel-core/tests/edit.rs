@@ -507,6 +507,116 @@ fn delete_at_the_end_of_a_block_joins_the_next_text_block_onto_it() {
     assert_eq!(after, ["p:aB"]);
 }
 
+/// An empty paragraph between a paragraph and `next`, with the caret in it:
+/// the key removes the paragraph, leaves `next` as it is with the caret at its
+/// start, and one undo brings the paragraph back.
+fn removing_an_empty_paragraph_leaves(next: &str, key: fn(&[Block], Selection) -> Option<Edit>) {
+    let blocks = doc(&["p:Para", "p:", next]);
+    let (after, place) = run(&blocks, key(&blocks, cs(1, 0)));
+    assert_eq!(
+        after,
+        ["p:Para", next],
+        "the block after the paragraph is as it was"
+    );
+    assert_eq!(place, (1, 0), "the caret is at its start");
+}
+
+const AFTER_AN_EMPTY_PARAGRAPH: [&str; 13] = [
+    "h1:Head",
+    "h2:Head",
+    "h3:Head",
+    "h4:Head",
+    "h5:Head",
+    "h6:Head",
+    "q:Quote",
+    "ul0:item",
+    "ol0:3:item",
+    "hr:",
+    "raw:<div>x</div>",
+    "raw:```\ncode\n```",
+    "raw:[ref]: http://example.com",
+];
+
+#[test]
+fn delete_in_an_empty_paragraph_leaves_the_next_block_as_it_is() {
+    for next in AFTER_AN_EMPTY_PARAGRAPH {
+        removing_an_empty_paragraph_leaves(next, edit::delete_forward);
+        removing_an_empty_paragraph_leaves(next, edit::delete_word_forward);
+    }
+}
+
+#[test]
+fn delete_in_an_empty_paragraph_keeps_a_nested_item_and_the_items_around_it() {
+    let blocks = doc(&["ul0:a", "p:", "ul0:b", "ul1:c", "ul0:d"]);
+    let (after, place) = run(&blocks, edit::delete_forward(&blocks, cs(1, 0)));
+    assert_eq!(after, ["ul0:a", "ul0:b", "ul1:c", "ul0:d"]);
+    assert_eq!(place, (1, 0));
+    // Between two lists of one kind it joins them; the items keep their kind.
+    let blocks = doc(&["ol0:1:a", "p:", "ol0:1:b"]);
+    let (after, _) = run(&blocks, edit::delete_forward(&blocks, cs(1, 0)));
+    assert_eq!(after, ["ol0:1:a", "ol0:2:b"]);
+    let blocks = doc(&["ul0:a", "ul1:b", "p:", "ul0:c"]);
+    let (after, _) = run(&blocks, edit::delete_forward(&blocks, cs(2, 0)));
+    assert_eq!(after, ["ul0:a", "ul1:b", "ul0:c"]);
+}
+
+#[test]
+fn delete_in_an_empty_paragraph_keeps_the_marks_of_the_next_block() {
+    let mut blocks = doc(&["p:Para", "p:", "q:a bold word"]);
+    blocks[2].set_marks(vec![marks(2..6, MarkFlags::BOLD)]);
+    let after = applied(&blocks, edit::delete_forward(&blocks, cs(1, 0)));
+    assert_eq!(after[1].kind(), BlockKind::Blockquote);
+    assert_eq!(after[1].marks(), [marks(2..6, MarkFlags::BOLD)]);
+    assert_eq!(after[1].id, blocks[2].id);
+}
+
+#[test]
+fn backspace_and_word_backspace_in_an_empty_paragraph_leave_the_block_before_it() {
+    for before in [
+        "h2:Head",
+        "q:Quote",
+        "ul0:item",
+        "ol0:3:item",
+        "p:text",
+        "hr:",
+        "raw:<b>x</b>",
+    ] {
+        for key in [
+            edit::backspace as fn(&[Block], Selection) -> Option<Edit>,
+            edit::delete_word_back,
+        ] {
+            let blocks = doc(&[before, "p:", "p:after"]);
+            let (after, place) = run(&blocks, key(&blocks, cs(1, 0)));
+            let head = shown(&blocks[..1]);
+            assert_eq!(after[..1], head[..], "the block before is as it was");
+            assert_eq!(after.len(), 2, "{before}: only the empty paragraph goes");
+            assert_eq!(after[1], "p:after");
+            assert_eq!(place.0, 0);
+        }
+    }
+}
+
+#[test]
+fn backspace_at_the_start_of_a_block_after_an_empty_paragraph_follows_the_table() {
+    // A block that is not a paragraph becomes one; a paragraph joins the
+    // empty one and the result is a paragraph.
+    for (next, wanted) in [
+        ("h2:Head", "p:Head"),
+        ("q:Quote", "p:Quote"),
+        ("ul0:item", "p:item"),
+        ("p:text", "p:text"),
+    ] {
+        for key in [
+            edit::backspace as fn(&[Block], Selection) -> Option<Edit>,
+            edit::delete_word_back,
+        ] {
+            let blocks = doc(&["p:Para", "p:", next]);
+            let (after, _) = run(&blocks, key(&blocks, cs(2, 0)));
+            assert_eq!(after.last().unwrap(), wanted, "{next}");
+        }
+    }
+}
+
 #[test]
 fn delete_does_not_join_a_raw_block_or_a_scene_break() {
     let blocks = doc(&["p:ab", "raw:cd"]);
