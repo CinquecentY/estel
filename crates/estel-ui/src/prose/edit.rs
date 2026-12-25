@@ -69,7 +69,7 @@ impl ProseView {
         cx: &mut Context<Self>,
         make: impl FnOnce(&[Block], Core) -> Option<Edit>,
     ) -> bool {
-        self.begin_key_action(cx);
+        self.begin_action(cx);
         let Some(selection) = self.caret.selection else {
             return false;
         };
@@ -191,7 +191,7 @@ impl ProseView {
     /// `Ctrl+B`, `Ctrl+I`, `Ctrl+Shift+X`. On a selection the format is
     /// toggled over it; on a caret it is toggled for the next letter.
     pub fn toggle_format(&mut self, flag: MarkFlags, cx: &mut Context<Self>) {
-        self.begin_key_action(cx);
+        self.begin_action(cx);
         let Some(selection) = self.caret.selection else {
             return;
         };
@@ -240,7 +240,7 @@ impl ProseView {
     /// `Ctrl+X`: the selected text goes to the clipboard as plain text and is
     /// deleted, as one step. A selection across scenes does nothing.
     pub fn cut_selection(&mut self, cx: &mut Context<Self>) {
-        self.begin_key_action(cx);
+        self.begin_action(cx);
         let Some(selection) = self.caret.selection else {
             return;
         };
@@ -257,7 +257,7 @@ impl ProseView {
     /// the page scrolls there and nothing is undone; the next press finds the
     /// place in view and undoes.
     pub fn undo(&mut self, cx: &mut Context<Self>) {
-        self.begin_key_action(cx);
+        self.begin_action(cx);
         let visible = self.visible_docs();
         let Some(target) = self.session.read(cx).peek_undo(&visible) else {
             return;
@@ -281,7 +281,7 @@ impl ProseView {
     /// `Ctrl+Y` and `Ctrl+Shift+Z`: does the undone step again, at once, and
     /// shows where.
     pub fn redo(&mut self, cx: &mut Context<Self>) {
-        self.begin_key_action(cx);
+        self.begin_action(cx);
         let visible = self.visible_docs();
         let origin = cx.entity_id();
         let done = self

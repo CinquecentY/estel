@@ -161,7 +161,7 @@ impl ProseView {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle().clone(), cx);
-        self.begin_key_action(cx);
+        self.begin_action(cx);
         self.hide_ring();
         self.touch_caret(cx);
         if let Some(hit) = self.hit(x, y) {

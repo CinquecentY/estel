@@ -208,20 +208,21 @@ impl ProseView {
         cx.notify();
     }
 
-    /// What a key action, a click, a save does first: a result the system
-    /// still owed for an earlier commit is not waited for any longer, and a
-    /// composition that is open ends.
-    pub fn begin_action(&mut self, cx: &mut Context<Self>) {
-        self.absorb = None;
-        self.finish_composition(cx);
+    /// What a key action, a click, a paste does first: a result the system
+    /// still owed for an earlier commit is not waited for any longer, a
+    /// composition that is open ends, and the em dash the last keystroke made
+    /// is no longer the one just before the caret. A typed character reads
+    /// that fact before it calls this.
+    pub(super) fn begin_action(&mut self, cx: &mut Context<Self>) {
+        self.dash = None;
+        self.settle_composition(cx);
     }
 
-    /// A key or a click that is not a typed character: as [`Self::begin_action`],
-    /// and the em dash the last keystroke made is no longer the one just
-    /// before.
-    pub(super) fn begin_key_action(&mut self, cx: &mut Context<Self>) {
-        self.dash = None;
-        self.begin_action(cx);
+    /// What a save does first: what [`Self::begin_action`] does but for the
+    /// em dash, which a save leaves as it is.
+    pub fn settle_composition(&mut self, cx: &mut Context<Self>) {
+        self.absorb = None;
+        self.finish_composition(cx);
     }
 
     /// Records the composition as one step and forgets it. Returns the

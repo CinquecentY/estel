@@ -47,13 +47,12 @@ impl ProseView {
             dash: self.dash,
         };
         self.begin_action(cx);
-        self.dash = None;
         let stamp = Stamp {
             origin: Some(cx.entity_id()),
             now: Instant::now(),
         };
         let done = self.session.update(cx, |session, cx| {
-            let (typed, mut before) = {
+            let (mut typed, before) = {
                 let blocks = &session.store().get(doc)?.doc.blocks;
                 let anchor = point_of(blocks, &selection.anchor)?;
                 let head = point_of(blocks, &selection.head)?;
@@ -67,17 +66,19 @@ impl ProseView {
                     before,
                 )
             };
-            let mut after = before;
-            for (index, edit) in typed.edits.iter().cloned().enumerate() {
+            let (after, whole) = apply_in_turn(typed.edits.len(), before, |index, before| {
                 let intent = if index == 0 && typed.literal {
                     Intent::Typing
                 } else {
                     Intent::Atomic
                 };
-                after = session
-                    .apply_edit(doc, edit, intent, before, stamp, cx)
-                    .ok()?;
-                before = after;
+                session
+                    .apply_edit(doc, typed.edits[index].clone(), intent, before, stamp, cx)
+                    .ok()
+            })?;
+            if !whole {
+                typed.pending = None;
+                typed.dash = None;
             }
             Some((after, typed))
         });
@@ -91,5 +92,50 @@ impl ProseView {
         self.dash = typed.dash;
         self.put_caret(after, cx);
         true
+    }
+}
+
+/// Puts `count` edits in one after the other, each from where the one before
+/// left the selection. `None` when the first does not go in: nothing changed
+/// and the character may be typed as any other text. When a later one does not
+/// go in, the ones before it stand, so the result is still `Some` (the
+/// character is in the page and must not be typed again) and the flag is
+/// false.
+fn apply_in_turn<S: Copy>(
+    count: usize,
+    start: S,
+    mut apply: impl FnMut(usize, S) -> Option<S>,
+) -> Option<(S, bool)> {
+    let mut at = start;
+    for index in 0..count {
+        match apply(index, at) {
+            Some(next) => at = next,
+            None if index == 0 => return None,
+            None => return Some((at, false)),
+        }
+    }
+    Some((at, true))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::apply_in_turn;
+
+    #[test]
+    fn a_character_already_in_the_page_is_never_reported_as_not_taken() {
+        let mut seen = Vec::new();
+        let done = apply_in_turn(3, 0, |index, at| {
+            seen.push((index, at));
+            (index < 2).then_some(at + 1)
+        });
+        assert_eq!(done, Some((2, false)));
+        assert_eq!(seen, [(0, 0), (1, 1), (2, 2)]);
+    }
+
+    #[test]
+    fn only_a_first_edit_that_fails_leaves_the_character_to_the_caller() {
+        assert_eq!(apply_in_turn(2, 0, |_, _| None::<i32>), None);
+        assert_eq!(apply_in_turn(2, 0, |_, at| Some(at + 1)), Some((2, true)));
+        assert_eq!(apply_in_turn(0, 5, |_, at| Some(at)), Some((5, true)));
     }
 }

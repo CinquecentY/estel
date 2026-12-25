@@ -28,7 +28,7 @@ impl ProseView {
     fn paste_from_clipboard(&mut self, plain_only: bool, cx: &mut Context<Self>) {
         // An open composition ends first, and the em dash just made is no
         // longer the thing before the caret.
-        self.begin_key_action(cx);
+        self.begin_action(cx);
         let Some(clipboard) = cx.try_global::<ClipboardGlobal>().map(|g| g.0.clone()) else {
             return;
         };
