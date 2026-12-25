@@ -165,3 +165,85 @@ fn a_backslash_in_the_text_before_a_mark_does_not_escape_its_delimiter() {
     assert_eq!(bold_after_reload(&file), "b");
     assert_eq!(SceneDoc::parse(&file).unwrap().blocks[0].text(), "a\\b");
 }
+
+/// A scene of an edited raw block and a heading, a list item and a scene break
+/// after it, as it reads back.
+fn after_raw(source: &str) -> (String, Vec<Block>) {
+    let file = save(vec![
+        block(0, BlockKind::RawPassthrough, source),
+        block(1, BlockKind::Heading(2), "After"),
+        item(2, 1, 0, "item"),
+        block(3, BlockKind::SceneDivider, ""),
+        block(4, BlockKind::Paragraph, "end"),
+    ]);
+    let back = SceneDoc::parse(&file).unwrap().blocks;
+    (file, back)
+}
+
+fn the_blocks_after_stay_what_they_were(source: &str) {
+    let (file, back) = after_raw(source);
+    let kinds: Vec<BlockKind> = back.iter().map(Block::kind).collect();
+    let n = kinds.len();
+    assert!(n >= 5, "{source:?} gives {kinds:?} in {file:?}");
+    assert_eq!(
+        kinds[n - 4..],
+        [
+            BlockKind::Heading(2),
+            BlockKind::ListItem {
+                ordered: true,
+                index: 1,
+                depth: 0
+            },
+            BlockKind::SceneDivider,
+            BlockKind::Paragraph
+        ],
+        "{source:?} gives {file:?}"
+    );
+    assert!(
+        back[0].text().starts_with(source.trim()),
+        "the text stays: {source:?} gives {file:?}"
+    );
+}
+
+#[test]
+fn an_unclosed_fence_in_an_edited_raw_block_does_not_take_the_blocks_after_it() {
+    the_blocks_after_stay_what_they_were("```\ncode");
+    the_blocks_after_stay_what_they_were("~~~\ncode");
+    the_blocks_after_stay_what_they_were("````\ncode\n```");
+    the_blocks_after_stay_what_they_were("```\ncode\n``");
+    the_blocks_after_stay_what_they_were("``` rust\n\nmore code");
+    let (_, back) = after_raw("```\ncode");
+    assert_eq!(back[0].text(), "```\ncode\n```");
+}
+
+#[test]
+fn an_unclosed_html_block_that_runs_past_a_blank_line_is_closed() {
+    for source in [
+        "<!-- a note",
+        "<!--\nnote\n\nmore",
+        "<?x",
+        "<![CDATA[ data",
+        "<!DOCTYPE html",
+        "<pre>\ntext",
+        "<script>\nlet a",
+        "<style>\nb {",
+        "<textarea>\nfield",
+    ] {
+        the_blocks_after_stay_what_they_were(source);
+    }
+}
+
+#[test]
+fn a_raw_block_that_is_closed_gets_no_line_added() {
+    let (file, back) = after_raw("```\ncode\n```");
+    assert_eq!(back[0].text(), "```\ncode\n```", "{file:?}");
+    let (_, back) = after_raw("<div>html</div>");
+    assert_eq!(back[0].text(), "<div>html</div>");
+}
+
+#[test]
+fn a_raw_block_that_was_not_edited_is_written_as_it_was() {
+    let raw = Block::new(BlockId(0), BlockKind::RawPassthrough, "```\ncode");
+    let file = save(vec![raw]);
+    assert_eq!(file, "```\ncode\n");
+}

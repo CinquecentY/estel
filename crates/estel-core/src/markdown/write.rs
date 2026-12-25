@@ -57,7 +57,7 @@ fn body(blocks: &[Block]) -> String {
                 // It is written the way it reads, so that reading it again
                 // and writing it gives the same file.
                 let source = super::load::trim_blank_lines(block.text());
-                let written = body(&super::load::body_blocks(source));
+                let written = close_open_constructs(&body(&super::load::body_blocks(source)));
                 if !written.is_empty() {
                     parts.push(written);
                 }
@@ -71,6 +71,55 @@ fn body(blocks: &[Block]) -> String {
         }
     }
     parts.join("\n\n")
+}
+
+/// The lines that end a construct which goes on past blank lines: a fence of
+/// backticks or tildes, and the HTML blocks that do not end at a blank line (a
+/// comment, a processing instruction, a declaration, CDATA, and `script`,
+/// `pre`, `style` and `textarea`).
+const CLOSING_LINES: [&str; 8] = [
+    "-->",
+    "?>",
+    "]]>",
+    ">",
+    "</pre>",
+    "</script>",
+    "</style>",
+    "</textarea>",
+];
+
+/// Whether a block of this source, written with a blank line and a paragraph
+/// after it, takes that paragraph into itself.
+fn absorbs_what_follows(source: &str) -> bool {
+    let read = super::load::body_blocks(&format!("{source}\n\nzz"));
+    !matches!(
+        read.last(),
+        Some(last) if last.kind() == BlockKind::Paragraph && last.text() == "zz"
+    )
+}
+
+/// `source` with a closing line added if it would otherwise take the blocks
+/// after it into itself; the same text when it does not.
+fn close_open_constructs(source: &str) -> String {
+    if !absorbs_what_follows(source) {
+        return source.to_owned();
+    }
+    let run = |fence: char| {
+        source
+            .split(|ch| ch != fence)
+            .map(str::len)
+            .max()
+            .unwrap_or(0)
+            .max(3)
+    };
+    let fences = ["`".repeat(run('`')), "~".repeat(run('~'))];
+    for line in fences.iter().map(String::as_str).chain(CLOSING_LINES) {
+        let closed = format!("{source}\n{line}");
+        if !absorbs_what_follows(&closed) {
+            return closed;
+        }
+    }
+    source.to_owned()
 }
 
 /// Whether an edit left the block with nothing to write: no words, only
