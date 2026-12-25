@@ -183,7 +183,11 @@ fn flagged(len: usize, flags: MarkFlags) -> Vec<crate::scene::Mark> {
 /// list items that follow each other as Markdown reads them; an emptied raw
 /// block is an empty paragraph; no two empty paragraphs next to each other.
 /// `carets` are places of the draft and follow the blocks they are in.
-pub(super) fn normalize(blocks: &mut Vec<Block>, carets: &mut [&mut (usize, usize)]) {
+pub(super) fn normalize(
+    blocks: &mut Vec<Block>,
+    carets: &mut [&mut (usize, usize)],
+    above: ListState,
+) {
     for (index, block) in blocks.iter_mut().enumerate() {
         if is_raw(block) {
             if block.text().is_empty() {
@@ -196,7 +200,7 @@ pub(super) fn normalize(blocks: &mut Vec<Block>, carets: &mut [&mut (usize, usiz
         }
         clean_breaks(block, index, carets);
     }
-    list_runs(blocks);
+    list_runs(blocks, above);
     let mut index = 1;
     while index < blocks.len() {
         if is_empty_paragraph(&blocks[index]) && is_empty_paragraph(&blocks[index - 1]) {
@@ -262,10 +266,12 @@ fn clean_breaks(block: &mut Block, index: usize, carets: &mut [&mut (usize, usiz
 /// depth are all ordered or all not, and an item is numbered one more than
 /// the item before it at its depth (the first of a list keeps its number, a
 /// bullet starts at 0).
-fn list_runs(blocks: &mut [Block]) {
-    let mut previous_depth: Option<u8> = None;
-    let mut ordered_at: Vec<Option<bool>> = Vec::new();
-    let mut number_at: Vec<Option<u64>> = Vec::new();
+fn list_runs(blocks: &mut [Block], above: ListState) {
+    let ListState {
+        mut previous_depth,
+        mut ordered_at,
+        mut number_at,
+    } = above;
     for block in blocks.iter_mut() {
         let BlockKind::ListItem {
             ordered,
@@ -300,5 +306,54 @@ fn list_runs(blocks: &mut [Block]) {
             index,
             depth,
         });
+    }
+}
+
+/// Where a run of list items stands at the start of a window: how deep the
+/// item above is, and for each level the kind and number of the last item
+/// there. A window that starts inside a run is read as the run goes on, not as
+/// a list of its own.
+#[derive(Default)]
+pub(super) struct ListState {
+    previous_depth: Option<u8>,
+    ordered_at: Vec<Option<bool>>,
+    number_at: Vec<Option<u64>>,
+}
+
+impl ListState {
+    /// The state before `all[at]`, read from the list items above it.
+    pub(super) fn before(all: &[Block], at: usize) -> Self {
+        let mut state = Self::default();
+        let Some(BlockKind::ListItem { depth, .. }) = at.checked_sub(1).map(|i| all[i].kind())
+        else {
+            return state;
+        };
+        let level = usize::from(depth);
+        state.previous_depth = Some(depth);
+        state.ordered_at = vec![None; level + 1];
+        state.number_at = vec![None; level + 1];
+        // Going up from the item above: the nearest item at each level
+        // above is the one the run is at there.
+        let mut wanted = Some(level);
+        for block in all[..at].iter().rev() {
+            let BlockKind::ListItem {
+                ordered,
+                index,
+                depth,
+            } = block.kind()
+            else {
+                break;
+            };
+            let Some(now) = wanted else { break };
+            let depth = usize::from(depth);
+            if depth == now {
+                state.ordered_at[now] = Some(ordered);
+                state.number_at[now] = Some(index);
+                wanted = now.checked_sub(1);
+            } else if depth < now {
+                break;
+            }
+        }
+        state
     }
 }

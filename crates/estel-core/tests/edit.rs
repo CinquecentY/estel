@@ -914,3 +914,71 @@ fn the_virtual_block_has_an_id_no_document_hands_out() {
     let after = applied(&none, splice(&none, cs(0, 0), "x", None));
     assert!(after.iter().all(|block| block.id != BlockId::VIRTUAL));
 }
+
+/// The bullets numbered the way a file is read: from 0 within one list, and a
+/// nested list starts again.
+fn numbered(blocks: Vec<Block>) -> Vec<Block> {
+    let mut counts: Vec<u64> = Vec::new();
+    blocks
+        .into_iter()
+        .map(|block| {
+            let BlockKind::ListItem {
+                ordered,
+                index,
+                depth,
+            } = block.kind()
+            else {
+                counts.clear();
+                return block;
+            };
+            let level = usize::from(depth);
+            counts.truncate(level + 1);
+            counts.resize(level + 1, 0);
+            let index = if ordered { index } else { counts[level] };
+            counts[level] += 1;
+            Block::new(
+                block.id,
+                BlockKind::ListItem {
+                    ordered,
+                    index,
+                    depth,
+                },
+                block.text(),
+            )
+        })
+        .collect()
+}
+
+/// Typing `!` at the end of block `target` leaves every other block exactly as
+/// it was: id, revision, kind, depth, text and marks.
+fn typing_leaves_the_others(spec: &[&str], target: usize) {
+    let blocks = numbered(doc(spec));
+    let end = blocks[target].text().len();
+    let after = applied(&blocks, splice(&blocks, cs(target, end), "!", None));
+    assert_eq!(after.len(), blocks.len(), "{spec:?}");
+    for (index, (before, now)) in blocks.iter().zip(&after).enumerate() {
+        if index != target {
+            assert_eq!(before, now, "block {index} of {spec:?} is left alone");
+        }
+    }
+    assert_eq!(after[target].text(), format!("{}!", blocks[target].text()));
+}
+
+#[test]
+fn typing_in_a_nested_item_keeps_the_depth_of_the_items_around_it() {
+    typing_leaves_the_others(&["ul0:a", "ul1:x", "ul1:y", "ul0:b"], 2);
+}
+
+#[test]
+fn typing_in_a_paragraph_after_a_nested_list_keeps_the_depths_of_the_list() {
+    typing_leaves_the_others(&["ul0:a", "ul1:x", "p:", "p:mid"], 3);
+    typing_leaves_the_others(&["ul0:a", "ul1:x", "p:mid"], 2);
+    typing_leaves_the_others(&["ul0:a", "ul1:x", "ul2:z", "p:after"], 3);
+    typing_leaves_the_others(&["ol0:1:a", "ol1:1:x", "ol2:1:z", "p:after"], 3);
+}
+
+#[test]
+fn typing_in_a_deep_item_keeps_the_parents_and_the_numbers_above_it() {
+    typing_leaves_the_others(&["ol0:1:a", "ol1:1:x", "ol1:2:y", "ol0:2:b"], 2);
+    typing_leaves_the_others(&["ul0:a", "ul1:x", "ul2:z", "ul2:w", "ul1:y", "ul0:b"], 3);
+}

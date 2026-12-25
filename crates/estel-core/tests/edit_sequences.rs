@@ -145,10 +145,27 @@ impl Writer {
             .expect("the caret is in a block")
     }
 
-    fn apply(&mut self, edit: Edit) {
+    fn apply(&mut self, edit: Edit, structural: bool) -> Result<(), String> {
+        let before = self.blocks.clone();
+        let wanted = self.selection;
+        let summary = |blocks: &[Block]| {
+            blocks
+                .iter()
+                .map(|b| format!("{:?}:{:?}", b.kind(), b.text()))
+                .collect::<Vec<_>>()
+        };
+        self.log = format!(
+            "{} change at {} removed {:?} inserted {:?}",
+            self.log,
+            edit.change.at,
+            summary(&edit.change.removed),
+            summary(&edit.change.inserted)
+        );
         edit.change
             .apply(&mut self.blocks)
             .expect("an edit applies to the blocks it was made from");
+        untouched_blocks_keep_their_state(&before, &self.blocks, wanted, structural)
+            .map_err(|why| format!("{why}; {}", self.log))?;
         let anchor = Point {
             index: self.index_of(edit.anchor),
             byte: edit.anchor.byte,
@@ -160,6 +177,7 @@ impl Writer {
         self.selection = Selection { anchor, head };
         self.done.push(edit.change);
         self.undone.clear();
+        Ok(())
     }
 
     /// A random place: a block and a grapheme boundary of its text.
@@ -175,7 +193,7 @@ impl Writer {
         }
     }
 
-    fn step(&mut self, rng: &mut Rng) {
+    fn step(&mut self, rng: &mut Rng) -> Result<(), String> {
         let key = rng.below(21);
         let selection = self.selection;
         self.log = format!(
@@ -213,7 +231,7 @@ impl Writer {
                     self.selection = self.clamped(self.selection);
                     self.undone.push(change);
                 }
-                return;
+                return Ok(());
             }
             16 => {
                 if let Some(change) = self.undone.pop() {
@@ -223,7 +241,7 @@ impl Writer {
                     self.selection = self.clamped(self.selection);
                     self.done.push(change);
                 }
-                return;
+                return Ok(());
             }
             _ => {
                 // Move the caret, or select.
@@ -234,12 +252,18 @@ impl Writer {
                     head
                 };
                 self.selection = Selection { anchor, head };
-                return;
+                return Ok(());
             }
         };
         if let Some(edit) = edit {
-            self.apply(edit);
+            // These keys may change how list items follow each other, or how
+            // many blocks there are; the others change the blocks of the
+            // selection and nothing else.
+            let structural = matches!(key, 5 | 7..=12)
+                || edit.change.removed.len() != edit.change.inserted.len();
+            self.apply(edit, structural)?;
         }
+        Ok(())
     }
 
     /// A place that still exists after blocks came and went.
@@ -266,6 +290,61 @@ impl Writer {
             head: fix(selection.head),
         }
     }
+}
+
+/// What a key may change is the blocks of the selection, and for a key that
+/// joins, splits, indents or removes, the block before and after them and the
+/// list run they stand in. Every other block keeps its id, revision, kind,
+/// depth, text and marks. This compares the blocks before the key with the
+/// blocks after it, never with a reload.
+fn untouched_blocks_keep_their_state(
+    before: &[Block],
+    after: &[Block],
+    selection: Selection,
+    structural: bool,
+) -> Result<(), String> {
+    let (first, last) = (
+        selection.anchor.index.min(selection.head.index),
+        selection.anchor.index.max(selection.head.index),
+    );
+    let is_item = |block: &Block| matches!(block.kind(), BlockKind::ListItem { .. });
+    let (zone_start, zone_end) = if structural {
+        // Taking a block away can make the list before it and the list after
+        // it one run, so the zone reaches two blocks past the selection.
+        let mut end = (last + 2).min(before.len().saturating_sub(1));
+        if before.get(end).is_some_and(is_item) {
+            while end + 1 < before.len() && is_item(&before[end + 1]) {
+                end += 1;
+            }
+        }
+        (first.saturating_sub(1), end)
+    } else {
+        (first, last)
+    };
+    if !structural && before.len() != after.len() {
+        return Err("a key that only changes the selection changed the block count".to_owned());
+    }
+    for (index, block) in before.iter().enumerate() {
+        if (zone_start..=zone_end).contains(&index) {
+            continue;
+        }
+        match after.iter().find(|other| other.id == block.id) {
+            Some(now) if now == block => {}
+            Some(now) => {
+                return Err(format!(
+                    "block {index} {:?} was outside {zone_start}..={zone_end} and is now {:?}                      (kind {:?}, rev {}, was kind {:?}, rev {})",
+                    block.text(),
+                    now.text(),
+                    now.kind(),
+                    now.rev(),
+                    block.kind(),
+                    block.rev()
+                ));
+            }
+            None => return Err(format!("block {index} was outside the zone and is gone")),
+        }
+    }
+    Ok(())
 }
 
 /// Every place of a text: the start, each cluster start and the end.
@@ -591,7 +670,9 @@ fn run(rng: &mut Rng) -> Result<(), String> {
         log: String::new(),
     };
     for step in 0..STEPS {
-        writer.step(rng);
+        writer
+            .step(rng)
+            .map_err(|why| format!("after step {step}: {why}"))?;
         check_normal_form(&writer.blocks).map_err(|why| format!("after step {step}: {why}"))?;
         let head = writer.selection.head;
         if let Some(block) = writer.blocks.get(head.index)
