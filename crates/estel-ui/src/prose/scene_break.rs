@@ -1,0 +1,37 @@
+//! The mark between two parts of one scene (a `---` line in the file).
+//!
+//! How it looks is provisional, pending the owner's choice. Everything that
+//! decides the look is in this file, so changing it touches nothing else:
+//! three asterisks, centred in the column, in the body font, muted, one body
+//! line high, with the paragraph gap below.
+
+use gpui_kit::WindowTextSystem;
+
+use super::layout::{BlockLayout, Face, LayoutContext, RowKind, VisualRow, finish, hsla};
+use crate::theme::Token;
+
+/// What is drawn.
+const MARK: &str = "* * *";
+
+pub(super) fn layout(ctx: &LayoutContext, body: &Face, gap: f32) -> BlockLayout {
+    let face = Face {
+        color: hsla(ctx.theme, Token::TextMuted),
+        ..*body
+    };
+    let line = shape(ctx.text, &face);
+    let width = f32::from(line.width());
+    let row = VisualRow {
+        range: 0..0,
+        x: ((ctx.column - width) / 2.0).max(0.0),
+        y: 0.0,
+        width,
+        height: face.line_height,
+        line,
+    };
+    finish(RowKind::SceneBreak, vec![row], face.line_height, 0.0, gap)
+}
+
+fn shape(system: &WindowTextSystem, face: &Face) -> gpui_kit::ShapedLine {
+    let run = face.run(MARK.len(), estel_core::MarkFlags::NONE);
+    face.shape(system, MARK, std::slice::from_ref(&run))
+}

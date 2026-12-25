@@ -1,0 +1,408 @@
+//! One block of a scene as rows of shaped text.
+//!
+//! A block is laid out from its own content, the width of the column, the
+//! paragraph style and the theme, and from nothing else, so a laid-out block
+//! can be kept and reused as long as those stay the same.
+
+use std::ops::Range;
+
+use estel_core::{Block, BlockKind, Mark, MarkFlags};
+use gpui_kit::{
+    Font, FontStyle, FontWeight, Hsla, ShapedLine, SharedString, StrikethroughStyle, TextRun,
+    WindowTextSystem, font, px,
+};
+
+use super::typography::{ParagraphStyle, Typography};
+use super::wrap::rows_of;
+use crate::theme::{Theme, Token};
+
+/// The family body text is set in.
+pub const PROSE_FONT: &str = "Merriweather";
+/// The family raw blocks are set in.
+pub const MONO_FONT: &str = "JetBrains Mono";
+/// The family of the line between scenes.
+pub const TITLE_FONT: &str = "Inter";
+
+/// What the writer sees a row as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowKind {
+    Paragraph,
+    Heading(u8),
+    Quote,
+    ListItem,
+    SceneBreak,
+    Raw,
+    SceneDivider,
+}
+
+/// Everything a block's layout depends on besides the block.
+#[derive(Clone, Copy)]
+pub struct LayoutContext<'a> {
+    pub text: &'a WindowTextSystem,
+    pub typography: &'a Typography,
+    pub style: ParagraphStyle,
+    pub theme: &'a Theme,
+    /// The width of the text column.
+    pub column: f32,
+}
+
+/// One row of a block, as drawn.
+#[derive(Clone)]
+pub struct VisualRow {
+    /// The bytes of the block's text this row shows. A forced break's `\n`
+    /// belongs to no row.
+    pub range: Range<usize>,
+    /// The shaped text of the row, starting at x = 0.
+    pub line: ShapedLine,
+    /// Where the row's text starts, from the left edge of the column.
+    pub x: f32,
+    /// The top of the row, from the top of the block.
+    pub y: f32,
+    /// How wide the row's text is, without the spaces at its end.
+    pub width: f32,
+    /// The height of the row: the block's line height.
+    pub height: f32,
+}
+
+/// The bullet or the number of a list item.
+#[derive(Clone)]
+pub struct Marker {
+    pub line: ShapedLine,
+    /// The left edge of the marker, from the left edge of the column. It
+    /// ends a fixed gap before the text and runs out to the left when it is
+    /// wider than the room, so it can be negative.
+    pub x: f32,
+}
+
+/// A block's rows and the space around them.
+#[derive(Clone)]
+pub struct BlockLayout {
+    pub kind: RowKind,
+    pub rows: Vec<VisualRow>,
+    /// The rows' height together.
+    pub content_height: f32,
+    pub margin_top: f32,
+    pub margin_bottom: f32,
+    pub marker: Option<Marker>,
+    /// Whether a rule runs along the left edge over all the rows.
+    pub rule: bool,
+}
+
+pub(super) fn hsla(theme: &Theme, token: Token) -> Hsla {
+    Hsla::from(theme.color(token).rgba())
+}
+
+/// What a text block is set in before its marks change it.
+#[derive(Clone, Copy)]
+pub(super) struct Face {
+    pub(super) family: &'static str,
+    pub(super) size: f32,
+    pub(super) weight: f32,
+    pub(super) italic: bool,
+    pub(super) line_height: f32,
+    pub(super) color: Hsla,
+}
+
+impl Face {
+    pub(super) fn font(&self, flags: MarkFlags) -> Font {
+        let mut requested = font(self.family);
+        requested.weight = FontWeight(if flags.contains(MarkFlags::BOLD) {
+            self.weight.max(700.0)
+        } else {
+            self.weight
+        });
+        if self.italic || flags.contains(MarkFlags::ITALIC) {
+            requested.style = FontStyle::Italic;
+        }
+        requested
+    }
+
+    pub(super) fn run(&self, len: usize, flags: MarkFlags) -> TextRun {
+        TextRun {
+            len,
+            font: self.font(flags),
+            color: self.color,
+            background_color: None,
+            underline: None,
+            strikethrough: flags
+                .contains(MarkFlags::STRIKE)
+                .then(|| StrikethroughStyle {
+                    thickness: px(1.0),
+                    color: Some(self.color),
+                }),
+        }
+    }
+
+    pub(super) fn shape(
+        &self,
+        system: &WindowTextSystem,
+        text: &str,
+        runs: &[TextRun],
+    ) -> ShapedLine {
+        system.shape_line(
+            SharedString::from(text.to_owned()),
+            px(self.size),
+            runs,
+            None,
+        )
+    }
+}
+
+/// Runs for `line`, which is `text[range]`, from the marks that touch it. The
+/// run lengths add up to the line's length. A mark whose range is not on
+/// character boundaries is snapped to them rather than trusted.
+fn runs_for(face: &Face, text: &str, range: &Range<usize>, marks: &[Mark]) -> Vec<TextRun> {
+    let line_len = range.len();
+    if line_len == 0 {
+        return Vec::new();
+    }
+    let snap = |at: usize| text.floor_char_boundary(at.min(text.len()));
+    let mut runs: Vec<TextRun> = Vec::new();
+    let mut at = range.start;
+    let mut push = |from: usize, to: usize, flags: MarkFlags| {
+        if to > from {
+            runs.push(face.run(to - from, flags));
+        }
+    };
+    for mark in marks {
+        let (start, end) = (snap(mark.range.start), snap(mark.range.end));
+        let (start, end) = (start.max(range.start).max(at), end.min(range.end));
+        if end <= start {
+            continue;
+        }
+        push(at, start, MarkFlags::NONE);
+        push(start, end, mark.flags);
+        at = end;
+    }
+    push(at, range.end, MarkFlags::NONE);
+    runs
+}
+
+/// The lines of `text` between its `\n`s, with where each one starts.
+fn logical_lines(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
+    let mut start = 0;
+    let mut done = false;
+    std::iter::from_fn(move || {
+        if done {
+            return None;
+        }
+        match text[start..].find('\n') {
+            Some(offset) => {
+                let line = start..start + offset;
+                start += offset + 1;
+                Some(line)
+            }
+            None => {
+                done = true;
+                Some(start..text.len())
+            }
+        }
+    })
+}
+
+/// Where and how wide the rows of one block are.
+struct Column {
+    /// Where the text of every row starts.
+    x: f32,
+    /// How wide a row of text may be.
+    width: f32,
+    /// How far the first row of the block is pushed in.
+    first_indent: f32,
+}
+
+/// Shapes each line of `text` once and cuts it into rows.
+fn text_rows(
+    ctx: &LayoutContext,
+    face: &Face,
+    text: &str,
+    marks: &[Mark],
+    column: &Column,
+) -> Vec<VisualRow> {
+    let mut rows: Vec<VisualRow> = Vec::new();
+    for line in logical_lines(text) {
+        let source = &text[line.clone()];
+        // A tab is one space of the font; the byte count stays the same, so
+        // every offset in the line is still the writer's.
+        let shaped_text;
+        let shaped_source = if source.contains('\t') {
+            shaped_text = source.replace('\t', " ");
+            &shaped_text
+        } else {
+            source
+        };
+        let runs = runs_for(face, text, &line, marks);
+        let shaped = face.shape(ctx.text, shaped_source, &runs);
+        let first_row = rows.is_empty();
+        let indent = if first_row { column.first_indent } else { 0.0 };
+        for (index, cut) in rows_of(&shaped, column.width - indent, column.width)
+            .into_iter()
+            .enumerate()
+        {
+            let indent = if first_row && index == 0 {
+                column.first_indent
+            } else {
+                0.0
+            };
+            rows.push(VisualRow {
+                range: line.start + cut.range.start..line.start + cut.range.end,
+                line: cut.line,
+                x: column.x + indent,
+                y: rows.len() as f32 * face.line_height,
+                width: cut.width,
+                height: face.line_height,
+            });
+        }
+    }
+    rows
+}
+
+pub(super) fn finish(
+    kind: RowKind,
+    rows: Vec<VisualRow>,
+    line_height: f32,
+    margin_top: f32,
+    margin_bottom: f32,
+) -> BlockLayout {
+    BlockLayout {
+        kind,
+        content_height: rows.len() as f32 * line_height,
+        rows,
+        margin_top,
+        margin_bottom,
+        marker: None,
+        rule: false,
+    }
+}
+
+fn body_face(ctx: &LayoutContext) -> Face {
+    let t = ctx.typography;
+    Face {
+        family: PROSE_FONT,
+        size: t.body_size,
+        weight: t.body_weight,
+        italic: false,
+        line_height: t.body_line_height(),
+        color: hsla(ctx.theme, Token::TextPrimary),
+    }
+}
+
+/// Lays out one block.
+pub fn layout_block(block: &Block, ctx: &LayoutContext) -> BlockLayout {
+    let t = ctx.typography;
+    let gap = t.paragraph_gap(ctx.style);
+    let width = ctx.column;
+    match block.kind() {
+        BlockKind::Paragraph => {
+            let face = body_face(ctx);
+            let first_indent = match ctx.style {
+                ParagraphStyle::WebSerialBlock => 0.0,
+                ParagraphStyle::BookIndent => t.book_indent(),
+            };
+            let column = Column {
+                x: 0.0,
+                width,
+                first_indent,
+            };
+            let rows = text_rows(ctx, &face, block.text(), block.marks(), &column);
+            finish(RowKind::Paragraph, rows, face.line_height, 0.0, gap)
+        }
+        BlockKind::Heading(level) => {
+            let level = level.clamp(1, 3);
+            let face = Face {
+                family: PROSE_FONT,
+                size: t.heading_size(level),
+                weight: t.heading_weight,
+                italic: false,
+                line_height: t.heading_line_height(level),
+                color: hsla(ctx.theme, Token::TextPrimary),
+            };
+            let column = Column {
+                x: 0.0,
+                width,
+                first_indent: 0.0,
+            };
+            let rows = text_rows(ctx, &face, block.text(), block.marks(), &column);
+            finish(
+                RowKind::Heading(level),
+                rows,
+                face.line_height,
+                t.heading_above(level),
+                t.heading_below(level),
+            )
+        }
+        BlockKind::Blockquote => {
+            let face = Face {
+                family: PROSE_FONT,
+                size: t.quote_size,
+                weight: t.body_weight,
+                italic: true,
+                line_height: t.quote_line_height(),
+                color: hsla(ctx.theme, Token::TextPrimary),
+            };
+            let x = t.quote_text_x();
+            let column = Column {
+                x,
+                width: width - x,
+                first_indent: 0.0,
+            };
+            let rows = text_rows(ctx, &face, block.text(), block.marks(), &column);
+            let mut layout = finish(RowKind::Quote, rows, face.line_height, 0.0, gap);
+            layout.rule = true;
+            layout
+        }
+        BlockKind::ListItem {
+            ordered,
+            index,
+            depth,
+        } => {
+            let face = body_face(ctx);
+            let x = t.list_text_x(depth.min(2));
+            let column = Column {
+                x,
+                width: width - x,
+                first_indent: 0.0,
+            };
+            let rows = text_rows(ctx, &face, block.text(), block.marks(), &column);
+            let label = if ordered {
+                format!("{index}.")
+            } else {
+                "\u{2022}".to_owned()
+            };
+            let run = face.run(label.len(), MarkFlags::NONE);
+            let line = face.shape(ctx.text, &label, std::slice::from_ref(&run));
+            let end = x - t.list_marker_gap();
+            let marker = Marker {
+                x: end - f32::from(line.width()),
+                line,
+            };
+            let mut layout = finish(
+                RowKind::ListItem,
+                rows,
+                face.line_height,
+                0.0,
+                t.list_item_gap(),
+            );
+            layout.marker = Some(marker);
+            layout
+        }
+        BlockKind::SceneDivider => super::scene_break::layout(ctx, &body_face(ctx), gap),
+        BlockKind::RawPassthrough => {
+            let face = Face {
+                family: MONO_FONT,
+                size: t.raw_size,
+                weight: 400.0,
+                italic: false,
+                line_height: t.raw_line_height(),
+                color: hsla(ctx.theme, Token::TextPrimary),
+            };
+            let column = Column {
+                x: 0.0,
+                width,
+                first_indent: 0.0,
+            };
+            // The source is shown as it is: no marks apply to it.
+            let rows = text_rows(ctx, &face, block.text(), &[], &column);
+            finish(RowKind::Raw, rows, face.line_height, 0.0, gap)
+        }
+    }
+}

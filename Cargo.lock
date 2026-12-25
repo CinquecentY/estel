@@ -1728,6 +1728,7 @@ name = "estel-ui"
 version = "0.5.0"
 dependencies = [
  "estel-assets",
+ "estel-core",
  "estel-workspace",
  "gpui-kit",
  "tempfile",

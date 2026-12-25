@@ -5,6 +5,7 @@ extern crate gpui_kit as gpui;
 
 mod actions;
 mod options;
+pub mod prose;
 pub mod theme;
 
 use std::borrow::Cow;
