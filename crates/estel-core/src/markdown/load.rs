@@ -26,36 +26,9 @@ pub(crate) fn parse(raw: &str) -> Result<SceneDoc, SceneError> {
     })
 }
 
-thread_local! {
-    /// Whether the reader is reading text only to try how a block is written.
-    static TRYING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Marks that the reader is trying a form of writing: what it reads in the
-/// meantime is compared with blocks as written plain, not tried again.
-struct Trying(bool);
-
-impl Trying {
-    fn enter() -> Self {
-        Self(TRYING.replace(true))
-    }
-}
-
-impl Drop for Trying {
-    fn drop(&mut self) {
-        TRYING.set(self.0);
-    }
-}
-
-/// Whether the reader is trying a form of writing.
-pub(super) fn trying() -> bool {
-    TRYING.get()
-}
-
 /// Whether `inline` (as written for `block`) is read back as the same text
 /// and marks.
 pub(crate) fn reads_back(inline: &str, block: &Block, heading: bool) -> bool {
-    let _trying = Trying::enter();
     let source = if heading {
         format!("# {inline}")
     } else {
@@ -82,7 +55,9 @@ pub(crate) fn reads_back(inline: &str, block: &Block, heading: bool) -> bool {
             }),
         }
     }
-    match body_blocks(&source).as_slice() {
+    // What is read here is only compared with blocks as written plain: no
+    // form of writing is tried again inside.
+    match read_with_definitions(&source, false).as_slice() {
         [read] => read.text() == block.text() && read.marks() == expected,
         _ => false,
     }
@@ -96,27 +71,30 @@ struct Piece {
 }
 
 pub(super) fn body_blocks(body: &str) -> Vec<Block> {
-    // What the reader compares with how a block is written knows of no
-    // definitions but those of the text it reads: a first look finds them (they
-    // are source text), and a second read goes with them when there are any.
-    let first = {
-        let _none = write::Defined::none();
-        read_blocks(body)
-    };
+    read_with_definitions(body, true)
+}
+
+/// What the reader compares with how a block is written knows of no
+/// definitions but those of the text it reads: a first look finds them (they
+/// are source text), and a second read goes with them when there are any.
+/// With `check` off, the forms of writing that need the reader are not tried.
+fn read_with_definitions(body: &str, check: bool) -> Vec<Block> {
+    let first = read_blocks(body, &write::Defined::none(), check);
     let defined = write::Defined::of(&first);
     if defined.is_empty() {
         return first;
     }
-    read_blocks(body)
+    read_blocks(body, &defined, check)
 }
 
 /// Whether the writer gives `source` for a block: plain, which is how almost
-/// everything is written, or with the marks tried against the reader.
-fn is_written_as(source: &str, write: impl Fn(bool) -> String) -> bool {
-    write(false) == source || write(true) == source
+/// everything is written, or, with `check` on, with the marks tried against
+/// the reader.
+fn is_written_as(source: &str, check: bool, write: impl Fn(bool) -> String) -> bool {
+    write(false) == source || (check && write(true) == source)
 }
 
-fn read_blocks(body: &str) -> Vec<Block> {
+fn read_blocks(body: &str, defined: &write::Defined, check: bool) -> Vec<Block> {
     let events: Vec<_> = Parser::new_ext(body, Options::ENABLE_STRIKETHROUGH)
         .into_offset_iter()
         .collect();
@@ -172,7 +150,8 @@ fn read_blocks(body: &str) -> Vec<Block> {
                 // list before it was items of the other kind: then it is a
                 // list of its own, as the writer parts them.
                 let follows_other_kind = previous_items == Some(!ordered);
-                if (previous_was_list && !follows_other_kind) || write::list(&items, true) != source
+                if (previous_was_list && !follows_other_kind)
+                    || !is_written_as(source, check, |tried| write::list(&items, tried, defined))
                 {
                     push(&mut blocks, raw(source), None);
                 } else {
@@ -185,8 +164,18 @@ fn read_blocks(body: &str) -> Vec<Block> {
             Some(mut pieces) => {
                 let piece = pieces.remove(0);
                 let trial = trial_block(&piece);
-                let verbatim = (!is_written_as(source, |check| write::canonical(&trial, check)))
-                    .then(|| source.to_owned());
+                // A block is kept as it is read when it is not written the same
+                // way, and also when the way it is written depends on the
+                // definitions in the file: a definition taken out later must not
+                // change a block that was not edited.
+                let written_as_read = |defined: &write::Defined| {
+                    is_written_as(source, check, |tried| {
+                        write::canonical(&trial, tried, defined)
+                    })
+                };
+                let verbatim = (!written_as_read(defined)
+                    || (!defined.is_empty() && !written_as_read(&write::Defined::none())))
+                .then(|| source.to_owned());
                 push(&mut blocks, piece, verbatim);
             }
             None => push(&mut blocks, raw(source), None),
@@ -418,4 +407,34 @@ fn inline<'a>(events: impl Iterator<Item = &'a Event<'a>>) -> Option<(String, Ve
         }
     }
     Some((text, marks))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_written_as;
+
+    // The two forms of writing a block: plain, and with the marks tried
+    // against the reader. A source is the block's own when either gives it.
+
+    #[test]
+    fn the_plain_form_alone_is_a_way_a_block_is_written() {
+        let write = |tried: bool| if tried { "tried" } else { "plain" }.to_owned();
+        assert!(is_written_as("plain", true, write));
+        assert!(is_written_as("plain", false, write));
+    }
+
+    #[test]
+    fn the_form_with_the_marks_tried_alone_is_a_way_a_block_is_written() {
+        let write = |tried: bool| if tried { "tried" } else { "plain" }.to_owned();
+        assert!(is_written_as("tried", true, write));
+        // With the forms that need the reader off, only the plain one counts.
+        assert!(!is_written_as("tried", false, write));
+    }
+
+    #[test]
+    fn a_text_that_neither_form_gives_is_not_the_blocks_own() {
+        let write = |tried: bool| if tried { "tried" } else { "plain" }.to_owned();
+        assert!(!is_written_as("other", true, write));
+        assert!(!is_written_as("other", false, write));
+    }
 }

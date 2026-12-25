@@ -8,62 +8,71 @@ use estel_io::text::is_blank;
 
 use crate::scene::{Block, BlockKind, Mark, MarkFlags, SceneDoc, SceneError, Written};
 
-thread_local! {
-    /// The labels the scene being written defines for link references, in the
-    /// form a reader compares them (lower case, blanks as one space).
-    static DEFINED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+/// The labels of the link reference definitions in the source text of a scene,
+/// in the form a reader compares them (lower case, blanks as one space).
+///
+/// A bracketed word that is one of them reads as a link in the same file, so
+/// a block that is written gets a backslash before its bracket. A block that
+/// was not edited is written as it was read, and was read with the
+/// definitions that were there then: only the labels of source text that was
+/// not edited count for it.
+#[derive(Default)]
+pub(crate) struct Defined {
+    /// The labels of source text that was not edited.
+    loaded: Vec<String>,
+    /// The labels of all source text.
+    all: Vec<String>,
 }
 
-/// Holds the labels of a scene's link reference definitions while it is
-/// written, and gives the earlier ones back after.
-pub(super) struct Defined(Vec<String>);
-
 impl Defined {
-    /// The labels that the source text of `blocks` defines. A bracketed word
-    /// that is one of them reads as a link in the same file, so its bracket is
-    /// written with a backslash.
-    pub(super) fn of(blocks: &[Block]) -> Self {
-        let mut labels = Vec::new();
-        for block in blocks
-            .iter()
-            .filter(|b| b.kind() == BlockKind::RawPassthrough)
-        {
-            for line in block.text().split('\n') {
-                let line = line.trim_start_matches(' ');
-                let Some(rest) = line.strip_prefix('[') else {
-                    continue;
-                };
-                if let Some((label, after)) = rest.split_once(']')
-                    && after.starts_with(':')
-                    && !label.contains('[')
-                {
-                    let label = normal_label(label);
-                    // A label with nothing in it defines nothing.
-                    if !label.is_empty() {
-                        labels.push(label);
-                    }
-                }
-            }
-        }
-        Self(DEFINED.replace(labels))
+    /// Nothing defined.
+    pub(super) fn none() -> Self {
+        Self::default()
     }
 
-    /// Nothing defined: what the reader does while it compares what it reads
-    /// with how a block is written.
-    pub(super) fn none() -> Self {
-        Self(DEFINED.replace(Vec::new()))
+    /// The labels that the source text of `blocks` defines, as the reader
+    /// finds them: a line of source text is a definition when the reader takes
+    /// it for one, and not when it only looks like one.
+    pub(super) fn of(blocks: &[Block]) -> Self {
+        let mut defined = Self::default();
+        for block in blocks
+            .iter()
+            .filter(|b| b.kind() == BlockKind::RawPassthrough && b.text().contains('['))
+        {
+            for label in labels_defined_by(block.text()) {
+                if block.rev() == 0 {
+                    defined.loaded.push(label.clone());
+                }
+                defined.all.push(label);
+            }
+        }
+        defined
     }
 
     /// Whether no label is defined.
     pub(super) fn is_empty(&self) -> bool {
-        DEFINED.with(|defined| defined.borrow().is_empty())
+        self.all.is_empty()
+    }
+
+    /// The labels to write a block with: all of them for a block that was
+    /// edited, those that were there when the file was read for one that was
+    /// not.
+    fn labels(&self, edited: bool) -> &[String] {
+        if edited { &self.all } else { &self.loaded }
     }
 }
 
-impl Drop for Defined {
-    fn drop(&mut self) {
-        DEFINED.replace(std::mem::take(&mut self.0));
-    }
+/// The labels the reader finds defined in `source`, read alone.
+fn labels_defined_by(source: &str) -> Vec<String> {
+    let parser =
+        pulldown_cmark::Parser::new_ext(source, pulldown_cmark::Options::ENABLE_STRIKETHROUGH);
+    parser
+        .reference_definitions()
+        .iter()
+        .map(|(label, _)| normal_label(label))
+        // A label with nothing in it defines nothing.
+        .filter(|label| !label.is_empty())
+        .collect()
 }
 
 fn normal_label(label: &str) -> String {
@@ -74,22 +83,21 @@ fn normal_label(label: &str) -> String {
         .to_lowercase()
 }
 
-/// Whether the `[` at `at` opens a bracketed word that is a defined label.
-fn opens_defined_label(text: &str, at: usize) -> bool {
+/// Whether the `[` at `at` opens a bracketed word that is one of `labels`.
+fn opens_defined_label(text: &str, at: usize, labels: &[String]) -> bool {
     let rest = &text[at + 1..];
     let Some(end) = rest.find([']', '[', '\n']) else {
         return false;
     };
-    rest[end..].starts_with(']')
-        && DEFINED.with(|defined| defined.borrow().contains(&normal_label(&rest[..end])))
+    rest[end..].starts_with(']') && labels.contains(&normal_label(&rest[..end]))
 }
 
 /// How many times the body is written again at most, each time from what a
 /// reader makes of the text before.
-const MOST_ROUNDS: usize = 4;
+pub(crate) const MOST_ROUNDS: usize = 4;
 
-pub(crate) fn document(doc: &SceneDoc) -> Result<Written, SceneError> {
-    let (body, rounds, settled) = settled(&doc.blocks);
+pub(crate) fn document(doc: &SceneDoc, most_rounds: usize) -> Result<Written, SceneError> {
+    let (body, rounds, settled) = settled(&doc.blocks, most_rounds);
     let mut out = String::new();
     match &doc.frontmatter {
         Some(frontmatter) => {
@@ -126,7 +134,7 @@ pub(crate) fn document(doc: &SceneDoc) -> Result<Written, SceneError> {
 /// second save would write, and that is what is saved, so a save, a reload and
 /// a save write the same bytes. A scene with no edited source text is written
 /// once. Only blank lines between blocks change from one round to the next.
-fn settled(blocks: &[Block]) -> (String, usize, bool) {
+fn settled(blocks: &[Block], most_rounds: usize) -> (String, usize, bool) {
     let mut text = body(blocks);
     if !blocks
         .iter()
@@ -134,7 +142,7 @@ fn settled(blocks: &[Block]) -> (String, usize, bool) {
     {
         return (text, 0, true);
     }
-    for rounds in 0..MOST_ROUNDS {
+    for rounds in 0..most_rounds {
         let again = body(&super::load::body_blocks(&text));
         if again == text {
             return (text, rounds, true);
@@ -143,7 +151,7 @@ fn settled(blocks: &[Block]) -> (String, usize, bool) {
     }
     // One more look: the text of the last round may be the settled one.
     let settled = body(&super::load::body_blocks(&text)) == text;
-    (text, MOST_ROUNDS, settled)
+    (text, most_rounds, settled)
 }
 
 /// The blocks as text, separated by blank lines. Items of a list are only
@@ -153,8 +161,8 @@ fn settled(blocks: &[Block]) -> (String, usize, bool) {
 /// two lists with nothing between them are one list, which is also how a
 /// reader finds them.
 fn body(blocks: &[Block]) -> String {
-    let _defined = Defined::of(blocks);
-    let flat = flatten(blocks);
+    let defined = Defined::of(blocks);
+    let (flat, edited) = flatten(blocks);
     let mut parts: Vec<String> = Vec::new();
     let mut index = 0;
     while index < flat.len() {
@@ -167,13 +175,20 @@ fn body(blocks: &[Block]) -> String {
                 .iter()
                 .map(|block| block.as_ref().clone())
                 .collect();
-            parts.push(list(&items, true));
+            parts.push(list(&items, true, &defined));
             index += run;
         } else {
             let block = &flat[index];
-            parts.push(match block.source() {
-                Some(source) => source.to_owned(),
-                None => canonical(block, true),
+            parts.push(if edited[index] {
+                // What an open construct takes in depends on what stands
+                // before it: an indented fence after a list belongs to the
+                // list.
+                close_open_constructs(&parts.join("\n\n"), block.text())
+            } else {
+                match block.source() {
+                    Some(source) => source.to_owned(),
+                    None => canonical(block, true, &defined),
+                }
             });
             index += 1;
         }
@@ -185,9 +200,13 @@ fn body(blocks: &[Block]) -> String {
 /// out. A raw block that was edited and leaves something open (a fence, a
 /// comment) is closed, so that it cannot take the blocks after it into
 /// itself.
-fn flatten(blocks: &[Block]) -> Vec<std::borrow::Cow<'_, Block>> {
+///
+/// Alongside the blocks goes, for each, whether it is edited source text
+/// whose closing line is still to be settled.
+fn flatten(blocks: &[Block]) -> (Vec<std::borrow::Cow<'_, Block>>, Vec<bool>) {
     use std::borrow::Cow;
     let mut flat: Vec<Cow<Block>> = Vec::new();
+    let mut edited: Vec<bool> = Vec::new();
     for block in blocks {
         if block.kind() == BlockKind::RawPassthrough && block.rev() != 0 {
             // Source text is written as it is: nothing but the blank lines
@@ -196,19 +215,20 @@ fn flatten(blocks: &[Block]) -> Vec<std::borrow::Cow<'_, Block>> {
             // would write it in another form.
             let source = super::load::trim_blank_lines(block.text());
             if !source.is_empty() {
-                let text = close_open_constructs(source);
                 flat.push(Cow::Owned(Block::from_parts(
                     block.id,
                     BlockKind::RawPassthrough,
-                    text,
+                    source.to_owned(),
                     Vec::new(),
                 )));
+                edited.push(true);
             }
         } else if !is_left_out(block) {
             flat.push(Cow::Borrowed(block));
+            edited.push(false);
         }
     }
-    flat
+    (flat, edited)
 }
 
 /// The lines that end a construct which goes on past blank lines: a fence of
@@ -228,18 +248,23 @@ const CLOSING_LINES: [&str; 8] = [
 
 /// Whether a block of this source, written with a blank line and a paragraph
 /// after it, takes that paragraph into itself.
-fn absorbs_what_follows(source: &str) -> bool {
-    let read = super::load::body_blocks(&format!("{source}\n\nzz"));
+fn absorbs_what_follows(before: &str, source: &str) -> bool {
+    let read = if before.is_empty() {
+        super::load::body_blocks(&format!("{source}\n\nzz"))
+    } else {
+        super::load::body_blocks(&format!("{before}\n\n{source}\n\nzz"))
+    };
     !matches!(
         read.last(),
         Some(last) if last.kind() == BlockKind::Paragraph && last.text() == "zz"
     )
 }
 
-/// `source` with a closing line added if it would otherwise take the blocks
-/// after it into itself; the same text when it does not.
-fn close_open_constructs(source: &str) -> String {
-    if !absorbs_what_follows(source) {
+/// `source` with a closing line added if, written after the text `before`, it
+/// would otherwise take the blocks after it into itself; the same text when it
+/// does not.
+fn close_open_constructs(before: &str, source: &str) -> String {
+    if !absorbs_what_follows(before, source) {
         return source.to_owned();
     }
     let run = |fence: char| {
@@ -253,7 +278,7 @@ fn close_open_constructs(source: &str) -> String {
     let fences = ["`".repeat(run('`')), "~".repeat(run('~'))];
     for line in fences.iter().map(String::as_str).chain(CLOSING_LINES) {
         let closed = format!("{source}\n{line}");
-        if !absorbs_what_follows(&closed) {
+        if !absorbs_what_follows(before, &closed) {
             return closed;
         }
     }
@@ -337,13 +362,14 @@ fn tidy(block: &Block) -> std::borrow::Cow<'_, Block> {
     Cow::Owned(Block::from_parts(block.id, block.kind(), new_text, marks))
 }
 
-/// A block in the serializer's own style. With `check` off, or while the
-/// reader is trying a form of writing, the inline text is not tried against
-/// the reader.
-pub(crate) fn canonical(block: &Block, check: bool) -> String {
+/// A block in the serializer's own style. With `check` off the inline text is
+/// not tried against the reader (the reader itself uses it that way, while it
+/// tries a form of writing).
+pub(crate) fn canonical(block: &Block, check: bool, defined: &Defined) -> String {
+    let labels = defined.labels(block.rev() != 0);
     let block = &*tidy(block);
     match block.kind() {
-        BlockKind::Paragraph => inline(block, false, check),
+        BlockKind::Paragraph => inline(block, false, check, labels),
         BlockKind::Heading(level) => {
             let text = Block::from_parts(
                 block.id,
@@ -354,23 +380,23 @@ pub(crate) fn canonical(block: &Block, check: bool) -> String {
             format!(
                 "{} {}",
                 "#".repeat(usize::from(level)),
-                inline(&text, true, check)
+                inline(&text, true, check, labels)
             )
         }
-        BlockKind::Blockquote => inline(block, false, check)
+        BlockKind::Blockquote => inline(block, false, check, labels)
             .split('\n')
             .map(|line| format!("> {line}"))
             .collect::<Vec<_>>()
             .join("\n"),
         BlockKind::SceneDivider => "---".to_owned(),
         BlockKind::RawPassthrough => block.text().to_owned(),
-        BlockKind::ListItem { .. } => list(std::slice::from_ref(block), check),
+        BlockKind::ListItem { .. } => list(std::slice::from_ref(block), check, defined),
     }
 }
 
 /// A run of list items in canonical form. A nested item is indented to the
 /// text of the item above it.
-pub(crate) fn list(items: &[Block], check: bool) -> String {
+pub(crate) fn list(items: &[Block], check: bool, defined: &Defined) -> String {
     let mut content_columns: Vec<usize> = Vec::new();
     let mut numbers: Vec<Option<u64>> = Vec::new();
     let mut kinds: Vec<Option<bool>> = Vec::new();
@@ -384,6 +410,7 @@ pub(crate) fn list(items: &[Block], check: bool) -> String {
         else {
             continue;
         };
+        let labels = defined.labels(item.rev() != 0);
         let item = &*tidy(item);
         let depth = usize::from(depth).min(content_columns.len());
         if depth == 0
@@ -431,7 +458,7 @@ pub(crate) fn list(items: &[Block], check: bool) -> String {
             "- ".to_owned()
         };
         let continuation = " ".repeat(base + marker.len());
-        for (number, line) in inline(item, false, check).split('\n').enumerate() {
+        for (number, line) in inline(item, false, check, labels).split('\n').enumerate() {
             if number == 0 {
                 // An item with nothing in it is its marker alone.
                 let marker = if line.is_empty() {
@@ -458,11 +485,27 @@ const DELIMITERS: [(MarkFlags, &str); 3] = [
 /// The block's text with its marks written as Markdown and every symbol that
 /// would start Markdown written with a backslash. Blanks at the edge of a
 /// marked run go outside the delimiters, where Markdown needs them.
-fn inline(block: &Block, heading: bool, check: bool) -> String {
+fn inline(block: &Block, heading: bool, check: bool, labels: &[String]) -> String {
+    inline_within(
+        block,
+        heading,
+        check,
+        labels,
+        &Search::usual_for(block.text().len()),
+    )
+}
+
+/// As `inline`, with the limits of the search for how to write the marks.
+fn inline_within(
+    block: &Block,
+    heading: bool,
+    check: bool,
+    labels: &[String],
+    search: &Search,
+) -> String {
     let all: Vec<Placed> = block.marks().iter().cloned().map(Placed::plain).collect();
-    let out = inline_with_marks(block.text(), &all, heading);
-    // While the reader tries a form of writing it does not try another inside.
-    if !check || super::load::trying() || super::load::reads_back(&out, block, heading) {
+    let out = inline_with_marks(block.text(), &all, heading, labels);
+    if !check || super::load::reads_back(&out, block, heading) {
         return out;
     }
     // A mark cannot always be written where it stands. Its edge moves in past
@@ -473,7 +516,7 @@ fn inline(block: &Block, heading: bool, check: bool) -> String {
     // is the only one lost on that run and the others stay.
     let mut kept: Vec<Placed> = Vec::new();
     for mark in block.marks() {
-        if let Some(fitted) = fit(block, &kept, mark, heading) {
+        if let Some(fitted) = fit(block, &kept, mark, heading, labels) {
             kept.push(fitted);
         }
     }
@@ -483,23 +526,64 @@ fn inline(block: &Block, heading: bool, check: bool) -> String {
     let marks: Vec<Mark> = kept.iter().map(|p| p.mark.clone()).collect();
     let lost = lost_bits(block, &marks);
     if lost > 0
-        && let Some(whole) = marks_as_a_whole(block, heading, lost)
+        && let Some(whole) = marks_as_a_whole(block, heading, lost, labels, search)
     {
         return whole;
     }
-    inline_with_marks(block.text(), &kept, heading)
+    inline_with_marks(block.text(), &kept, heading, labels)
 }
 
-/// The most ways of writing the marks of a block as a whole that are tried.
-const MOST_TRIES: usize = 20_000;
+/// How far the search for a way to write the marks of one block goes. The
+/// reader is asked about one way after the other; when the ways asked about
+/// are as many as `most_tries` the search ends with the best way found so far
+/// and, when it has none, the marks are written the way they were fitted one
+/// by one, each against the marks before it. Nothing but a mark can be lost
+/// that way, and the text is written whole and reads back as written.
+struct Search {
+    /// The most ways asked about for the marks of one block.
+    most_tries: usize,
+    /// The most orders of delimiters tried for one choice of marks.
+    most_orders: usize,
+    /// The ways asked about so far.
+    tries: std::cell::Cell<usize>,
+}
+
+impl Search {
+    /// The usual limits for a block of `length` bytes: each way asked about
+    /// costs a read of the whole block, so a long block gets fewer ways than a
+    /// short one, and the time a block can take is about the same.
+    fn usual_for(length: usize) -> Self {
+        Self::within((600_000 / (length + 16)).clamp(500, 30_000), 4096)
+    }
+
+    fn within(most_tries: usize, most_orders: usize) -> Self {
+        Self {
+            most_tries,
+            most_orders,
+            tries: std::cell::Cell::new(0),
+        }
+    }
+
+    /// Counts one more way asked about, and whether it may be.
+    fn one_more(&self) -> bool {
+        self.tries.set(self.tries.get() + 1);
+        self.tries.get() <= self.most_tries
+    }
+}
 
 /// How many flags the characters of the block lose when it has `marks` and
 /// not the marks it has.
 fn lost_bits(block: &Block, marks: &[Mark]) -> usize {
+    lost_among(block.text(), block.marks(), marks)
+}
+
+/// How many flags the characters of `text` lose when it has `marks` and not
+/// the `original` ones.
+fn lost_among(text: &str, original: &[Mark], marks: &[Mark]) -> usize {
     let mut lost = 0;
-    for mark in block.marks() {
+    for mark in original {
         for at in mark.range.clone() {
-            if !block.text().is_char_boundary(at) {
+            if !text.is_char_boundary(at) {
                 continue;
             }
             let kept = marks
@@ -519,7 +603,13 @@ fn lost_bits(block: &Block, marks: &[Mark]) -> usize {
 /// order chosen with the ones it touches in view, with as few flags left out
 /// as can be and the least important ones first: the way that reads back and
 /// loses less than `than`. `None` when there is none.
-fn marks_as_a_whole(block: &Block, heading: bool, than: usize) -> Option<String> {
+fn marks_as_a_whole(
+    block: &Block,
+    heading: bool,
+    than: usize,
+    labels: &[String],
+    search: &Search,
+) -> Option<String> {
     // Marks that touch go together; the others do not change how a mark can be
     // written, and are settled one group after another.
     let marks = block.marks();
@@ -537,20 +627,31 @@ fn marks_as_a_whole(block: &Block, heading: bool, than: usize) -> Option<String>
         }
     }
     let mut decided: Vec<Placed> = Vec::new();
+    // What the groups so far lose; the whole has to lose less than `than`.
+    let mut spent = 0;
     for group in &groups {
-        decided.extend(the_best_way_to_write(block, heading, &decided, group)?);
+        let room = (than - 1).checked_sub(spent)?;
+        let ways = the_best_way_to_write(block, heading, &decided, group, labels, search, room)?;
+        let kept: Vec<Mark> = ways.iter().map(|p| p.mark.clone()).collect();
+        spent += lost_among(block.text(), group, &kept);
+        decided.extend(ways);
     }
     let chosen: Vec<Mark> = decided.iter().map(|p| p.mark.clone()).collect();
-    (lost_bits(block, &chosen) < than).then(|| inline_with_marks(block.text(), &decided, heading))
+    (lost_bits(block, &chosen) < than)
+        .then(|| inline_with_marks(block.text(), &decided, heading, labels))
 }
 
 /// How `group`, marks that touch, is written after the marks `decided`: the
-/// first way that reads back, with the least left out.
+/// first way that reads back, with the least left out, and no more than `room`
+/// flags of characters left out; `None` when there is none.
 fn the_best_way_to_write(
     block: &Block,
     heading: bool,
     decided: &[Placed],
     group: &[Mark],
+    labels: &[String],
+    search: &Search,
+    room: usize,
 ) -> Option<Vec<Placed>> {
     // Every flag of every mark: the mark it is on and its place in DELIMITERS.
     let mut pairs: Vec<(usize, usize)> = Vec::new();
@@ -566,14 +667,19 @@ fn the_best_way_to_write(
         MarkFlags::ITALIC => 2,
         _ => 1,
     };
-    // The sets of flags to leave out: none, then one, two and three.
+    // The sets of flags to leave out: none, then those that lose the fewest
+    // characters their flag, the least important flags first.
     let many = pairs.len().min(16);
+    let cost = |at: usize| {
+        let text = block.text();
+        let mark = &group[pairs[at].0];
+        text[mark.range.clone()].chars().count()
+    };
     let mut sets: Vec<Vec<usize>> = vec![Vec::new()];
     for size in 1..=many.min(3) {
-        let mut of_size: Vec<Vec<usize>> = Vec::new();
         let mut pick: Vec<usize> = (0..size).collect();
         loop {
-            of_size.push(pick.clone());
+            sets.push(pick.clone());
             let Some(at) = (0..size).rev().find(|&at| pick[at] != many - size + at) else {
                 break;
             };
@@ -582,11 +688,21 @@ fn the_best_way_to_write(
                 pick[next] = pick[next - 1] + 1;
             }
         }
-        of_size.sort_by_key(|set| set.iter().map(|&at| weight(pairs[at].1)).sum::<usize>());
-        sets.extend(of_size);
     }
-    let mut tries = 0;
+    sets.sort_by_key(|set| {
+        (
+            set.iter().map(|&at| cost(at)).sum::<usize>(),
+            set.iter().map(|&at| weight(pairs[at].1)).sum::<usize>(),
+            set.len(),
+        )
+    });
+    // The way that loses the fewest flags so far, and what it loses.
+    let mut best: Option<(usize, Vec<Placed>)> = None;
     for set in sets {
+        let dropped: usize = set.iter().map(|&at| cost(at)).sum();
+        if dropped > room || best.as_ref().is_some_and(|(lost, _)| dropped >= *lost) {
+            break;
+        }
         let reduced: Vec<Mark> = group
             .iter()
             .enumerate()
@@ -658,19 +774,9 @@ fn the_best_way_to_write(
                 .iter()
                 .map(|mark| orders(&delimiters_of(mark.flags)))
                 .collect();
-            let total = choices
-                .iter()
-                .fold(1usize, |all, options| all.saturating_mul(options.len()));
-            for mut combo in 0..total.min(MOST_ORDERS) {
-                tries += 1;
-                if tries > MOST_TRIES {
-                    return None;
-                }
-                // The last mark changes first.
-                let mut picks = vec![0; choices.len()];
-                for (slot, options) in picks.iter_mut().zip(&choices).rev() {
-                    *slot = combo % options.len();
-                    combo /= options.len();
+            for picks in the_closest_orders_first(&choices, search.most_orders) {
+                if !search.one_more() {
+                    return best.map(|(_, placed)| placed);
                 }
                 let mut placed: Vec<Placed> = decided.to_vec();
                 placed.extend(narrowed_marks.iter().zip(choices.iter().zip(&picks)).map(
@@ -679,21 +785,82 @@ fn the_best_way_to_write(
                         order: options[*pick].clone(),
                     },
                 ));
-                let out = inline_with_marks(block.text(), &placed, heading);
+                let out = inline_with_marks(block.text(), &placed, heading, labels);
                 if super::load::reads_back(&out, &trial, heading) {
-                    return Some(placed.split_off(decided.len()));
+                    let ours = placed.split_off(decided.len());
+                    let kept: Vec<Mark> = ours.iter().map(|p| p.mark.clone()).collect();
+                    let lost = lost_among(block.text(), group, &kept);
+                    if lost == dropped {
+                        // Nothing is lost but what the set leaves out.
+                        return Some(ours);
+                    }
+                    if lost <= room && best.as_ref().is_none_or(|(least, _)| lost < *least) {
+                        best = Some((lost, ours));
+                    }
+                    // The first order that reads is the one for these ranges.
+                    break;
                 }
             }
         }
     }
-    None
+    best.map(|(_, placed)| placed)
 }
-
-/// The most orders of delimiters tried for one set of marks.
-const MOST_ORDERS: usize = 4096;
 
 /// The most ways of narrowing the marks of a block that are tried together.
 const MOST_NARROWINGS: usize = 64;
+
+/// The ways to pick one order for each mark, `choices[mark][order]`, as the
+/// index of the order each mark takes: first every mark in its usual order,
+/// then the ways that change one mark, then two, and so on, at most `most` of
+/// them. What reads back needs few marks in an order of their own, so it is
+/// found among the first.
+fn the_closest_orders_first(choices: &[Vec<Vec<usize>>], most: usize) -> Vec<Vec<usize>> {
+    let marks = choices.len();
+    let mut all: Vec<Vec<usize>> = Vec::new();
+    if most == 0 {
+        return all;
+    }
+    all.push(vec![0; marks]);
+    // The marks that have another order to take.
+    let free: Vec<usize> = (0..marks).filter(|&at| choices[at].len() > 1).collect();
+    for changed in 1..=free.len() {
+        // Every choice of `changed` marks, and every other order of each.
+        let mut chosen: Vec<usize> = (0..changed).collect();
+        loop {
+            let mut next: Vec<usize> = vec![1; changed];
+            loop {
+                let mut picks = vec![0; marks];
+                for (slot, &at) in chosen.iter().enumerate() {
+                    picks[free[at]] = next[slot];
+                }
+                all.push(picks);
+                if all.len() >= most {
+                    return all;
+                }
+                // The next other order, the last mark changing first.
+                let Some(slot) = (0..changed)
+                    .rev()
+                    .find(|&slot| next[slot] + 1 < choices[free[chosen[slot]]].len())
+                else {
+                    break;
+                };
+                next[slot] += 1;
+                next[slot + 1..].fill(1);
+            }
+            let Some(at) = (0..changed)
+                .rev()
+                .find(|&at| chosen[at] != free.len() - changed + at)
+            else {
+                break;
+            };
+            chosen[at] += 1;
+            for later in at + 1..changed {
+                chosen[later] = chosen[later - 1] + 1;
+            }
+        }
+    }
+    all
+}
 
 /// A mark as it is written: the flags it carries, in the order their
 /// delimiters open, the first being the outermost.
@@ -822,7 +989,13 @@ fn narrowed(block: &Block, mark: &Mark) -> Vec<std::ops::Range<usize>> {
 /// moved in past punctuation as little as Markdown needs, its delimiters in an
 /// order that closes, and, only when no order does, with fewer of its flags.
 /// `None` when nothing but punctuation is left of it.
-fn fit(block: &Block, kept: &[Placed], mark: &Mark, heading: bool) -> Option<Placed> {
+fn fit(
+    block: &Block,
+    kept: &[Placed],
+    mark: &Mark,
+    heading: bool,
+    labels: &[String],
+) -> Option<Placed> {
     let text = block.text();
     let ranges = narrowed(block, mark);
     if ranges.is_empty() {
@@ -847,7 +1020,7 @@ fn fit(block: &Block, kept: &[Placed], mark: &Mark, heading: bool) -> Option<Pla
                     text.to_owned(),
                     placed.iter().map(|p| p.mark.clone()).collect(),
                 );
-                let written = inline_with_marks(text, &placed, heading);
+                let written = inline_with_marks(text, &placed, heading, labels);
                 if super::load::reads_back(&written, &trial, heading) {
                     return Some(candidate);
                 }
@@ -857,7 +1030,7 @@ fn fit(block: &Block, kept: &[Placed], mark: &Mark, heading: bool) -> Option<Pla
     None
 }
 
-fn inline_with_marks(text: &str, marks: &[Placed], heading: bool) -> String {
+fn inline_with_marks(text: &str, marks: &[Placed], heading: bool, labels: &[String]) -> String {
     let mut pieces: Vec<(std::ops::Range<usize>, Vec<usize>)> = Vec::new();
     let mut position = 0;
     for Placed {
@@ -899,7 +1072,7 @@ fn inline_with_marks(text: &str, marks: &[Placed], heading: bool) -> String {
             delimiter(&mut out, DELIMITERS[at].1);
             open.push(at);
         }
-        escape(&mut out, text, range, heading);
+        escape(&mut out, text, range, heading, labels);
     }
     for at in open.into_iter().rev() {
         delimiter(&mut out, DELIMITERS[at].1);
@@ -919,7 +1092,13 @@ fn delimiter(out: &mut String, delimiter: &str) {
 
 /// Appends `text[range]`, escaping what Markdown would take for syntax.
 /// `[` and a lone `]` stay as they are: a bracketed word is not a link.
-fn escape(out: &mut String, text: &str, range: std::ops::Range<usize>, heading: bool) {
+fn escape(
+    out: &mut String,
+    text: &str,
+    range: std::ops::Range<usize>,
+    heading: bool,
+    labels: &[String],
+) {
     for (offset, ch) in text[range.clone()].char_indices() {
         let at = range.start + offset;
         let before = text[..at].chars().next_back();
@@ -930,7 +1109,7 @@ fn escape(out: &mut String, text: &str, range: std::ops::Range<usize>, heading: 
         let blank_after = matches!(after, None | Some('\n' | ' ' | '\t'));
         let escaped = match ch {
             '`' | '*' | '~' => true,
-            '[' => opens_defined_label(text, at),
+            '[' => opens_defined_label(text, at, labels),
             '\\' => after.is_none_or(|next| next == '\n' || next.is_ascii_punctuation()),
             '_' => {
                 !(before.is_some_and(char::is_alphanumeric)
@@ -966,4 +1145,166 @@ fn starts_entity(rest: &str) -> bool {
     let rest = rest.strip_prefix('#').unwrap_or(rest);
     let name = rest.chars().take_while(char::is_ascii_alphanumeric).count();
     (1..=32).contains(&name) && rest[name..].starts_with(';')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{BlockId, MarkFlags};
+
+    fn block(text: &str, marks: &[(std::ops::Range<usize>, MarkFlags)]) -> Block {
+        Block::created(
+            BlockId(1),
+            BlockKind::Paragraph,
+            text.to_owned(),
+            marks
+                .iter()
+                .map(|(range, flags)| Mark {
+                    range: range.clone(),
+                    flags: *flags,
+                })
+                .collect(),
+        )
+    }
+
+    fn write_within(block: &Block, search: &Search) -> String {
+        inline_within(block, false, true, &[], search)
+    }
+
+    /// A strike that closes only inside an italic, after a bold and strike.
+    fn needing_a_second_order() -> Block {
+        block(
+            "x.y(z)w",
+            &[
+                (1..2, MarkFlags::BOLD | MarkFlags::STRIKE),
+                (2..3, MarkFlags::ITALIC | MarkFlags::STRIKE),
+            ],
+        )
+    }
+
+    #[test]
+    fn a_block_that_needs_a_second_order_of_delimiters_is_written_with_it() {
+        let search = Search::usual_for(7);
+        assert_eq!(
+            write_within(&needing_a_second_order(), &search),
+            "x~~**.**~~*~~y~~*(z)w"
+        );
+        // Few ways were asked about, far fewer than the limit.
+        assert!(search.tries.get() < 100, "{}", search.tries.get());
+    }
+
+    #[test]
+    fn with_one_order_a_second_order_is_not_found() {
+        let search = Search::within(20_000, 1);
+        assert_eq!(
+            write_within(&needing_a_second_order(), &search),
+            "x~~**.**~~*y*(z)w"
+        );
+    }
+
+    #[test]
+    fn when_the_search_is_out_of_tries_the_marks_are_written_one_by_one() {
+        let block = needing_a_second_order();
+        // With no way to ask about, the marks are the ones fitted one by one:
+        // the bold and strike of the full stop are not carried.
+        let out = write_within(&block, &Search::within(0, 4096));
+        assert_eq!(out, "x.~~*y*~~(z)w");
+        // With a few ways asked about, the search may have a better way or
+        // not; either way the text is whole and nothing is read back that was
+        // not written: no character has a flag it did not have.
+        for most_tries in [0, 1, 2, 3] {
+            let out = write_within(&block, &Search::within(most_tries, 4096));
+            let read = super::super::load::body_blocks(&out);
+            assert_eq!(read.len(), 1, "{most_tries}: {out:?}");
+            assert_eq!(read[0].text(), "x.y(z)w", "{most_tries}: {out:?}");
+            for mark in read[0].marks() {
+                let wanted = block
+                    .marks()
+                    .iter()
+                    .find(|m| m.range.start <= mark.range.start && mark.range.end <= m.range.end)
+                    .map_or(MarkFlags::NONE, |m| m.flags);
+                for (flag, _) in DELIMITERS {
+                    assert!(
+                        !mark.flags.contains(flag) || wanted.contains(flag),
+                        "{most_tries}: {out:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A long word of touching runs of two letters, each with one, two or
+    /// three marks, in an order that never repeats: the most a hand can make
+    /// the search do, since no order of delimiters reads back for all of it
+    /// and every set of flags to leave out is tried.
+    fn a_word_of_many_touching_runs(runs: usize, mut state: u64) -> Block {
+        let mut next = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) as usize
+        };
+        let text: String = ('a'..='z').cycle().take(runs * 2).collect();
+        let mut marks = Vec::new();
+        let mut previous = 0;
+        for run in 0..runs {
+            let mut kind = 1 + next() % 7;
+            if kind == previous {
+                kind = 1 + kind % 7;
+            }
+            previous = kind;
+            let mut flags = MarkFlags::NONE;
+            for (bit, flag) in [MarkFlags::BOLD, MarkFlags::ITALIC, MarkFlags::STRIKE]
+                .into_iter()
+                .enumerate()
+            {
+                if kind & (1 << bit) != 0 {
+                    flags = flags | flag;
+                }
+            }
+            marks.push((run * 2..run * 2 + 2, flags));
+        }
+        block(&text, &marks)
+    }
+
+    #[test]
+    fn the_worst_block_is_written_within_the_limit_with_all_its_text() {
+        let mut reached = 0;
+        for state in [99, 100, 101, 102] {
+            let block = a_word_of_many_touching_runs(36, state);
+            let search = Search::usual_for(block.text().len());
+            let out = write_within(&block, &search);
+            // Never more ways asked about than the limit allows, and one more
+            // that is refused.
+            assert!(
+                search.tries.get() <= search.most_tries + 1,
+                "{} ways asked about",
+                search.tries.get()
+            );
+            reached += usize::from(search.tries.get() > search.most_tries);
+            // The text is whole, and it reads back as one block.
+            let read = super::super::load::body_blocks(&out);
+            assert_eq!(read.len(), 1, "{out:?}");
+            assert_eq!(read[0].text(), block.text());
+            // And what is read back is no more than was written: no character
+            // has a flag it did not have.
+            for mark in read[0].marks() {
+                for at in mark.range.clone() {
+                    let wanted = block
+                        .marks()
+                        .iter()
+                        .find(|m| m.range.contains(&at))
+                        .map_or(MarkFlags::NONE, |m| m.flags);
+                    for (flag, _) in DELIMITERS {
+                        assert!(
+                            !mark.flags.contains(flag) || wanted.contains(flag),
+                            "{out:?}"
+                        );
+                    }
+                }
+            }
+        }
+        // The limit is what ended the search for at least one of them.
+        assert!(reached > 0);
+    }
 }

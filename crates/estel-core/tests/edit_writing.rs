@@ -620,6 +620,35 @@ fn a_text_that_needs_two_rounds_is_written_as_the_last_one_and_settles() {
 }
 
 #[test]
+fn a_text_that_needs_more_rounds_than_it_is_given_says_it_did_not_settle() {
+    let source = "[r]: http://x\n    code\na";
+    let scene = SceneDoc {
+        frontmatter: None,
+        blocks: vec![block(0, BlockKind::RawPassthrough, source)],
+    };
+    // One round is not enough: the text is the one of the last round, and it
+    // is not the text a second save writes.
+    let short = scene.to_markdown_report_within(1).unwrap();
+    assert!(!short.settled);
+    assert_eq!(short.rounds, 1);
+    let next = report(SceneDoc::parse(&short.text).unwrap().blocks);
+    assert_ne!(next.text, short.text);
+    // Two are, and then no round is left over to write.
+    let enough = scene.to_markdown_report_within(2).unwrap();
+    assert!(enough.settled);
+    assert_eq!(enough.rounds, 2);
+    assert_eq!(enough.text, next.text);
+    // A scene that needs no round is settled with none allowed.
+    let plain = SceneDoc {
+        frontmatter: None,
+        blocks: vec![block(0, BlockKind::Paragraph, "a")],
+    };
+    let none = plain.to_markdown_report_within(0).unwrap();
+    assert!(none.settled);
+    assert_eq!(none.rounds, 0);
+}
+
+#[test]
 fn an_unedited_scene_and_a_scene_edited_in_ordinary_blocks_are_written_in_one_pass() {
     let file = "# Title\n\nA paragraph with *marks*.\n\n- a\n- b\n\n```\ncode\n```\n";
     let scene = SceneDoc::parse(file).unwrap();
@@ -690,4 +719,366 @@ fn an_item_with_an_escaped_label_in_a_file_with_definitions_stays_an_item() {
         block(1, BlockKind::RawPassthrough, "[]: http://example.com"),
     ]);
     assert!(file.starts_with("- [ ] open\n"), "{file:?}");
+}
+
+const HEAD: &str = "---\nid: 0194e0d5-0000-7000-8000-000000000001\ntitle: T\n---\n\n";
+
+/// The scene file of `body`, read, with the text of the block whose text is
+/// `at` replaced by `with`, and written.
+fn saved_after_editing(body: &str, at: &str, with: &str) -> String {
+    let mut scene = SceneDoc::parse(&format!("{HEAD}{body}")).unwrap();
+    let block = scene
+        .blocks
+        .iter_mut()
+        .find(|block| block.text() == at)
+        .unwrap_or_else(|| panic!("no block {at:?}"));
+    block.set_text(with, Vec::new());
+    scene.to_markdown().unwrap()
+}
+
+#[test]
+fn a_line_in_a_code_block_that_looks_like_a_definition_defines_nothing() {
+    // The two paragraphs are not edited, so they are written byte for byte.
+    let body = "Text with [ref] bracket\n\n```\n[ref]: http://example.com\n```\n\n[ref] at start\n\nother\n";
+    assert_eq!(
+        saved_after_editing(body, "other", "other words"),
+        format!("{HEAD}{}", body.replace("other\n", "other words\n"))
+    );
+}
+
+#[test]
+fn a_definition_that_is_not_one_for_the_reader_leaves_bracketed_words_alone() {
+    let body = "[ref] at start\n\n[ref]:\n\nText with [ref] bracket\n\nother\n";
+    assert_eq!(
+        saved_after_editing(body, "other", "other words"),
+        format!("{HEAD}{}", body.replace("other\n", "other words\n"))
+    );
+}
+
+#[test]
+fn bracketed_paragraphs_next_to_a_real_definition_keep_their_bytes_when_another_block_is_edited() {
+    // The file defines `[ref]`, so the two paragraphs read as links and stay
+    // source text: no backslash goes in front of their brackets.
+    let body = "Text with [ref] bracket\n\n[ref]: http://example.com\n\n[ref] at start\n\nother\n";
+    assert_eq!(
+        saved_after_editing(body, "other", "other words"),
+        format!("{HEAD}{}", body.replace("other\n", "other words\n"))
+    );
+    // And so does a bracketed paragraph that is edited itself nowhere near.
+    let body = "[ref] at start\n\n[ref]: http://example.com\n\nplain\n\nText with [ref] bracket\n";
+    assert_eq!(
+        saved_after_editing(body, "plain", "plain words"),
+        format!("{HEAD}{}", body.replace("plain\n", "plain words\n"))
+    );
+}
+
+#[test]
+fn a_paragraph_typed_with_a_bracketed_word_a_loaded_definition_defines_reads_back_as_typed() {
+    let file = saved_after_editing(
+        "[ref]: http://example.com\n\nother\n",
+        "other",
+        "see [ref] there",
+    );
+    assert_eq!(
+        file,
+        format!("{HEAD}[ref]: http://example.com\n\nsee \\[ref] there\n")
+    );
+    let reread = SceneDoc::parse(&file).unwrap();
+    assert_eq!(reread.blocks[1].kind(), BlockKind::Paragraph);
+    assert_eq!(reread.blocks[1].text(), "see [ref] there");
+}
+
+#[test]
+fn a_paragraph_that_was_not_edited_keeps_its_bytes_when_a_definition_is_typed_elsewhere() {
+    let mut scene = SceneDoc::parse(&format!("{HEAD}plain [ref] text\n\nother\n")).unwrap();
+    scene.blocks[1] = block(7, BlockKind::RawPassthrough, "[ref]: http://example.com");
+    let file = scene.to_markdown().unwrap();
+    assert_eq!(
+        file,
+        format!("{HEAD}plain [ref] text\n\n[ref]: http://example.com\n")
+    );
+    // Read again, the file reads that paragraph as a link and keeps it as
+    // source text: the same bytes, and nothing lost.
+    assert_eq!(
+        save(SceneDoc::parse(&file).unwrap().blocks),
+        file[HEAD.len()..]
+    );
+}
+
+#[test]
+fn a_paragraph_that_was_not_edited_keeps_its_bytes_when_the_definition_is_deleted() {
+    let body = "\\[ref] x\n\n[ref]: http://example.com\n\nother\n";
+    let mut scene = SceneDoc::parse(&format!("{HEAD}{body}")).unwrap();
+    assert_eq!(scene.blocks[0].kind(), BlockKind::Paragraph);
+    scene.blocks.remove(1);
+    assert_eq!(
+        scene.to_markdown().unwrap(),
+        format!("{HEAD}\\[ref] x\n\nother\n")
+    );
+}
+
+fn kinds_read(file: &str) -> Vec<String> {
+    SceneDoc::parse(file)
+        .unwrap()
+        .blocks
+        .iter()
+        .map(|b| match b.kind() {
+            BlockKind::ListItem { ordered: true, .. } => "numbered".to_owned(),
+            BlockKind::ListItem { .. } => "bullet".to_owned(),
+            BlockKind::RawPassthrough => "source".to_owned(),
+            other => format!("{other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn a_list_straight_after_a_list_that_was_source_text_is_source_text_too() {
+    // The first list is not written the way the writer writes lists (a star),
+    // so it stays source text; the one after it is written the writer's way
+    // but follows a list straight, and the writer would run the two together
+    // if it turned this one into items.
+    assert_eq!(kinds_read("* a\n* b\n\n- c\n- d\n"), ["source", "source"]);
+    assert_eq!(
+        kinds_read("1) a\n2) b\n\n1. c\n2. d\n"),
+        ["source", "source"]
+    );
+}
+
+#[test]
+fn a_list_straight_after_a_list_of_the_same_kind_is_source_text() {
+    assert_eq!(
+        kinds_read("- a\n- b\n\n+ c\n+ d\n"),
+        ["bullet", "bullet", "source"]
+    );
+    assert_eq!(
+        kinds_read("1. a\n2. b\n\n1) c\n2) d\n"),
+        ["numbered", "numbered", "source"]
+    );
+}
+
+#[test]
+fn a_list_of_the_other_kind_straight_after_a_list_is_a_list_of_its_own() {
+    assert_eq!(
+        kinds_read("- a\n- b\n\n1. c\n2. d\n"),
+        ["bullet", "bullet", "numbered", "numbered"]
+    );
+    assert_eq!(
+        kinds_read("1. a\n2. b\n\n- c\n"),
+        ["numbered", "numbered", "bullet"]
+    );
+}
+
+#[test]
+fn a_list_whose_marks_need_the_reader_to_be_written_is_still_a_list() {
+    // Bold across a full stop that Markdown refuses to close after: the way
+    // this is written is the one the writer finds with the reader, and a list
+    // in that form is items, not source text.
+    for file in ["- ***ac**.*\n", "- ***a**.*.\n"] {
+        assert_eq!(kinds_read(file), ["bullet"], "{file:?}");
+        assert_eq!(save(SceneDoc::parse(file).unwrap().blocks), file);
+    }
+}
+
+// Marks inside a word, each case with the exact bytes and what reads back.
+
+#[test]
+fn italic_and_strike_on_the_start_of_a_word_keep_the_italic() {
+    let file = save(vec![marked("quoted", &[(0..3, "is")])]);
+    assert_eq!(file, "*quo*ted\n");
+    assert_eq!(letters(&file), "qi|ui|oi|t|e|d|");
+}
+
+#[test]
+fn bold_and_strike_on_the_start_of_a_word_keep_the_bold() {
+    let file = save(vec![marked("abcdefghij", &[(0..3, "bs")])]);
+    assert_eq!(file, "**abc**defghij\n");
+    assert_eq!(letters(&file), "ab|bb|cb|d|e|f|g|h|i|j|");
+}
+
+#[test]
+fn bold_and_strike_in_the_middle_of_a_word_keep_the_bold() {
+    let file = save(vec![marked("abcdefghij", &[(3..6, "bs")])]);
+    assert_eq!(file, "abc**def**ghij\n");
+    assert_eq!(letters(&file), "a|b|c|db|eb|fb|g|h|i|j|");
+}
+
+#[test]
+fn all_three_marks_in_the_middle_of_a_word_keep_bold_and_italic() {
+    let file = save(vec![marked("abcdefghij", &[(3..6, "bis")])]);
+    assert_eq!(file, "abc***def***ghij\n");
+    assert_eq!(letters(&file), "a|b|c|dbi|ebi|fbi|g|h|i|j|");
+}
+
+#[test]
+fn bold_and_strike_at_the_end_of_a_word_keep_both() {
+    // The strike can close at the end of the word, after the bold.
+    let file = save(vec![marked("abcdefghij", &[(7..10, "bs")])]);
+    assert_eq!(file, "abcdefg~~**hij**~~\n");
+    assert_eq!(letters(&file), "a|b|c|d|e|f|g|hbs|ibs|jbs|");
+}
+
+#[test]
+fn bold_and_strike_then_italic_and_strike_keep_what_can_be_closed() {
+    // The strike of the first run closes between the two runs; the strike of
+    // the second has nothing to close before a letter.
+    let file = save(vec![marked("abcdefghij", &[(0..3, "bs"), (3..6, "is")])]);
+    assert_eq!(file, "~~**abc**~~*def*ghij\n");
+    assert_eq!(letters(&file), "abs|bbs|cbs|di|ei|fi|g|h|i|j|");
+}
+
+#[test]
+fn overlapping_bold_and_italic_lose_the_italic_that_no_delimiters_can_carry() {
+    // Bold over 0 to 6 and italic over 3 to 9. The only text that reads back
+    // with all of it needs runs of delimiters longer than the marks have, and
+    // the writer does not write those: the italic of `ghi` goes, the rest
+    // stays.
+    let file = save(vec![marked(
+        "abcdefghij",
+        &[(0..3, "b"), (3..6, "bi"), (6..9, "i")],
+    )]);
+    assert_eq!(file, "**abc*def***ghij\n");
+    assert_eq!(letters(&file), "ab|bb|cb|dbi|ebi|fbi|g|h|i|j|");
+    assert!(!file.contains("****"), "{file:?}");
+}
+
+#[test]
+fn the_writer_never_writes_more_delimiters_than_marks_have() {
+    // A block with a hand's worth of touching marks: no run of delimiters is
+    // longer than the delimiters of the marks that meet there.
+    let file = save(vec![marked(
+        "abcdefghij",
+        &[
+            (0..2, "bs"),
+            (2..4, "is"),
+            (4..6, "bi"),
+            (6..8, "s"),
+            (8..10, "bis"),
+        ],
+    )]);
+    let longest = file
+        .split(|ch| ch != '*' && ch != '~')
+        .map(str::len)
+        .max()
+        .unwrap();
+    assert!(longest <= 6, "{file:?}");
+    // Every letter is in the file in its order.
+    let word: String = file.chars().filter(char::is_ascii_alphabetic).collect();
+    assert_eq!(word, "abcdefghij");
+}
+
+// Edited source text next to a list: every character of it is kept, and the
+// digits and markers of the list and of the source are all still in the file.
+
+fn count(file: &str, ch: char) -> usize {
+    file.matches(ch).count()
+}
+
+#[test]
+fn a_numbered_list_typed_after_bullets_keeps_its_numbers() {
+    let file = save(vec![
+        bullet(0, 0, 0, "a"),
+        bullet(1, 1, 0, "b"),
+        block(2, BlockKind::RawPassthrough, "2. two\n3. three"),
+        block(3, BlockKind::Paragraph, "after"),
+    ]);
+    assert_eq!(file, "- a\n- b\n\n2. two\n3. three\n\nafter\n");
+    // The digits 2 and 3 and the two markers of numbers are all there.
+    assert_eq!((count(&file, '2'), count(&file, '3')), (1, 1));
+    assert_eq!(count(&file, '.'), 2);
+    assert_eq!(
+        kinds_and_texts(&file)
+            .iter()
+            .map(|(_, text)| text.as_str())
+            .collect::<Vec<_>>(),
+        ["a", "b", "two", "three", "after"]
+    );
+}
+
+#[test]
+fn source_text_with_a_closing_bracket_marker_stays_between_two_items() {
+    let file = save(vec![
+        bullet(0, 0, 0, "a"),
+        block(1, BlockKind::RawPassthrough, "1) x\n2) y"),
+        bullet(2, 0, 0, "b"),
+    ]);
+    assert_eq!(file, "- a\n\n1) x\n2) y\n\n- b\n");
+    assert_eq!((count(&file, ')'), count(&file, '-')), (2, 2));
+    let back = SceneDoc::parse(&file).unwrap();
+    let source: Vec<&str> = back.blocks.iter().map(Block::text).collect();
+    // The item after the source text reads as source text, with its marker.
+    assert_eq!(source, ["a", "1) x\n2) y", "- b"]);
+}
+
+#[test]
+fn an_indented_line_typed_after_a_list_goes_on_with_the_list() {
+    let file = save(vec![
+        bullet(0, 0, 0, "a"),
+        block(1, BlockKind::RawPassthrough, "  indented"),
+        block(2, BlockKind::Paragraph, "after"),
+    ]);
+    assert_eq!(file, "- a\n\n  indented\n\nafter\n");
+    assert_eq!(count(&file, '-'), 1);
+    let back = SceneDoc::parse(&file).unwrap();
+    let texts: Vec<&str> = back.blocks.iter().map(Block::text).collect();
+    assert_eq!(texts, ["- a\n\n  indented", "after"]);
+}
+
+#[test]
+fn star_lists_typed_one_after_another_keep_every_star() {
+    let file = save(vec![
+        bullet(0, 0, 0, "a"),
+        block(1, BlockKind::RawPassthrough, "* c\n* d"),
+        block(2, BlockKind::RawPassthrough, "* e"),
+    ]);
+    assert_eq!(file, "- a\n\n* c\n* d\n\n* e\n");
+    assert_eq!((count(&file, '*'), count(&file, '-')), (3, 1));
+}
+
+// A blank line where edited source text now reads as more than one block.
+
+#[test]
+fn source_text_that_reads_as_two_blocks_after_an_edit_gets_a_blank_line_between() {
+    // `* c` and `* d` with a Y typed in front of the first.
+    let file = save(vec![block(0, BlockKind::RawPassthrough, "Y* c\n* d")]);
+    assert_eq!(file, "Y* c\n\n* d\n");
+    // No character is changed or lost: only the blank line is new.
+    assert_eq!(file.replace("\n\n", "\n"), "Y* c\n* d\n");
+    let back = SceneDoc::parse(&file).unwrap();
+    assert_eq!(back.blocks.len(), 2);
+    assert_eq!(back.blocks[0].text(), "Y* c");
+}
+
+#[test]
+fn no_blank_line_goes_inside_source_text_that_is_still_one_block() {
+    for source in [
+        // A fenced code block.
+        "```\nY* c\n* d\n```",
+        // An HTML block.
+        "<div>\nY* c\n* d\n</div>",
+        // A comment, whatever is inside it.
+        "<!--\nY* c\n\n* d\n-->",
+        // A table.
+        "| a | b |\n|---|---|\n| Y* c | * d |",
+    ] {
+        let file = save(vec![block(0, BlockKind::RawPassthrough, source)]);
+        assert_eq!(file, format!("{source}\n"), "{source:?}");
+        assert_eq!(
+            SceneDoc::parse(&file).unwrap().blocks.len(),
+            1,
+            "{source:?}"
+        );
+    }
+}
+
+#[test]
+fn a_mark_that_needs_the_delimiters_in_the_other_order_is_carried_by_it() {
+    // The strike of `y` closes only inside the italic: `*~~y~~*`. The first
+    // order of its delimiters, `~~*y*~~`, does not read back, so the second
+    // order is tried; and the bold and strike of the full stop go before it.
+    let file = save(vec![marked("x.y(z)w", &[(1..2, "bs"), (2..3, "is")])]);
+    assert_eq!(file, "x~~**.**~~*~~y~~*(z)w\n");
+    assert_eq!(letters(&file), "x|.bs|yis|(|z|)|w|");
+    let file = save(vec![marked("x.y(z)w", &[(1..2, "is"), (2..3, "bs")])]);
+    assert_eq!(file, "x~~*.*~~**~~y~~**(z)w\n");
+    assert_eq!(letters(&file), "x|.is|ybs|(|z|)|w|");
 }

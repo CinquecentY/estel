@@ -268,6 +268,10 @@ pub struct Written {
 }
 
 impl SceneDoc {
+    /// How many more times than once the text is written at most, each time
+    /// from what a reader makes of the text before.
+    pub const MOST_ROUNDS: usize = markdown::write::MOST_ROUNDS;
+
     /// Reads a scene file's text. Fails only for a file whose frontmatter is
     /// damaged; such a file must not be written.
     pub fn parse(raw: &str) -> Result<Self, SceneError> {
@@ -276,14 +280,19 @@ impl SceneDoc {
 
     /// The text to write to the scene's file.
     pub fn to_markdown(&self) -> Result<String, SceneError> {
-        Ok(markdown::write::document(self)?.text)
+        Ok(markdown::write::document(self, Self::MOST_ROUNDS)?.text)
     }
 
     /// The text to write, and how it came about: how many more times the
     /// text was written and read to make it the text a second save writes,
     /// and whether it got there.
     pub fn to_markdown_report(&self) -> Result<Written, SceneError> {
-        markdown::write::document(self)
+        markdown::write::document(self, Self::MOST_ROUNDS)
+    }
+
+    /// As `to_markdown_report`, with at most `rounds` more rounds of writing.
+    pub fn to_markdown_report_within(&self, rounds: usize) -> Result<Written, SceneError> {
+        markdown::write::document(self, rounds)
     }
 
     /// The scene's `id` from its frontmatter, if it has one.
