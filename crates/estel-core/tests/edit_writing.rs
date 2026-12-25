@@ -90,18 +90,78 @@ fn list_items_are_numbered_the_way_a_reader_numbers_them() {
     assert_eq!(file, "4. four\n5. five\n6. six\n");
 }
 
-#[test]
-fn a_mark_that_markdown_cannot_carry_is_left_out_and_the_words_stay() {
+/// A paragraph whose text has `bold` marked.
+fn bold(text: &str, bold: std::ops::Range<usize>) -> Block {
     use estel_core::{Mark, MarkFlags};
-    let mut text = block(0, BlockKind::Paragraph, "x");
-    text.set_text(
-        "a bold]word",
+    let mut paragraph = block(0, BlockKind::Paragraph, "x");
+    paragraph.set_text(
+        text,
         vec![Mark {
-            range: 2..7,
+            range: bold,
             flags: MarkFlags::BOLD,
         }],
     );
-    let file = save(vec![text]);
-    let back = SceneDoc::parse(&file).unwrap();
-    assert_eq!(back.blocks[0].text(), "a bold]word");
+    paragraph
+}
+
+/// The bold text of a paragraph, as the file reads back.
+fn bold_after_reload(file: &str) -> String {
+    use estel_core::MarkFlags;
+    let back = SceneDoc::parse(file).unwrap();
+    let paragraph = &back.blocks[0];
+    paragraph
+        .marks()
+        .iter()
+        .filter(|mark| mark.flags.contains(MarkFlags::BOLD))
+        .map(|mark| &paragraph.text()[mark.range.clone()])
+        .collect()
+}
+
+#[test]
+fn bold_that_ends_in_punctuation_before_a_letter_keeps_its_letters_bold() {
+    let file = save(vec![bold("Wait!Then", 0..5)]);
+    assert_eq!(file, "**Wait**!Then\n");
+    assert_eq!(bold_after_reload(&file), "Wait");
+}
+
+#[test]
+fn bold_that_starts_in_punctuation_after_a_letter_moves_only_its_start() {
+    let file = save(vec![bold("x(note)", 1..7)]);
+    assert_eq!(file, "x(**note)**\n");
+    assert_eq!(bold_after_reload(&file), "note)");
+}
+
+#[test]
+fn bold_in_brackets_between_letters_moves_both_edges() {
+    let file = save(vec![bold("x(note)y", 1..7)]);
+    assert_eq!(file, "x(**note**)y\n");
+    assert_eq!(bold_after_reload(&file), "note");
+}
+
+#[test]
+fn bold_in_brackets_before_a_letter_moves_only_as_far_as_it_must() {
+    let file = save(vec![bold("(note)x", 0..6)]);
+    assert_eq!(file, "**(note**)x\n");
+    assert_eq!(bold_after_reload(&file), "(note");
+}
+
+#[test]
+fn bold_in_quotes_before_a_letter_moves_only_as_far_as_it_must() {
+    let file = save(vec![bold("He said \"stop\"now", 8..14)]);
+    assert_eq!(file, "He said **\"stop**\"now\n");
+    assert_eq!(bold_after_reload(&file), "\"stop");
+}
+
+#[test]
+fn bold_that_is_nothing_but_punctuation_inside_a_word_is_lost() {
+    let file = save(vec![bold("a!!b", 1..3)]);
+    assert_eq!(file, "a!!b\n");
+    assert_eq!(bold_after_reload(&file), "");
+}
+
+#[test]
+fn a_backslash_in_the_text_before_a_mark_does_not_escape_its_delimiter() {
+    let file = save(vec![bold("a\\b", 2..3)]);
+    assert_eq!(bold_after_reload(&file), "b");
+    assert_eq!(SceneDoc::parse(&file).unwrap().blocks[0].text(), "a\\b");
 }

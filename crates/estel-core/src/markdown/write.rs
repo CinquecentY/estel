@@ -242,22 +242,82 @@ fn inline(block: &Block, heading: bool, check: bool) -> String {
     if !check || super::load::reads_back(&out, block, heading) {
         return out;
     }
-    // Some marks cannot be written in Markdown, such as bold text that ends in
-    // a bracket and goes on in a word. The words matter more than the style,
-    // so a mark that cannot be read back is left out and the others stay.
+    // A mark cannot always be written where it stands: bold that ends in a
+    // bracket and goes on in a word cannot be closed there. The mark is kept
+    // and its edge moves in past the punctuation that is in the way, as far as
+    // needed and no further.
     let with = |marks: Vec<Mark>| {
         Block::from_parts(block.id, block.kind(), block.text().to_owned(), marks)
     };
     let mut kept: Vec<Mark> = Vec::new();
     for mark in block.marks() {
-        let mut trial = kept.clone();
-        trial.push(mark.clone());
-        let candidate = with(trial.clone());
-        if super::load::reads_back(&inline_with_marks(&candidate, heading), &candidate, heading) {
-            kept = trial;
+        if let Some(fitted) = fit(block, &kept, mark, heading) {
+            kept.push(fitted);
         }
     }
     inline_with_marks(&with(kept), heading)
+}
+
+/// Whether the text is made of punctuation and symbols alone: no letter, no
+/// number, no blank.
+fn is_punctuation(text: &str) -> bool {
+    text.chars()
+        .all(|ch| !ch.is_alphanumeric() && !ch.is_whitespace())
+}
+
+/// The mark with its edges moved in past punctuation as little as Markdown
+/// needs to read it back with the marks kept so far, or `None` when nothing
+/// but punctuation is left of it.
+fn fit(block: &Block, kept: &[Mark], mark: &Mark, heading: bool) -> Option<Mark> {
+    let text = block.text();
+    let run = &text[mark.range.clone()];
+    let lead = run.len() - run.trim_start().len();
+    let trail = run.len() - run.trim_end().len();
+    if lead == run.len() {
+        // Blanks only: written as they are, with no delimiter.
+        return Some(mark.clone());
+    }
+    let inner = mark.range.start + lead..mark.range.end - trail;
+    // The clusters of punctuation at either end of the run.
+    let stops: Vec<usize> = {
+        let mut stops = vec![0];
+        stops.extend(crate::text_breaks::grapheme_starts(&text[inner.clone()]));
+        stops.push(inner.len());
+        stops.dedup();
+        stops
+    };
+    let clusters =
+        |from: usize, to: usize| is_punctuation(&text[inner.start + from..inner.start + to]);
+    let leading = stops
+        .windows(2)
+        .take_while(|pair| clusters(pair[0], pair[1]))
+        .count();
+    let trailing = stops
+        .windows(2)
+        .rev()
+        .take_while(|pair| clusters(pair[0], pair[1]))
+        .count();
+    let count = stops.len() - 1;
+    for moved in 0..=(leading + trailing).min(count) {
+        for front in 0..=moved.min(leading) {
+            let back = moved - front;
+            if back > trailing || front + back >= count {
+                continue;
+            }
+            let range = inner.start + stops[front]..inner.start + stops[count - back];
+            let candidate = Mark {
+                range,
+                flags: mark.flags,
+            };
+            let mut marks = kept.to_vec();
+            marks.push(candidate.clone());
+            let trial = Block::from_parts(block.id, block.kind(), text.to_owned(), marks);
+            if super::load::reads_back(&inline_with_marks(&trial, heading), &trial, heading) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
 }
 
 fn inline_with_marks(block: &Block, heading: bool) -> String {
@@ -296,18 +356,28 @@ fn inline_with_marks(block: &Block, heading: bool) -> String {
             .collect();
         let kept = open.iter().zip(&wanted).take_while(|(a, b)| a == b).count();
         for at in open.drain(kept..).rev() {
-            out.push_str(DELIMITERS[at].1);
+            delimiter(&mut out, DELIMITERS[at].1);
         }
         for &at in &wanted[kept..] {
-            out.push_str(DELIMITERS[at].1);
+            delimiter(&mut out, DELIMITERS[at].1);
             open.push(at);
         }
         escape(&mut out, text, range, heading);
     }
     for at in open.into_iter().rev() {
-        out.push_str(DELIMITERS[at].1);
+        delimiter(&mut out, DELIMITERS[at].1);
     }
     out
+}
+
+/// Appends a delimiter. A backslash of the text just before it would escape
+/// its first character, so that one is written as a backslash of its own.
+fn delimiter(out: &mut String, delimiter: &str) {
+    let backslashes = out.chars().rev().take_while(|&ch| ch == '\\').count();
+    if backslashes % 2 == 1 {
+        out.push('\\');
+    }
+    out.push_str(delimiter);
 }
 
 /// Appends `text[range]`, escaping what Markdown would take for syntax.
