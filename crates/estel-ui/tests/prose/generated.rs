@@ -11,10 +11,11 @@ use std::time::Instant;
 use estel_core::{Block, BlockId, BlockKind, grapheme_starts};
 use estel_ui::prose::layout::{BlockLayout, LayoutContext, layout_block};
 use estel_ui::prose::typography::{ParagraphStyle, Typography};
+use estel_ui::prose::wrap::{rows_of, text_to_shape};
 use estel_ui::theme::{Theme, ThemeName};
-use gpui_kit::ShapedLine;
+use gpui_kit::{ShapedLine, WindowTextSystem};
 
-use super::common::{Lcg, text_system};
+use super::common::{Lcg, body_line, text_system};
 
 const SEEDS: [u64; 4] = [1, 2, 3, 4];
 const DOCUMENTS_PER_SEED: usize = 700;
@@ -253,6 +254,50 @@ fn check(
     Ok(())
 }
 
+/// How far each byte of a shaped line pushes the pen, worked out here from the
+/// glyphs of the whole line, which keep their own order and positions whatever
+/// the direction of the text.
+fn pushes(line: &ShapedLine) -> Vec<f32> {
+    let mut by_byte = vec![0.0_f32; line.len() + 1];
+    for (index, advance) in advances(line) {
+        by_byte[index] += advance;
+    }
+    by_byte
+}
+
+/// The rows of one line, cut from its whole shaped line, against the glyphs of
+/// that line: every row is as wide as its bytes push the pen (less the spaces
+/// that hang), and the rows together are as wide as the line. This holds for
+/// text drawn against the order of its bytes, which a piece cut from the line
+/// cannot show.
+fn check_cuts(system: &WindowTextSystem, line: &str, limit: f32) -> Result<(), String> {
+    let shaped = body_line(system, &text_to_shape(line));
+    let pushes = pushes(&shaped);
+    let rows = rows_of(&shaped, line, limit, limit);
+    let mut total = 0.0;
+    for row in &rows {
+        let all: f32 = pushes[row.range.clone()].iter().sum();
+        let hanging = row.range.len() - line[row.range.clone()].trim_end_matches(' ').len();
+        let hanging: f32 = pushes[row.range.end - hanging..row.range.end].iter().sum();
+        if (row.width - (all - hanging)).abs() > 0.05 {
+            return Err(format!(
+                "the row {:?} is reported {} wide but its glyphs take {}",
+                row.range,
+                row.width,
+                all - hanging
+            ));
+        }
+        total += all;
+    }
+    if (total - f32::from(shaped.width())).abs() > 0.05 {
+        return Err(format!(
+            "the rows take {total} together but the line is {} wide",
+            shaped.width()
+        ));
+    }
+    Ok(())
+}
+
 #[test]
 fn generated_text_always_wraps_into_rows_that_tile_fit_and_cut_at_graphemes() {
     let system = text_system();
@@ -294,6 +339,11 @@ fn generated_text_always_wraps_into_rows_that_tile_fit_and_cut_at_graphemes() {
                 panic!(
                     "seed {seed}, document {n}: {wrong}; kind {kind:?}, style {style:?}, column {column}, text {text:?}"
                 );
+            }
+            for line in text.split('\n').filter(|line| !line.is_empty()) {
+                if let Err(wrong) = check_cuts(&system, line, column) {
+                    panic!("seed {seed}, document {n}: {wrong}; column {column}, line {line:?}");
+                }
             }
             documents += 1;
             rows += layout.rows.len();
