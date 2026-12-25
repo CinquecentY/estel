@@ -48,6 +48,12 @@ pub struct Piece {
     /// order of its bytes, and for text that is not, how far right of the
     /// start of the line its leftmost glyph is.
     pub shift: f32,
+    /// Where the piece's glyphs end, in the coordinates of `line` (the same
+    /// ones its glyphs are given in). Read this and not the width of `line`: a
+    /// line that was cut from one drawn against the order of its bytes has no
+    /// width to be read, its text system finds the width of a cut by the order
+    /// of the bytes.
+    pub width: f32,
     /// The shaped text of the piece. Glyph indices start at 0 at the start of
     /// `range`.
     pub line: Rc<ShapedLine>,
@@ -324,6 +330,15 @@ impl Drawn {
         places
     }
 
+    /// Where the glyph at `place` is, from its left edge to its right, in the
+    /// coordinates of a piece whose first glyph is the one at `first` and
+    /// sits at `shift`. Every place a glyph's ink is read, for a line that is
+    /// not drawn in the order of its bytes, is read here.
+    fn ink(&self, place: usize, first: usize, shift: f32) -> Range<f32> {
+        let from = self.starts[place] - self.starts[first] + shift;
+        from..from + self.glyphs[place].1
+    }
+
     /// Which of the bytes a glyph starts at `index` is.
     fn rank(&self, index: usize) -> usize {
         self.clusters.partition_point(|&cluster| cluster < index)
@@ -410,11 +425,10 @@ fn strikes_drawn(
     if struck.is_empty() {
         return Vec::new();
     }
-    let origin = drawn.starts[first];
     let mut strikes: Vec<Range<f32>> = Vec::new();
     let mut previous: Option<usize> = None;
     for &place in places {
-        let (byte, advance) = drawn.glyphs[place];
+        let (byte, _) = drawn.glyphs[place];
         if char_at(source, byte).is_some_and(is_silent) {
             continue;
         }
@@ -422,11 +436,10 @@ fn strikes_drawn(
             previous = None;
             continue;
         }
-        let from = drawn.starts[place] - origin + shift;
-        let to = from + advance;
+        let ink = drawn.ink(place, first, shift);
         match (previous, strikes.last_mut()) {
-            (Some(last), Some(open)) if place == last + 1 => open.end = to,
-            _ => strikes.push(from..to),
+            (Some(last), Some(open)) if place == last + 1 => open.end = ink.end,
+            _ => strikes.push(ink),
         }
         previous = Some(place);
     }
@@ -456,6 +469,8 @@ fn is_silent(c: char) -> bool {
 /// Where the text of a piece is drawn from and the lines through it.
 struct Ink {
     shift: f32,
+    /// Where the glyphs end, when the line cannot say.
+    width: Option<f32>,
     strikes: Vec<Range<f32>>,
 }
 
@@ -481,10 +496,18 @@ fn settle(
     let text = &source[range.clone()];
     let lead = text.len() - text.trim_start_matches(is_silent).len();
     let trail = text.len() - text.trim_end_matches(is_silent).len();
+    // Its glyphs take no room, so it ends where its last glyph is.
     let silent = |line: ShapedLine, range: Range<usize>, x: f32, shift: f32| Piece {
         range,
         x,
         shift,
+        width: line
+            .runs
+            .iter()
+            .flat_map(|run| run.glyphs.iter())
+            .map(|glyph| f32::from(glyph.position.x))
+            .reduce(f32::max)
+            .unwrap_or(0.0),
         strikes: Vec::new(),
         line: Rc::new(line),
     };
@@ -499,11 +522,16 @@ fn settle(
         )];
     }
     let inked = |line: ShapedLine, range: Range<usize>, x: f32| {
-        let Ink { shift, strikes } = core(&line, &range);
+        let Ink {
+            shift,
+            width,
+            strikes,
+        } = core(&line, &range);
         Piece {
             range,
             x,
             shift,
+            width: width.unwrap_or_else(|| f32::from(line.width())),
             strikes,
             line: Rc::new(line),
         }
@@ -583,8 +611,13 @@ fn pieces_of(
             .copied()
             .filter(|&place| range.contains(&drawn.glyphs[place].0))
             .collect();
+        let width = match (within.first(), within.last()) {
+            (Some(&first), Some(&last)) => Some(drawn.ink(last, first, shift).end),
+            _ => None,
+        };
         Ink {
             shift,
+            width,
             strikes: strikes_drawn(drawn, &within, source, shift, struck),
         }
     };
@@ -719,6 +752,7 @@ pub fn rows_of(
                 range: 0..0,
                 x: 0.0,
                 shift: 0.0,
+                width: f32::from(line.width()),
                 strikes: Vec::new(),
                 line: Rc::new(line.clone()),
             }],
@@ -825,6 +859,7 @@ pub fn rows_of(
                 // control that is drawn ahead of it) is moved onto it.
                 None => settle(&piece, from..end, 0.0, source, false, &|line, range| Ink {
                     shift: leftmost(line, usize::MAX).min(0.0),
+                    width: None,
                     strikes: strikes_in_order(line, range.start, struck),
                 }),
             };

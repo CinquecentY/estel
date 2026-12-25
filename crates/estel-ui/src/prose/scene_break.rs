@@ -48,6 +48,7 @@ pub(super) fn layout(ctx: &LayoutContext, body: &Face, gap: f32) -> BlockLayout 
             range: 0..0,
             x: 0.0,
             shift: 0.0,
+            width: f32::from(line.width()),
             strikes: Vec::new(),
             line: Rc::new(line),
         }],

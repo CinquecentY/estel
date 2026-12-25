@@ -202,7 +202,7 @@ impl GlyphPoints {
             .flat_map(|run| run.glyphs.iter())
             .map(|glyph| (glyph.index, f32::from(glyph.position.x) + offset))
             .collect();
-        let width = f32::from(piece.line.width()) + offset;
+        let width = piece.width + offset;
         Self::new(&glyphs, piece.x, width, text)
     }
 
@@ -308,12 +308,14 @@ impl RowPoints {
     }
 
     /// The piece that holds `byte`: the one that starts at or before it and
-    /// ends after it, or the last piece for the end of the row.
+    /// ends after it. For the end of the row (and the spaces that hang off it)
+    /// it is the piece that holds the last bytes, which is the one furthest
+    /// right only where the row's text runs left to right.
     fn piece_of(&self, byte: usize) -> Option<&(Range<usize>, GlyphPoints)> {
         self.pieces
             .iter()
             .find(|(range, _)| range.start <= byte && byte < range.end)
-            .or_else(|| self.pieces.last())
+            .or_else(|| self.pieces.iter().max_by_key(|(range, _)| range.end))
     }
 
     /// Where the caret is drawn at `byte`, from the left edge of the column,

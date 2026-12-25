@@ -125,9 +125,9 @@ fn struck_in(stretches: &[(&str, bool)]) -> Vec<Range<usize>> {
     let text: String = stretches.iter().map(|(part, _)| *part).collect();
     let (start, end) = (range.start + 4, range.end.saturating_sub(6));
     if end > start + 2 && text.is_char_boundary(start) && text.is_char_boundary(end) {
-        vec![start..end]
+        std::iter::once(start..end).collect()
     } else {
-        vec![range]
+        std::iter::once(range).collect()
     }
 }
 
@@ -137,9 +137,7 @@ fn check(stretches: &[(&str, bool)], paragraph_rtl: bool, limit: f32) -> Result<
     let mut direction = vec![false; text.len()];
     let mut at = 0;
     for (part, rtl) in stretches {
-        for byte in at..at + part.len() {
-            direction[byte] = *rtl;
-        }
+        direction[at..at + part.len()].fill(*rtl);
         at += part.len();
     }
     let struck = struck_in(stretches);
