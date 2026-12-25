@@ -11,13 +11,16 @@
 //! 2. a line break at the end of a block;
 //! 3. a block with nothing in it but blanks and line breaks that is not a
 //!    list item (it is not written);
-//! 4. source text that was edited, which is written as it is, every character
-//!    of it, and reads back as the blocks the file makes of it;
+//! 4. source text that was edited is written as typed; where it now reads as
+//!    more than one block, a blank line is put between those blocks; no
+//!    character is changed or lost, and it reads back as the blocks the file
+//!    makes of it;
 //! 5. a mark on a blank character;
 //! 6. a mark on punctuation at the edge of a marked run where Markdown cannot
 //!    open or close it;
 //! 7. a closing line the writer adds to edited source text that would
-//!    otherwise take the blocks after it into itself;
+//!    otherwise take the blocks after it into itself, judged where the text
+//!    stands in the file (an indented fence after a list belongs to the list);
 //! 8. two lists of the same kind with only an empty block between them, which
 //!    read back as one list, an ordered one numbered on (lists of the other
 //!    kind stay two lists, and no item changes between bullet and numbered);
@@ -29,15 +32,26 @@
 //!     blocks between them) may read back as part of that source text, and two
 //!     list-shaped source blocks with only a blank line between them read back
 //!     as one. List-shaped is source text with a list item in it or with an
-//!     indented first line, which goes on with the item before it. Only a run
-//!     of such blocks, never a heading, paragraph, quote, scene break or other
-//!     source text, and what is in the run keeps all its characters in order,
-//!     with nothing added but list markers and escapes;
-//! 11. inside a word, a mark that no order of Markdown delimiters can close
-//!     next to a different mark is lost on that run; the run's other marks
-//!     stay. The test does not trust the writer: for every run that lost a
-//!     mark it tries each order of the delimiters through the real reader and
-//!     fails if one of them carries all the marks the run had.
+//!     indented first line, which goes on with the item before it. Source
+//!     blocks of link reference definitions that stand together read back as
+//!     one block, as they do in any file. Only such a run of blocks, never a
+//!     heading, paragraph, quote, scene break or other source text, and what
+//!     is in the run keeps all its characters in order, with nothing added but
+//!     list markers and escapes;
+//! 11. inside a word, a mark is lost on a run when no order of the marks' own
+//!     delimiters, each written once where its mark starts and once where it
+//!     ends, reads back with it; the run's other marks stay. The writer does
+//!     not write longer runs of delimiters to force a mark through. The test
+//!     does not trust the writer: for every run that lost a mark it tries each
+//!     order of those delimiters through the real reader, with every backslash
+//!     the writer puts in front of a character followed, and fails if one of
+//!     them carries the marks, or if a run needs more orders than it tries
+//!     (the test never passes a loss untried).
+//!
+//! Source text that was not edited keeps every byte of it: after an edit in
+//! one block and a save, every other block of a document read from source text
+//! is the bytes of that source, but for the neighbours that an entry of this
+//! list names.
 //!
 //! Between the file the writer gives and the file it gives again from what that
 //! file reads as, nothing changes but blank lines between blocks and the
@@ -132,6 +146,20 @@ const FRAGMENTS: [&str; 30] = [
     "Text with a [link](http://x) in it",
 ];
 
+/// More pieces that the wider generator also draws: bracketed words next to
+/// something that looks like a link reference definition (a line in a code
+/// block, a line that is not one) and whole words for marks to be put on.
+const MORE_FRAGMENTS: [&str; 8] = [
+    "Text with [ref] bracket",
+    "[ref] at start",
+    "```\n[ref]: http://example.com\n```",
+    "[ref]:",
+    "abcdefghij",
+    "quoted",
+    "  indented after a list",
+    "Some words of a longer line to type in",
+];
+
 /// Frontmatter, now and then.
 const HEAD: [&str; 3] = [
     "",
@@ -182,10 +210,21 @@ const TYPED: [&str; 39] = [
     "|",
 ];
 
-fn document(rng: &mut Rng) -> String {
+fn document(rng: &mut Rng, wide: bool) -> String {
     let mut text = rng.pick(&HEAD).to_owned();
     let count = 1 + rng.below(7);
-    let parts: Vec<&str> = (0..count).map(|_| rng.pick(&FRAGMENTS)).collect();
+    let parts: Vec<&str> = (0..count)
+        .map(|_| {
+            if wide {
+                let at = rng.below(FRAGMENTS.len() + MORE_FRAGMENTS.len());
+                FRAGMENTS
+                    .get(at)
+                    .unwrap_or_else(|| &MORE_FRAGMENTS[at - FRAGMENTS.len()])
+            } else {
+                rng.pick(&FRAGMENTS)
+            }
+        })
+        .collect();
     text.push_str(&parts.join("\n\n"));
     text.push('\n');
     text
@@ -193,6 +232,8 @@ fn document(rng: &mut Rng) -> String {
 
 /// One step of the writer: a key and where the caret or selection was.
 struct Writer {
+    /// Whether the step that puts marks on parts of one word is drawn.
+    wide: bool,
     blocks: Vec<Block>,
     selection: Selection,
     done: Vec<Change>,
@@ -257,7 +298,7 @@ impl Writer {
     }
 
     fn step(&mut self, rng: &mut Rng) -> Result<(), String> {
-        let key = rng.below(21);
+        let key = rng.below(if self.wide { 23 } else { 21 });
         let selection = self.selection;
         self.log = format!(
             "key {key} at {selection:?} in {:?}",
@@ -306,6 +347,7 @@ impl Writer {
                 }
                 return Ok(());
             }
+            21 | 22 => return self.marks_on_one_word(rng),
             _ => {
                 // Move the caret, or select.
                 let head = self.place(rng);
@@ -328,6 +370,85 @@ impl Writer {
             self.apply(edit, structural)?;
             empty_paragraph_leaves_its_neighbour(key, &before, &self.blocks, selection)
                 .map_err(|why| format!("{why}; {}", self.log))?;
+        }
+        Ok(())
+    }
+
+    /// Two or three marks on parts of one word: the same part, parts that
+    /// overlap, parts that touch; each put on by the key that toggles it.
+    fn marks_on_one_word(&mut self, rng: &mut Rng) -> Result<(), String> {
+        let mut words: Vec<(usize, Vec<usize>)> = Vec::new();
+        for (index, block) in self.blocks.iter().enumerate() {
+            if matches!(
+                block.kind(),
+                BlockKind::RawPassthrough | BlockKind::SceneDivider
+            ) {
+                continue;
+            }
+            let text = block.text();
+            let stops = boundaries(text);
+            let mut word: Vec<usize> = Vec::new();
+            for pair in stops.windows(2) {
+                if text[pair[0]..pair[1]].chars().all(char::is_alphanumeric) {
+                    if word.is_empty() {
+                        word.push(pair[0]);
+                    }
+                    word.push(pair[1]);
+                } else {
+                    if word.len() >= 5 {
+                        words.push((index, std::mem::take(&mut word)));
+                    }
+                    word.clear();
+                }
+            }
+            if word.len() >= 5 {
+                words.push((index, word));
+            }
+        }
+        if words.is_empty() {
+            return Ok(());
+        }
+        let (index, stops) = words.swap_remove(rng.below(words.len()));
+        let last = stops.len() - 1;
+        let first = rng.below(last - 1);
+        let first_end = first + 1 + rng.below(last - first - 1);
+        let mut flags = [MarkFlags::BOLD, MarkFlags::ITALIC, MarkFlags::STRIKE];
+        // The order the marks are put on in.
+        for at in (1..3).rev() {
+            flags.swap(at, rng.below(at + 1));
+        }
+        let count = 2 + rng.below(2);
+        for (at, flag) in flags.iter().take(count).enumerate() {
+            let (from, to) = match (at, rng.below(3)) {
+                (0, _) => (first, first_end),
+                // The same part.
+                (_, 0) => (first, first_end),
+                // A part that overlaps the first one and goes past its end.
+                (_, 1) if first_end < last => (
+                    first + rng.below(first_end - first),
+                    first_end + 1 + rng.below(last - first_end),
+                ),
+                // A part that starts where the first one ends, or in the word.
+                _ => {
+                    let from = first_end.min(last - 1);
+                    (from, from + 1 + rng.below(last - from))
+                }
+            };
+            let selection = Selection {
+                anchor: Point {
+                    index,
+                    byte: stops[from],
+                },
+                head: Point {
+                    index,
+                    byte: stops[to],
+                },
+            };
+            self.log = format!("marks on one word: {flag:?} from {from} to {to} in {index}");
+            self.selection = selection;
+            if let Some(edit) = edit::toggle_mark(&self.blocks, selection, *flag) {
+                self.apply(edit, false)?;
+            }
         }
         Ok(())
     }
@@ -657,9 +778,14 @@ const CLOSERS: [&str; 8] = [
     "</textarea>",
 ];
 
-/// Whether a block holding `source` takes a paragraph after it into itself.
-fn takes_in_what_follows(source: &str) -> bool {
-    let read = read_as(&format!("{source}\n\nzz"));
+/// Whether a block holding `source`, written after the text `before`, takes a
+/// paragraph after it into itself.
+fn takes_in_what_follows(before: &str, source: &str) -> bool {
+    let read = if before.is_empty() {
+        read_as(&format!("{source}\n\nzz"))
+    } else {
+        read_as(&format!("{before}\n\n{source}\n\nzz"))
+    };
     !matches!(
         read.last(),
         Some(last) if last.kind() == BlockKind::Paragraph && last.text() == "zz"
@@ -754,7 +880,7 @@ fn expected(blocks: &[Block]) -> Vec<Item> {
     let mut flat: Vec<Item> = Vec::new();
     // Whether an empty block that is not written stands after the last item.
     let mut gap = false;
-    for block in blocks {
+    for (at, block) in blocks.iter().enumerate() {
         let last_is_item = matches!(
             flat.last(),
             Some(Item::Exact(Shape {
@@ -793,7 +919,8 @@ fn expected(blocks: &[Block]) -> Vec<Item> {
             if source.is_empty() {
                 continue;
             }
-            let closes = takes_in_what_follows(&source);
+            let closes =
+                takes_in_what_follows(written(&blocks[..at]).trim_end_matches('\n'), &source);
             if closes {
                 used(7);
             }
@@ -805,6 +932,14 @@ fn expected(blocks: &[Block]) -> Vec<Item> {
             let source = block.text().trim_matches('\n');
             if source.lines().next().is_some_and(starts_a_list) {
                 // What a list reads as depends on the list before it.
+                flat.push(Item::Source {
+                    text: source.to_owned(),
+                    closes: false,
+                });
+            } else if source.contains('[') {
+                // A bracketed word reads as a link, and so as source text, when
+                // a definition anywhere in the file defines it, and as what it
+                // is when none does. The file keeps its bytes either way.
                 flat.push(Item::Source {
                     text: source.to_owned(),
                     closes: false,
@@ -1027,6 +1162,40 @@ fn align(
                     return Some(more);
                 }
             }
+            // Source text of link definitions that stand together read back as
+            // one block (difference 10): all their characters, in order.
+            let run = items
+                .iter()
+                .take_while(|item| matches!(item, Item::Source { text, .. } if is_definition(text)))
+                .count();
+            if is_definition(text) {
+                for length in (2..=run).rev() {
+                    let joined: Vec<&str> = items[..length]
+                        .iter()
+                        .filter_map(|item| match item {
+                            Item::Source { text, .. } => Some(text.as_str()),
+                            Item::Exact(_) => None,
+                        })
+                        .collect();
+                    let joined = joined.join("\n\n");
+                    let closes = matches!(&items[length - 1], Item::Source { closes: true, .. });
+                    for count in 1..=got.len().min(12) {
+                        if is_source(&joined, closes, &got[..count])
+                            && let Some(more) = align(
+                                &items[length..],
+                                &got[count..],
+                                &shapes[count..],
+                                after(count),
+                                far,
+                            )
+                        {
+                            let mut needed = [false; 6];
+                            needed[4] = true;
+                            return Some(merged(needed, more));
+                        }
+                    }
+                }
+            }
             far.note(
                 items.len(),
                 format!("source text {text:?} is not in the blocks {shapes:?}"),
@@ -1074,6 +1243,13 @@ fn align(
     None
 }
 
+/// Whether source text is made of link reference definitions: its first line
+/// is a bracketed label and a colon.
+fn is_definition(text: &str) -> bool {
+    let first = text.trim_start().lines().next().unwrap_or("");
+    first.starts_with('[') && first.contains("]:")
+}
+
 fn shapes_list_shaped(shape: &Shape) -> bool {
     list_shaped(&Item::Exact(shape.clone()))
 }
@@ -1098,7 +1274,11 @@ fn compare(want: &Shape, have: &Shape) -> Result<Needed, String> {
         }
         Ok(false) => Err(format!(
             "marks {lost:?} are lost although an order of delimiters carries them: \
-             reads back as {have:?}, wanted {want:?}"
+             reads back as {have:?}, wanted {want:?}; the block {:?}",
+            want.origin
+                .0
+                .as_ref()
+                .map(|b| (b.kind(), b.text().to_owned(), b.marks().to_vec()))
         )),
         Err(why) => Err(format!("{why}: reads back as {have:?}, wanted {want:?}")),
     }
@@ -1184,11 +1364,8 @@ fn permutations(items: &[&'static str]) -> Vec<Vec<&'static str>> {
 
 /// The text of a block as the writer writes it with no marks, with where
 /// each character of the block starts (before the backslash that goes in front
-/// of it) and ends in it. `None` when the text cannot be followed.
-fn plain_text_positions(block: &Block) -> Option<(String, Vec<(usize, usize)>)> {
-    if block.text().contains('\\') {
-        return None;
-    }
+/// of it) and ends in it. `Err` when the text cannot be followed.
+fn plain_text_positions(block: &Block) -> Result<(String, Vec<(usize, usize)>), String> {
     let kind = match block.kind() {
         BlockKind::ListItem { ordered, index, .. } => BlockKind::ListItem {
             ordered,
@@ -1224,14 +1401,22 @@ fn plain_text_positions(block: &Block) -> Option<(String, Vec<(usize, usize)>)> 
     // The line prefix of the first line.
     if !prefix.is_empty() {
         if !out.starts_with(&prefix) {
-            return None;
+            return Err(format!("the line prefix {prefix:?} is not in {out:?}"));
         }
         index += prefix.chars().count();
     }
     let mut places = Vec::new();
-    for ch in block.text().chars() {
+    let mut chars = block.text().chars().peekable();
+    while let Some(ch) = chars.next() {
+        let after = chars.peek().copied();
         let start = at_char(index);
-        if bytes.get(index) == Some(&'\\') && ch != '\\' {
+        // A backslash that goes in front of a character is the writer's, and
+        // a backslash of the text is written twice when something follows it
+        // that it would escape.
+        let escaped = bytes.get(index) == Some(&'\\')
+            && bytes.get(index + 1) == Some(&ch)
+            && (ch != '\\' || after.is_none_or(|next| next == '\n' || next.is_ascii_punctuation()));
+        if escaped {
             index += 1;
         }
         if bytes.get(index) == Some(&ch) {
@@ -1249,16 +1434,20 @@ fn plain_text_positions(block: &Block) -> Option<(String, Vec<(usize, usize)>)> 
             // Blanks at the edges of a line are not written.
             places.push((start, start));
         } else {
-            return None;
+            return Err(format!("{ch:?} of {:?} is not in {out:?}", block.text()));
         }
     }
-    Some((out, places))
+    Ok((out, places))
 }
+
+/// The most orders of delimiters the oracle goes through for one block. A case
+/// with more fails the test: it is never passed untried.
+const MOST_ORDERS_TRIED: usize = 500_000;
 
 /// Whether some order of delimiters, written through the writer's own
 /// escapes, reads back with the flags `want` on every character that has one.
 /// `emit` is what is written. `None` when it cannot be tried.
-fn some_order_carries(block: &Block, emit: &[u8], want: &[Option<u8>]) -> Option<bool> {
+fn some_order_carries(block: &Block, emit: &[u8], want: &[Option<u8>]) -> Result<bool, String> {
     let (plain, places) = plain_text_positions(block)?;
     let flags = flags_of_chars(block, emit);
     // Pieces of characters with the same flags.
@@ -1287,8 +1476,10 @@ fn some_order_carries(block: &Block, emit: &[u8], want: &[Option<u8>]) -> Option
         })
         .collect();
     let total: usize = choices.iter().map(Vec::len).product();
-    if total > 4096 {
-        return None;
+    if total > MOST_ORDERS_TRIED {
+        return Err(format!(
+            "{total} orders of delimiters are more than the test tries; the generator must not make this"
+        ));
     }
     for mut combo in 0..total {
         // One order for each piece with more than one flag.
@@ -1357,10 +1548,10 @@ fn some_order_carries(block: &Block, emit: &[u8], want: &[Option<u8>]) -> Option
             .zip(want)
             .all(|((_, flags, _), target)| target.is_none_or(|target| *flags == target));
         if ok {
-            return Some(true);
+            return Ok(true);
         }
     }
-    Some(false)
+    Ok(false)
 }
 
 /// Whether a reload lost marks where no order of delimiters could have kept
@@ -1384,10 +1575,7 @@ fn inside_a_word_nothing_closes(
     let check_all: Vec<Option<u8>> = (0..wanted.len())
         .map(|at| if free(at) { None } else { Some(wanted[at]) })
         .collect();
-    let Some(carried) = some_order_carries(block, &wanted, &check_all) else {
-        // Nothing to try it with; the loss is taken as the closed list has it.
-        return Ok(true);
-    };
+    let carried = some_order_carries(block, &wanted, &check_all)?;
     if carried {
         return Ok(false);
     }
@@ -1434,7 +1622,7 @@ fn inside_a_word_nothing_closes(
             let check: Vec<Option<u8>> = (0..emit.len())
                 .map(|at| if free(at) { None } else { Some(emit[at]) })
                 .collect();
-            if some_order_carries(block, &emit, &check) == Some(true) {
+            if some_order_carries(block, &emit, &check)? {
                 return Ok(false);
             }
         }
@@ -1505,9 +1693,103 @@ fn check_normal_form(blocks: &[Block]) -> Result<(), String> {
     Ok(())
 }
 
+/// A document read from source text and saved with no edit is the source: the
+/// lines that hold something are the same, byte for byte, and in the same order.
+/// Only the blank lines between blocks and the frontmatter may be written
+/// otherwise.
+fn an_unedited_save_is_the_source(source: &str, doc: &SceneDoc) -> Result<(), String> {
+    let saved = doc.to_markdown().map_err(|error| error.to_string())?;
+    let body = |text: &str| -> Vec<String> {
+        let text = text.replace("\r\n", "\n");
+        let text = match text.strip_prefix("---\n") {
+            Some(rest) if rest.contains("\n---\n") => rest
+                .split_once("\n---\n")
+                .map_or("", |(_, body)| body)
+                .to_owned(),
+            _ => text,
+        };
+        text.lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    if body(source) == body(&saved) {
+        return Ok(());
+    }
+    Err(format!(
+        "a save with no edit changed lines of the file\nsource {source:?}\nsaved {saved:?}"
+    ))
+}
+
+/// A document read from source text, one block edited, and saved: every other
+/// block is written as the source has it, byte for byte. The edit puts a word
+/// at the end of the text of one block that holds a single line; the only line
+/// of the file that may change is the one of that block (a block read from a
+/// setext heading or with trailing blanks is written in its own form).
+fn one_edit_leaves_the_other_blocks_alone(doc: &SceneDoc, mut rng: Rng) -> Result<(), String> {
+    const WORD: &str = "Qzq";
+    let candidates: Vec<usize> = doc
+        .blocks
+        .iter()
+        .enumerate()
+        .filter(|(_, block)| {
+            !matches!(
+                block.kind(),
+                BlockKind::RawPassthrough | BlockKind::SceneDivider
+            ) && !block.text().is_empty()
+                && !block.text().contains('\n')
+        })
+        .map(|(index, _)| index)
+        .collect();
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    let before = doc.to_markdown().map_err(|error| error.to_string())?;
+    let at = candidates[rng.below(candidates.len())];
+    let mut edited = doc.clone();
+    let text = format!("{}{WORD}", edited.blocks[at].text());
+    let marks = edited.blocks[at].marks().to_vec();
+    edited.blocks[at].set_text(&text, marks);
+    let after = edited.to_markdown().map_err(|error| error.to_string())?;
+    let (old, new): (Vec<&str>, Vec<&str>) =
+        (before.split('\n').collect(), after.split('\n').collect());
+    let same_at_start = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let same_at_end = old[same_at_start..]
+        .iter()
+        .rev()
+        .zip(new[same_at_start..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let changed_old = &old[same_at_start..old.len() - same_at_end];
+    let changed_new = &new[same_at_start..new.len() - same_at_end];
+    let own = matches!(doc.blocks[at].kind(), BlockKind::ListItem { .. });
+    let fine = changed_new.iter().any(|line| line.contains(WORD))
+        && if own {
+            changed_old.len() == 1
+        } else {
+            !changed_old.iter().any(|line| line.trim().is_empty())
+        };
+    if fine {
+        return Ok(());
+    }
+    Err(format!(
+        "editing block {at} ({:?}) changed other lines of the file\nbefore {changed_old:?}\nafter {changed_new:?}\nfile {before:?}",
+        doc.blocks[at].text()
+    ))
+}
+
 fn run(rng: &mut Rng) -> Result<(), String> {
+    run_with(rng, true)
+}
+
+/// A document of the generator as it was when the fixed ones failed.
+fn run_old(rng: &mut Rng) -> Result<(), String> {
+    run_with(rng, false)
+}
+
+fn run_with(rng: &mut Rng, wide: bool) -> Result<(), String> {
     USED.with(|used| used.set([false; 6]));
-    let outcome = generated_document(rng);
+    let outcome = generated_document(rng, wide);
     if outcome.is_ok() {
         USED.with(|used| {
             for (count, used) in NEEDED.iter().zip(used.get()) {
@@ -1518,15 +1800,18 @@ fn run(rng: &mut Rng) -> Result<(), String> {
     outcome
 }
 
-fn generated_document(rng: &mut Rng) -> Result<(), String> {
-    let source = document(rng);
+fn generated_document(rng: &mut Rng, wide: bool) -> Result<(), String> {
+    let source = document(rng, wide);
     // A generated file that is not a scene file (a first line of dashes with no
     // end) is not a case.
     let Ok(doc) = SceneDoc::parse(&source) else {
         return Ok(());
     };
+    an_unedited_save_is_the_source(&source, &doc)?;
+    one_edit_leaves_the_other_blocks_alone(&doc, Rng(rng.0 ^ 0x5DEE_CE66_D1CE_4E5B))?;
     let start = doc.blocks.clone();
     let mut writer = Writer {
+        wide,
         blocks: doc.blocks.clone(),
         selection: Selection::caret(Point { index: 0, byte: 0 }),
         done: Vec::new(),
@@ -1759,7 +2044,7 @@ fn documents_that_failed_before_stay_fixed() {
     let failures: Vec<String> = FIXED_STATES
         .iter()
         .filter_map(|&state| {
-            run(&mut Rng(state))
+            run_old(&mut Rng(state))
                 .err()
                 .map(|why| format!("state {state}: {why}"))
         })
@@ -1806,6 +2091,48 @@ fn one_case() {
         .expect("the state of a failure")
         .parse()
         .expect("a number");
-    let outcome = run(&mut Rng(state));
+    let outcome = if std::env::var("ESTEL_CASE_OLD").is_ok() {
+        run_old(&mut Rng(state))
+    } else {
+        run(&mut Rng(state))
+    };
     println!("{outcome:#?}");
+}
+
+/// The oracle agrees with the hand-written cases of the writing tests: a mark
+/// it calls lost is lost, and one it does not is carried. The second field is
+/// whether some mark is lost for want of delimiters.
+#[test]
+fn the_oracle_tries_what_the_writer_may_write() {
+    use estel_core::Mark;
+    let (b, i, s) = (MarkFlags::BOLD, MarkFlags::ITALIC, MarkFlags::STRIKE);
+    #[allow(clippy::type_complexity)]
+    let cases: Vec<(&str, Vec<(std::ops::Range<usize>, MarkFlags)>, bool)> = vec![
+        ("quoted", vec![(0..3, i | s)], true),
+        ("abcdefghij", vec![(0..3, b | s)], true),
+        ("abcdefghij", vec![(3..6, b | s)], true),
+        ("abcdefghij", vec![(3..6, b | i | s)], true),
+        ("abcdefghij", vec![(7..10, b | s)], false),
+        ("x.y(z)w", vec![(1..2, b | s), (2..3, i | s)], false),
+        ("abcdefghij", vec![(0..3, b | s), (3..6, i | s)], true),
+        // Overlapping bold 0 to 6 and italic 3 to 9: only longer runs of
+        // delimiters than the marks have carry it, and they are not tried.
+        (
+            "abcdefghij",
+            vec![(0..3, b), (3..6, b | i), (6..9, i)],
+            true,
+        ),
+    ];
+    for (text, marks, lost) in cases {
+        let marks = marks
+            .into_iter()
+            .map(|(range, flags)| Mark { range, flags })
+            .collect();
+        let block = Block::created(BlockId(1), BlockKind::Paragraph, text.to_owned(), marks);
+        let file = written(std::slice::from_ref(&block));
+        let back = SceneDoc::parse(&file).unwrap();
+        let needed = compare(&shape(&block), &shape(&back.blocks[0]))
+            .unwrap_or_else(|why| panic!("{file:?}: {why}"));
+        assert_eq!(needed[5], lost, "{file:?}");
+    }
 }
