@@ -540,11 +540,11 @@ fn inline_within(
 /// by one, each against the marks before it. Nothing but a mark can be lost
 /// that way, and the text is written whole and reads back as written.
 struct Search {
-    /// The most ways asked about for the marks of one block.
+    /// The most ways asked about for one group of marks that touch.
     most_tries: usize,
     /// The most orders of delimiters tried for one choice of marks.
     most_orders: usize,
-    /// The ways asked about so far.
+    /// The ways asked about so far for the group of marks being settled.
     tries: std::cell::Cell<usize>,
 }
 
@@ -631,6 +631,9 @@ fn marks_as_a_whole(
     // What the groups so far lose; the whole has to lose less than `than`.
     let mut spent = 0;
     for group in &groups {
+        // Each group has the whole of the tries; one that uses them up does
+        // not leave the next with none.
+        search.tries.set(0);
         let room = (than - 1).checked_sub(spent)?;
         // A group that reads back only with the marks after it in the text
         // keeps the way it was fitted one by one.
@@ -1314,6 +1317,53 @@ mod tests {
             marks.push((run * 2..run * 2 + 2, flags));
         }
         block(&text, &marks)
+    }
+
+    /// The word of many runs, a space, and the block that needs a second
+    /// order: the two are far apart, so they are settled one after the other.
+    fn a_heavy_group_then_a_small_one(runs: usize, state: u64) -> (Block, usize) {
+        let heavy = a_word_of_many_touching_runs(runs, state);
+        let tail = needing_a_second_order();
+        let at = heavy.text().len() + 1;
+        let mut marks: Vec<(std::ops::Range<usize>, MarkFlags)> = heavy
+            .marks()
+            .iter()
+            .map(|m| (m.range.clone(), m.flags))
+            .collect();
+        marks.extend(
+            tail.marks()
+                .iter()
+                .map(|m| (m.range.start + at..m.range.end + at, m.flags)),
+        );
+        (block(&format!("{} {}", heavy.text(), tail.text()), &marks), at)
+    }
+
+    #[test]
+    fn a_group_that_uses_the_whole_search_leaves_the_next_group_its_own() {
+        let (block, at) = a_heavy_group_then_a_small_one(36, 101);
+        // The first group alone uses up the tries.
+        let alone = Search::within(300, 4096);
+        write_within(&a_word_of_many_touching_runs(36, 101), &alone);
+        assert!(alone.tries.get() > 300, "{}", alone.tries.get());
+        let out = write_within(&block, &Search::within(300, 4096));
+        let read = super::super::load::body_blocks(&out);
+        assert_eq!(read.len(), 1, "{out:?}");
+        assert_eq!(read[0].text(), block.text());
+        // The small group at the end is carried whole: bold, italic and
+        // strike where they were.
+        let flags_at = |from: &Block, place: usize| {
+            from.marks()
+                .iter()
+                .find(|m| m.range.contains(&place))
+                .map_or(MarkFlags::NONE, |m| m.flags)
+        };
+        for place in at..block.text().len() {
+            assert_eq!(
+                flags_at(&read[0], place),
+                flags_at(&block, place),
+                "byte {place} of {out:?}"
+            );
+        }
     }
 
     #[test]
