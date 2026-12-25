@@ -4,14 +4,12 @@
 
 use estel_core::edit::{self, Point};
 use estel_core::paste::{self, PasteSource, Tidy};
+use estel_io::clipboard::cf_html;
 use estel_workspace::Intent;
 use gpui_kit::Context;
 
 use super::view::ProseView;
 use crate::ClipboardGlobal;
-
-/// HTML over this is not read; the plain text is pasted.
-const MAX_HTML_BYTES: usize = 16 * 1024 * 1024;
 
 impl ProseView {
     /// `Ctrl+V`: the HTML of the clipboard when it holds text to show, else
@@ -65,7 +63,7 @@ impl ProseView {
             let rich = read
                 .html
                 .as_deref()
-                .filter(|html| !plain_only && html.len() <= MAX_HTML_BYTES)
+                .filter(|html| !plain_only && html.len() <= cf_html::MAX_BYTES)
                 .map(|html| paste::blocks(PasteSource::Html(html), tidy))
                 .filter(|blocks| !blocks.is_empty());
             let pasted = match rich {

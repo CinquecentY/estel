@@ -30,7 +30,25 @@ const HIDDEN: [&str; 9] = [
 /// back along its open elements for every tag, so a page that opens a hundred
 /// thousand of them and never closes one would take minutes; past this depth
 /// the start tags are left out and the text between them stays.
-const MAX_PARSED_DEPTH: usize = 10_000;
+const MAX_PARSED_DEPTH: usize = 512;
+
+/// The most formatting elements (`b`, `i`, `a`, `font` and the like) the
+/// parser is let to hold open at once. It builds each of them again at every
+/// block, so a page that never closes them would take time in proportion to
+/// the square of its size; past this number the start tags are left out and
+/// the text between them stays.
+const MAX_OPEN_FORMATTING: usize = 32;
+
+/// Elements the parser keeps in its list of formatting elements.
+const FORMATTING: [&str; 14] = [
+    "a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u",
+];
+
+/// Elements whose content is text up to their end tag, which the scan for
+/// tags must not look into.
+const RAW_TEXT: [&str; 9] = [
+    "script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes", "noscript",
+];
 
 /// Elements with no end tag, and elements whose end tag may be left out; the
 /// parser closes them itself, so they do not add to the depth of a page.
@@ -61,7 +79,7 @@ pub fn sanitize_html(html: &str) -> Vec<Block> {
 /// them. Comments, doctypes, processing instructions and the content of the
 /// hidden elements are not in it; entities are decoded; names are lower case.
 pub(super) fn items(html: &str) -> Vec<Item> {
-    let html = limit_depth(html);
+    let html = prepare(html);
     let dom = parse_fragment(
         RcDom::default(),
         ParseOpts::default(),
@@ -75,15 +93,90 @@ pub(super) fn items(html: &str) -> Vec<Item> {
     // `dom` is dropped here; the tree takes its nodes apart without recursion.
 }
 
-/// The page with the start tags left out that open elements deeper than
-/// [`MAX_PARSED_DEPTH`]. A page that never gets that deep is returned as it is.
-/// The tags are found by a plain scan that knows quotes and comments and
-/// nothing else; it only has to be right about pages nobody wrote by hand.
-fn limit_depth(html: &str) -> Cow<'_, str> {
+/// The value of the `style` attribute in the text between the name of a tag
+/// and its `>` (the first one, as the parser takes it).
+fn style_value(attributes: &str) -> Option<&str> {
+    let bytes = attributes.as_bytes();
+    let space = |b: u8| b.is_ascii_whitespace();
+    let mut at = 0;
+    while at < bytes.len() {
+        while at < bytes.len() && (space(bytes[at]) || bytes[at] == b'/') {
+            at += 1;
+        }
+        let name_start = at;
+        while at < bytes.len() && !space(bytes[at]) && !matches!(bytes[at], b'=' | b'/') {
+            at += 1;
+        }
+        let name = &attributes[name_start..at];
+        while at < bytes.len() && space(bytes[at]) {
+            at += 1;
+        }
+        let mut value = "";
+        if bytes.get(at) == Some(&b'=') {
+            at += 1;
+            while at < bytes.len() && space(bytes[at]) {
+                at += 1;
+            }
+            match bytes.get(at) {
+                Some(&quote @ (b'"' | b'\'')) => {
+                    let from = at + 1;
+                    let to = attributes[from..]
+                        .find(quote as char)
+                        .map_or(attributes.len(), |end| from + end);
+                    value = &attributes[from..to];
+                    at = (to + 1).min(attributes.len());
+                }
+                _ => {
+                    let from = at;
+                    while at < bytes.len() && !space(bytes[at]) {
+                        at += 1;
+                    }
+                    value = &attributes[from..at];
+                }
+            }
+        }
+        if name.eq_ignore_ascii_case("style") {
+            return Some(value);
+        }
+    }
+    None
+}
+
+/// The start of the end tag of `name` that closes a text element, from `from`.
+fn end_of_raw_text(html: &str, from: usize, name: &str) -> usize {
     let bytes = html.as_bytes();
+    let mut at = from;
+    while let Some(found) = html[at..].find("</") {
+        let start = at + found;
+        let candidate = &bytes[start + 2..];
+        if candidate.len() >= name.len()
+            && candidate[..name.len()].eq_ignore_ascii_case(name.as_bytes())
+        {
+            return start;
+        }
+        at = start + 2;
+    }
+    html.len()
+}
+
+/// The page made ready for the parser, which does not take every page in
+/// time in proportion to its size. Every attribute but `style` goes (nothing
+/// visible is in one, and pages that differ only in an attribute make the
+/// parser keep every element apart); the start tags that open elements deeper
+/// than [`MAX_PARSED_DEPTH`], or formatting elements past
+/// [`MAX_OPEN_FORMATTING`], are left out, with their end tags. No text goes.
+/// A page that needs none of it is returned as it is. The tags are found by a
+/// plain scan that knows quotes, comments and the elements that hold text;
+/// it only has to be right about pages nobody wrote by hand.
+fn prepare(html: &str) -> Cow<'_, str> {
+    let bytes = html.as_bytes();
+    // The names of the elements open, and how many of them are formatting.
     let mut open: Vec<&str> = Vec::new();
+    let mut formatting = 0usize;
     let mut over: Vec<&str> = Vec::new();
-    let mut cuts: Vec<(usize, usize)> = Vec::new();
+    // What replaces each range of the page, in order.
+    let mut changes: Vec<(usize, usize, Option<String>)> = Vec::new();
+    let is_formatting = |name: &str| FORMATTING.iter().any(|f| f.eq_ignore_ascii_case(name));
     let mut at = 0;
     while let Some(found) = html[at..].find('<') {
         let start = at + found;
@@ -128,41 +221,73 @@ fn limit_depth(html: &str) -> Cow<'_, str> {
             break;
         }
         at = end;
-        let counted = !NO_DEPTH.iter().any(|skip| skip.eq_ignore_ascii_case(name));
-        if !counted {
-            continue;
-        }
         if closing {
-            if let Some(&last) = over.last() {
-                if last.eq_ignore_ascii_case(name) {
-                    over.pop();
-                    cuts.push((start, end));
-                }
+            if let Some(&last) = over.last()
+                && last.eq_ignore_ascii_case(name)
+            {
+                over.pop();
+                changes.push((start, end, None));
             } else if let Some(place) = open
                 .iter()
-                .rposition(|opened| opened.eq_ignore_ascii_case(name))
-                .filter(|place| open.len() - place <= 8)
+                .rev()
+                .take(8)
+                .position(|opened| opened.eq_ignore_ascii_case(name))
             {
-                open.truncate(place);
+                let keep = open.len() - 1 - place;
+                formatting -= open[keep..].iter().filter(|n| is_formatting(n)).count();
+                open.truncate(keep);
             }
-        } else if open.len() >= MAX_PARSED_DEPTH {
+            continue;
+        }
+        let attributes = &html[name_end..end - 1];
+        let self_closing = attributes.trim_end().ends_with('/');
+        let counted = !self_closing && !NO_DEPTH.iter().any(|skip| skip.eq_ignore_ascii_case(name));
+        let too_deep = counted && open.len() >= MAX_PARSED_DEPTH;
+        let too_many = counted && is_formatting(name) && formatting >= MAX_OPEN_FORMATTING;
+        if too_deep || too_many {
             over.push(name);
-            cuts.push((start, end));
-        } else {
+            changes.push((start, end, None));
+            continue;
+        }
+        if counted {
             open.push(name);
+            formatting += usize::from(is_formatting(name));
+        }
+        // Only `style` stays of the attributes.
+        if !attributes.trim().is_empty() {
+            let mut tag = format!("<{name}");
+            if let Some(style) = style_value(attributes) {
+                tag.push_str(" style=\"");
+                tag.push_str(&style.replace('"', "&quot;"));
+                tag.push('"');
+            }
+            if self_closing {
+                tag.push('/');
+            }
+            tag.push('>');
+            if tag != html[start..end] {
+                changes.push((start, end, Some(tag)));
+            }
+        }
+        // The text of a text element is not looked into for tags.
+        if RAW_TEXT.iter().any(|raw| raw.eq_ignore_ascii_case(name)) && !self_closing {
+            at = end_of_raw_text(html, end, name);
         }
     }
-    if cuts.is_empty() {
+    if changes.is_empty() {
         return Cow::Borrowed(html);
     }
-    let mut kept = String::with_capacity(html.len());
+    let mut made = String::with_capacity(html.len());
     let mut from = 0;
-    for (start, end) in cuts {
-        kept.push_str(&html[from..start]);
+    for (start, end, with) in changes {
+        made.push_str(&html[from..start]);
+        if let Some(with) = with {
+            made.push_str(&with);
+        }
         from = end;
     }
-    kept.push_str(&html[from..]);
-    Cow::Owned(kept)
+    made.push_str(&html[from..]);
+    Cow::Owned(made)
 }
 
 enum Step {
@@ -539,7 +664,7 @@ impl Builder {
                 self.items += 1;
                 role = Role::Item;
             }
-            "tr" | "table" | "tbody" | "thead" | "tfoot" | "ul-" => {
+            "tr" | "table" | "tbody" | "thead" | "tfoot" => {
                 self.end_block();
                 role = Role::Block;
             }
@@ -815,14 +940,44 @@ mod tests {
     }
 
     #[test]
-    fn a_page_that_is_not_deep_is_not_changed_and_a_deep_one_loses_only_tags() {
+    fn a_page_that_needs_nothing_is_not_changed_and_a_deep_one_loses_only_tags() {
         let page = "<div><p>a</p><ul><li>b</ul></div>";
-        assert!(matches!(limit_depth(page), Cow::Borrowed(_)));
-        let deep = format!("{}words{}", "<div>".repeat(20_000), "</div>".repeat(20_000));
-        let cut = limit_depth(&deep);
+        assert!(matches!(prepare(page), Cow::Borrowed(_)));
+        let deep = format!("{}words{}", "<div>".repeat(2_000), "</div>".repeat(2_000));
+        let cut = prepare(&deep);
         assert!(cut.contains("words"));
         assert_eq!(cut.matches("<div>").count(), MAX_PARSED_DEPTH);
         assert_eq!(cut.matches("</div>").count(), MAX_PARSED_DEPTH);
+        let bold = format!("{}words{}", "<b>".repeat(100), "</b>".repeat(100));
+        let cut = prepare(&bold);
+        assert!(cut.contains("words"));
+        assert_eq!(cut.matches("<b>").count(), MAX_OPEN_FORMATTING);
+        assert_eq!(cut.matches("</b>").count(), MAX_OPEN_FORMATTING);
+    }
+
+    #[test]
+    fn every_attribute_but_style_goes_and_a_text_element_is_left_alone() {
+        assert_eq!(
+            prepare("<p class=\"a\" STYLE='font-weight:700' id=x>t</p>"),
+            "<p style=\"font-weight:700\">t</p>"
+        );
+        assert_eq!(prepare("<b x=0 y>t</b>"), "<b>t</b>");
+        assert_eq!(prepare("<br class=a/>"), "<br/>");
+        assert_eq!(
+            prepare("<span style=\"a&quot;b\">"),
+            "<span style=\"a&quot;b\">"
+        );
+        assert_eq!(
+            prepare("<span style='a\"b'>t"),
+            "<span style=\"a&quot;b\">t"
+        );
+        let text = "<textarea class=a><b class=c>words</b></textarea><b class=d>x</b>";
+        assert_eq!(
+            prepare(text),
+            "<textarea><b class=c>words</b></textarea><b>x</b>"
+        );
+        assert_eq!(style_value("a=1 b style = \"x;y\" c"), Some("x;y"));
+        assert_eq!(style_value("a=1 b"), None);
     }
 
     #[test]

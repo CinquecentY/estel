@@ -617,6 +617,68 @@ fn a_cut_page_and_a_changed_page_never_panic() {
     }
 }
 
+/// Pages that made the parser rebuild its open formatting elements at every
+/// block, or search a long stack at every end tag: `n` units of each.
+fn slow_shapes(n: usize) -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "unclosed bold with a different attribute in every paragraph",
+            (0..n).map(|i| format!("<p><b x={i}>w{i}")).collect(),
+        ),
+        (
+            "unclosed bold, then end tags that match nothing",
+            format!("{}w{}", "<b>".repeat(n), "</i>".repeat(10 * n)),
+        ),
+        (
+            "nested lists",
+            format!("{}w{}", "<ul><li>".repeat(n), "</li></ul>".repeat(n)),
+        ),
+        ("filler", "<b>w</b>".repeat(n * 2)),
+    ]
+}
+
+#[test]
+fn pages_that_slowed_the_parser_take_time_in_proportion_to_their_size() {
+    // The same pages four times as big; a linear reader takes about four
+    // times as long, a quadratic one sixteen times.
+    let small = slow_shapes(2_500);
+    let big = slow_shapes(10_000);
+    for ((label, small), (_, big)) in small.iter().zip(&big) {
+        let best = |html: &str| {
+            (0..3)
+                .map(|_| {
+                    let start = Instant::now();
+                    std::hint::black_box(sanitize_html(html));
+                    start.elapsed().as_secs_f64()
+                })
+                .fold(f64::MAX, f64::min)
+        };
+        let (a, b) = (best(small), best(big));
+        println!(
+            "{label}: {} bytes {a:.3}s, {} bytes {b:.3}s",
+            small.len(),
+            big.len()
+        );
+        assert!(
+            b < a * 8.0 + 0.1,
+            "{label}: four times the input took {b:.3}s against {a:.3}s"
+        );
+    }
+}
+
+#[test]
+fn the_slow_shapes_keep_every_word_that_can_be_seen() {
+    let blocks = sanitize_html(&slow_shapes(300)[0].1);
+    let text: String = blocks.iter().map(Block::text).collect::<Vec<_>>().join(" ");
+    for i in 0..300 {
+        assert!(text.split(' ').any(|word| word == format!("w{i}")), "w{i}");
+    }
+    let blocks = sanitize_html(&slow_shapes(300)[1].1);
+    assert!(blocks.iter().any(|block| block.text() == "w"));
+    let blocks = sanitize_html(&slow_shapes(300)[2].1);
+    assert!(blocks.iter().any(|block| block.text() == "w"));
+}
+
 #[test]
 fn the_time_is_linear_in_the_input() {
     fn time(html: &str) -> f64 {
@@ -884,4 +946,35 @@ fn pasted_rich_text_is_tidied_like_typed_text_and_not_when_it_is_off() {
         Tidy::On { before: Some('a') },
     );
     assert_eq!(after[0].text(), "\u{201D}x\u{201D}");
+}
+
+/// The pages that were slow, at the size they were reported at, through
+/// `paste::blocks`: `cargo test --release --test sanitize -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement"]
+fn the_slow_pages_timed_at_full_size() {
+    for (label, html) in [
+        (
+            "unclosed bold, a new attribute in every paragraph, 10,000 units",
+            (0..10_000).map(|i| format!("<p><b x={i}>t")).collect::<String>(),
+        ),
+        (
+            "10,000 unclosed bold, 100,000 end tags that match nothing",
+            format!("{}t{}", "<b>".repeat(10_000), "</i>".repeat(100_000)),
+        ),
+        (
+            "100,000 nested lists",
+            format!("{}t{}", "<ul><li>".repeat(100_000), "</li></ul>".repeat(100_000)),
+        ),
+        ("16 MiB of <b>a</b>", "<b>a</b>".repeat(16 * 1024 * 1024 / 8)),
+    ] {
+        let start = Instant::now();
+        let blocks = blocks(PasteSource::Html(&html), Tidy::Off);
+        println!(
+            "{label}: {} bytes, {} blocks, {:.3}s",
+            html.len(),
+            blocks.len(),
+            start.elapsed().as_secs_f64()
+        );
+    }
 }
