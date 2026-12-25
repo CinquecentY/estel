@@ -11,6 +11,7 @@ mod map;
 mod marks;
 mod structure;
 mod text;
+mod typed;
 
 use crate::scene::{Block, BlockId, BlockKind};
 
@@ -20,6 +21,7 @@ pub use structure::{
     soft_break, toggle_mark,
 };
 pub use text::{sanitize, splice};
+pub use typed::{Conversion, DashFact, Typed, Typing, type_char};
 
 /// The marks that text typed at `byte` of `block` carries: those of the
 /// character before it, none at the start. A raw block and a scene break have
