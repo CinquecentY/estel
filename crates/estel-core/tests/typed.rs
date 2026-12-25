@@ -457,3 +457,27 @@ fn two_scene_breaks_next_to_each_other_read_back_as_two() {
         2
     );
 }
+
+#[test]
+fn a_new_block_made_by_a_conversion_never_takes_the_id_of_a_block_further_down() {
+    // The empty first paragraph and the code block after it are all the
+    // conversion looks at; the paragraph below them is not, and its id is the
+    // next one after theirs.
+    let mut page = Page::with(vec![
+        Block::new(BlockId(0), BlockKind::Paragraph, ""),
+        Block::new(BlockId(1), BlockKind::RawPassthrough, "```\ncode\n```"),
+        Block::new(BlockId(2), BlockKind::Paragraph, "below"),
+        Block::new(BlockId(3), BlockKind::Paragraph, "last"),
+    ]);
+    page.caret(0, 0);
+    page.type_str("---");
+    assert_eq!(page.shown()[0], "hr:");
+    let mut ids: Vec<u64> = page.blocks.iter().map(|block| block.id.0).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), page.blocks.len(), "{:?}", page.shown());
+    assert_eq!(page.shown().last().map(String::as_str), Some("p:last"));
+    page.undo();
+    page.undo();
+    assert_eq!(page.shown()[0], "p:\u{2014}");
+}

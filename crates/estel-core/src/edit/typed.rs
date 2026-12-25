@@ -189,7 +189,7 @@ fn revert_dash(blocks: &[Block], selection: Selection, typing: &Typing) -> Optio
         &mut typed,
     )?;
     if empty_line {
-        scratch.scene_break(&mut edits, index, &mut typed)?;
+        scratch.scene_break(&mut edits, index, blocks, &mut typed)?;
     }
     typed.edits = edits;
     Some(typed)
@@ -592,6 +592,7 @@ impl Scratch {
         &mut self,
         edits: &mut Vec<Edit>,
         index: usize,
+        scene: &[Block],
         typed: &mut Typed,
     ) -> Option<()> {
         let mut draft = Draft::window(&self.blocks, index, index, false);
@@ -602,7 +603,19 @@ impl Scratch {
         let caret = if next_is_text {
             (w + 1, 0)
         } else {
-            let id = draft.fresh_id();
+            // The copies are a few blocks of the scene; the new block needs an
+            // id no block of the scene has.
+            let largest = scene
+                .iter()
+                .filter(|block| block.id != BlockId::VIRTUAL)
+                .map(|block| block.id.0)
+                .max();
+            let id = BlockId(
+                largest
+                    .unwrap_or(0)
+                    .max(draft.fresh_id().0.saturating_sub(1))
+                    + 1,
+            );
             draft.new.insert(
                 w + 1,
                 Block::created(id, BlockKind::Paragraph, String::new(), Vec::new()),
