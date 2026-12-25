@@ -319,6 +319,31 @@ const PASTED_SOURCE: [&str; 12] = [
     "```\n\"q\" -- 'z'...\n```",
 ];
 
+/// The HTML of a clipboard: marks, headings, quotes, lists, rules, breaks and
+/// everything the reader drops.
+const PASTED_HTML: [&str; 20] = [
+    "<p>one <b>bold</b> and <i>italic</i> and <s>struck</s></p>",
+    "<h1>Title</h1><p>text</p>",
+    "<h2>a <b>b</b></h2><h3>c</h3><h4>d</h4>",
+    "<blockquote><p>a</p><p>b</p></blockquote>",
+    "<ul><li>a</li><li>b<ul><li>c<ul><li>d</li></ul></li></ul></li></ul>",
+    "<ol><li>one</li><li>two</li></ol><p>after</p>",
+    "<p>a</p><hr><p>b</p>",
+    "<p>a<br>b<br><br>c</p>",
+    "<p>He said \"hi\" -- 'ok'... <b>\"x\"</b></p>",
+    "<ul><li><p>a</p><p>b</p></li></ul>",
+    "<p><b><i>both</i></b> <span style=\"font-weight:700\">semi</span></p>",
+    "<div>a<div>b</div>c</div>",
+    "<p>&amp; &lt;tag&gt; &eacute; \u{1f44d}</p>",
+    "<p># not a heading</p><p>- not a list</p><p>1. not numbered</p><p>***</p>",
+    "<p>a</p><p>&nbsp;</p><p>b</p>",
+    "<p>x<script>y</script><style>z</style><!-- c --></p>",
+    "<blockquote><ul><li>q</li></ul></blockquote>",
+    "<p style=\"mso-list:l0 level2 lfo1\"><span style=\"mso-list:Ignore\">1.</span>word item</p>",
+    "<p>*star* _under_ `tick` [link](x) <b>**both**</b></p>",
+    "<p><b>a</b><b>b</b> <i>c</i> <b>d</b></p>",
+];
+
 fn document(rng: &mut Rng, wide: bool) -> String {
     let mut text = rng.pick(&HEAD).to_owned();
     let count = 1 + rng.below(7);
@@ -482,8 +507,13 @@ impl Writer {
         Ok(())
     }
 
-    /// Plain text put in at the selection, tidied or not.
+    /// Plain text or the HTML of a page put in at the selection, tidied or
+    /// not.
     fn paste_text(&mut self, text: &str, tidy: bool) -> Result<(), String> {
+        self.paste_source(text, tidy, false)
+    }
+
+    fn paste_source(&mut self, text: &str, tidy: bool, rich: bool) -> Result<(), String> {
         let tidy = if tidy {
             Tidy::On {
                 before: edit::char_before(&self.blocks, self.selection.start()),
@@ -491,11 +521,20 @@ impl Writer {
         } else {
             Tidy::Off
         };
-        let pasted = paste::blocks(PasteSource::Plain(text), tidy);
+        let source = if rich {
+            PasteSource::Html(text)
+        } else {
+            PasteSource::Plain(text)
+        };
+        let pasted = paste::blocks(source, tidy);
         if pasted.is_empty() {
             return Ok(());
         }
-        let verbatim = paste::for_raw(text);
+        let verbatim = if rich {
+            paste::text_of(&pasted)
+        } else {
+            paste::for_raw(text)
+        };
         if let Some(edit) = edit::paste(&self.blocks, self.selection, &pasted, &verbatim) {
             self.apply(edit, true)?;
         }
@@ -504,11 +543,11 @@ impl Writer {
 
     fn step(&mut self, rng: &mut Rng) -> Result<(), String> {
         let key = rng.below(match (self.wide, self.typed) {
-            (_, true) => 27,
+            (_, true) => 28,
             (true, false) => 23,
             (false, false) => 21,
         });
-        if !matches!(key, 23..=26) {
+        if !matches!(key, 23..=27) {
             self.dash = None;
             self.pending = None;
         }
@@ -579,6 +618,11 @@ impl Writer {
                 let text = rng.pick(&PASTED_SOURCE);
                 let tidy = rng.below(2) == 0;
                 return self.paste_text(text, tidy);
+            }
+            27 => {
+                let text = rng.pick(&PASTED_HTML);
+                let tidy = rng.below(2) == 0;
+                return self.paste_source(text, tidy, true);
             }
             _ => {
                 // Move the caret, or select.
@@ -1065,7 +1109,9 @@ enum Item {
 /// Whether the item is a list item or source text that starts as a list: the
 /// reader keeps a list that comes straight after a list as source text.
 fn list_shaped(item: &Item) -> bool {
-    let indented = |line: &str| line.starts_with("  ") && !line.trim().is_empty();
+    // A tab at the start of a line is an indent too (it counts as four columns).
+    let indented =
+        |line: &str| (line.starts_with("  ") || line.starts_with('\t')) && !line.trim().is_empty();
     match item {
         Item::Exact(shape) => match shape {
             Shape {
