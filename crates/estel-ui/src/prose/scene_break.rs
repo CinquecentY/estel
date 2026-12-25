@@ -5,6 +5,8 @@
 //! three asterisks, centred in the column, in the body font, muted, one body
 //! line high, with the paragraph gap below.
 
+use std::rc::Rc;
+
 use gpui_kit::WindowTextSystem;
 
 use super::layout::{BlockLayout, Face, LayoutContext, RowKind, VisualRow, finish, hsla};
@@ -26,7 +28,7 @@ pub(super) fn layout(ctx: &LayoutContext, body: &Face, gap: f32) -> BlockLayout 
         y: 0.0,
         width,
         height: face.line_height,
-        line,
+        line: Rc::new(line),
     };
     finish(RowKind::SceneBreak, vec![row], face.line_height, 0.0, gap)
 }

@@ -5,6 +5,7 @@
 //! can be kept and reused as long as those stay the same.
 
 use std::ops::Range;
+use std::rc::Rc;
 
 use estel_core::{Block, BlockKind, Mark, MarkFlags};
 use gpui_kit::{
@@ -53,7 +54,7 @@ pub struct VisualRow {
     /// belongs to no row.
     pub range: Range<usize>,
     /// The shaped text of the row, starting at x = 0.
-    pub line: ShapedLine,
+    pub line: Rc<ShapedLine>,
     /// Where the row's text starts, from the left edge of the column.
     pub x: f32,
     /// The top of the row, from the top of the block.
@@ -67,7 +68,7 @@ pub struct VisualRow {
 /// The bullet or the number of a list item.
 #[derive(Clone)]
 pub struct Marker {
-    pub line: ShapedLine,
+    pub line: Rc<ShapedLine>,
     /// The left edge of the marker, from the left edge of the column. It
     /// ends a fixed gap before the text and runs out to the left when it is
     /// wider than the room, so it can be negative.
@@ -245,7 +246,7 @@ fn text_rows(
             };
             rows.push(VisualRow {
                 range: line.start + cut.range.start..line.start + cut.range.end,
-                line: cut.line,
+                line: Rc::new(cut.line),
                 x: column.x + indent,
                 y: rows.len() as f32 * face.line_height,
                 width: cut.width,
@@ -373,7 +374,7 @@ pub fn layout_block(block: &Block, ctx: &LayoutContext) -> BlockLayout {
             let end = x - t.list_marker_gap();
             let marker = Marker {
                 x: end - f32::from(line.width()),
-                line,
+                line: Rc::new(line),
             };
             let mut layout = finish(
                 RowKind::ListItem,

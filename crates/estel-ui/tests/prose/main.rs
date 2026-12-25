@@ -2,5 +2,7 @@
 //! program, so the helpers that shape real text are shared.
 
 mod common;
+mod flow;
+mod frame;
 mod layout;
 mod wrap;
