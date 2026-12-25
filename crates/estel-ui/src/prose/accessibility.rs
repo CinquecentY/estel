@@ -113,3 +113,36 @@ pub fn push_runs(rows: &[A11yRow], builder: &mut A11ySubtreeBuilder) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::characters;
+
+    #[test]
+    fn the_lengths_of_the_characters_add_up_to_the_bytes_of_the_text() {
+        for text in [
+            "plain words\n",
+            "caf\u{e9} cr\u{e8}me",
+            "family \u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} here",
+            "e\u{301} with a mark",
+            "",
+        ] {
+            let (lengths, _) = characters(text).expect("short characters");
+            let total: usize = lengths.iter().map(|length| usize::from(*length)).sum();
+            assert_eq!(total, text.len(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_grapheme_is_one_character_and_a_word_starts_after_a_space() {
+        let (lengths, words) = characters("ab \u{e9}\u{301}d\n").expect("short characters");
+        assert_eq!(lengths, [1, 1, 1, 4, 1, 1]);
+        assert_eq!(words, [0, 3]);
+    }
+
+    #[test]
+    fn a_character_too_long_to_describe_is_left_out() {
+        let text = format!("a{}", "\u{301}".repeat(200));
+        assert!(characters(&text).is_none());
+    }
+}

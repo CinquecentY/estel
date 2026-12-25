@@ -390,6 +390,8 @@ fn the_page_has_no_motion_and_no_spacing_of_its_own() {
             "request_animation_frame",
             "cx.spawn",
             "Timer",
+            "cursor_style",
+            "CursorStyle",
         ] {
             assert!(!text.contains(word), "{word} in {}", file.display());
         }
@@ -549,4 +551,32 @@ fn each_scene_after_the_first_starts_with_its_own_title() {
     assert!(texts[5].ends_with('\u{2026}'), "{:?}", texts[5]);
     assert!(texts[5].starts_with("A very long title"));
     assert_eq!(texts[6], "Four.");
+}
+
+#[test]
+fn after_a_scroll_the_value_holds_the_rows_now_on_screen() {
+    let mut page = open(&tall_scenes(3));
+    let first = page.rows_text();
+    wheel(&mut page, -900.0);
+    let now = page.rows_text();
+    assert_ne!(now, first);
+    page.with_window(|window, _| {
+        assert_eq!(window.find("prose-editor").value(), Some(now.as_str()));
+        let texts: Vec<String> = gpui_kit::base::test_support::texts(window)
+            .iter()
+            .map(|text| text.text().to_string())
+            .collect();
+        assert_eq!(texts, std::slice::from_ref(&now));
+    });
+}
+
+#[test]
+fn other_keys_move_no_row_and_no_scroll_position() {
+    let mut page = open(&tall_scenes(2));
+    let rows = page.rows();
+    for key in ["a", "down", "pagedown", "home", "end", "space", "escape"] {
+        page.with_window(|window, cx| window.press(key, cx));
+    }
+    assert_eq!(page.rows(), rows);
+    assert_eq!(scroll_top(&page), 0.0);
 }
