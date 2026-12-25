@@ -840,6 +840,36 @@ fn an_item_with_a_second_paragraph_is_kept_as_one_raw_block() {
     saved_as(text, text);
 }
 
+// Line endings: CRLF and a lone CR are line ends like LF.
+
+#[test]
+fn a_lone_carriage_return_is_read_as_a_line_end_and_the_first_save_is_final() {
+    saved_as(
+        "Line one\rline two\r\rNext.\n",
+        "Line one\nline two\n\nNext.\n",
+    );
+    saved_as("Para a\r\rPara b\r", "Para a\n\nPara b\n");
+    let framed = "---\rid: x\r---\r\rText.\r";
+    assert_eq!(parse(framed).id(), Some("x"));
+    saved_as(framed, "---\nid: x\n---\n\nText.\n");
+    saved_as(
+        "---\r\nid: x\n---\r\rOne.\r\n\n- a\r- b\r\r\n# h\n",
+        "---\nid: x\n---\n\nOne.\n\n- a\n- b\n\n# h\n",
+    );
+}
+
+// The start of the file.
+
+#[test]
+fn blank_lines_at_the_start_of_the_file_go_except_the_one_a_scene_break_needs() {
+    saved_as("\nText.\n", "Text.\n");
+    saved_as("\n\n\u{feff}Text.\n", "Text.\n");
+    saved_as(" \n\t\n\nText.\n", "Text.\n");
+    // A scene break on the first line would be read as frontmatter.
+    saved_as("\n---\n\nText.\n", "\n---\n\nText.\n");
+    saved_as("\n\n\n---\n\nText.\n", "\n---\n\nText.\n");
+}
+
 // Reserved keys.
 
 const RESERVED: &str = "---\n\

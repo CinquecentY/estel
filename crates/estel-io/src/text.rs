@@ -3,7 +3,8 @@
 use std::borrow::Cow;
 
 /// Removes the byte-order marks at the start of the file and turns Windows
-/// line endings into `\n`. Estel always writes `\n` and no mark, so a file
+/// line endings and lone carriage returns (CommonMark's third kind of line
+/// ending) into `\n`. Estel always writes `\n` and no mark, so a file
 /// that had either is converted by its first save; no word changes.
 ///
 /// A byte-order mark is U+FEFF in front of the first other character, however
@@ -21,8 +22,8 @@ pub fn normalize(raw: &str) -> Cow<'_, str> {
     } else {
         Cow::Borrowed(raw)
     };
-    if raw.contains("\r\n") {
-        Cow::Owned(raw.replace("\r\n", "\n"))
+    if raw.contains('\r') {
+        Cow::Owned(raw.replace("\r\n", "\n").replace('\r', "\n"))
     } else {
         raw
     }
@@ -81,7 +82,9 @@ mod tests {
     }
 
     #[test]
-    fn a_lone_carriage_return_is_kept() {
-        assert_eq!(normalize("a\rb"), "a\rb");
+    fn a_lone_carriage_return_is_a_line_end() {
+        assert_eq!(normalize("a\rb"), "a\nb");
+        assert_eq!(normalize("a\r\rb\r"), "a\n\nb\n");
+        assert_eq!(normalize("a\r\nb\rc\nd\r\r\ne"), "a\nb\nc\nd\n\ne");
     }
 }
