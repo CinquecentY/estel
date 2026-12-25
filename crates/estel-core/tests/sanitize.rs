@@ -276,6 +276,42 @@ fn every_other_tag_and_every_attribute_goes_and_the_text_stays() {
 }
 
 #[test]
+fn line_ends_inside_pre_and_pre_white_space_are_soft_line_breaks() {
+    assert_eq!(plain("<pre>a\nb</pre>"), ["p:a\nb"]);
+    assert_eq!(plain("<pre>a  \n  b   c</pre>"), ["p:a\nb c"]);
+    assert_eq!(plain("<pre>a\n\n\nb</pre>"), ["p:a", "p:b"]);
+    assert_eq!(plain("<pre>a\r\nb</pre>"), ["p:a\nb"]);
+    assert_eq!(plain("<pre>\na\n</pre>"), ["p:a"]);
+    for value in ["pre", "pre-wrap", "pre-line", "PRE-WRAP !important"] {
+        assert_eq!(
+            plain(&format!("<div style=\"white-space: {value}\">a\nb</div>")),
+            ["p:a\nb"],
+            "{value}"
+        );
+    }
+    assert_eq!(
+        plain("<div style=\"white-space:nowrap\">a\nb</div>"),
+        ["p:a b"]
+    );
+    assert_eq!(plain("<p>a\nb</p>"), ["p:a b"]);
+    assert_eq!(
+        plain("<pre>a\n<span style=\"white-space:normal\">b\nc</span></pre>"),
+        ["p:a\nb c"]
+    );
+    // A line end is a space in a heading, and a soft break in an item.
+    assert_eq!(plain("<h1 style=\"white-space:pre\">a\nb</h1>"), ["h1:a b"]);
+    assert_eq!(plain("<ul><li><pre>a\nb</pre></li></ul>"), ["ul0:a\nb"]);
+    // A pre is a block of its own.
+    assert_eq!(
+        plain("<p>x</p><pre>a\nb</pre><p>y</p>"),
+        ["p:x", "p:a\nb", "p:y"]
+    );
+    assert_eq!(plain("x<pre>a</pre>y"), ["p:x", "p:a", "p:y"]);
+    // Marks go across the line end.
+    assert_eq!(html("<pre><b>a\nb</b></pre>"), ["p:a\nb[a|b][b|b]"]);
+}
+
+#[test]
 fn entities_are_decoded_and_an_unknown_one_stays_as_it_is() {
     assert_eq!(
         plain("<p>a &amp; b &lt;c&gt; &quot;d&quot; &eacute;&#233;&#xE9; &#x1F44D;</p>"),
@@ -956,7 +992,9 @@ fn the_slow_pages_timed_at_full_size() {
     for (label, html) in [
         (
             "unclosed bold, a new attribute in every paragraph, 10,000 units",
-            (0..10_000).map(|i| format!("<p><b x={i}>t")).collect::<String>(),
+            (0..10_000)
+                .map(|i| format!("<p><b x={i}>t"))
+                .collect::<String>(),
         ),
         (
             "10,000 unclosed bold, 100,000 end tags that match nothing",
@@ -964,9 +1002,16 @@ fn the_slow_pages_timed_at_full_size() {
         ),
         (
             "100,000 nested lists",
-            format!("{}t{}", "<ul><li>".repeat(100_000), "</li></ul>".repeat(100_000)),
+            format!(
+                "{}t{}",
+                "<ul><li>".repeat(100_000),
+                "</li></ul>".repeat(100_000)
+            ),
         ),
-        ("16 MiB of <b>a</b>", "<b>a</b>".repeat(16 * 1024 * 1024 / 8)),
+        (
+            "16 MiB of <b>a</b>",
+            "<b>a</b>".repeat(16 * 1024 * 1024 / 8),
+        ),
     ] {
         let start = Instant::now();
         let blocks = blocks(PasteSource::Html(&html), Tidy::Off);

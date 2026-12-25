@@ -371,6 +371,10 @@ struct Css {
     italic: Option<bool>,
     /// Whether the decoration holds `line-through`.
     strike: bool,
+    /// `Some(true)` when line ends in the text are kept (`white-space` of
+    /// `pre`, `pre-wrap` or `pre-line`), `Some(false)` for any other value.
+    /// Read for that and never written.
+    lines: Option<bool>,
 }
 
 /// The declarations of a `style`: name (lower case) and value, with
@@ -445,6 +449,13 @@ fn css(style: &str) -> Css {
                     _ => {}
                 }
             }
+            "white-space" => {
+                read.lines = match value.as_str() {
+                    "pre" | "pre-wrap" | "pre-line" => Some(true),
+                    "normal" | "nowrap" => Some(false),
+                    _ => read.lines,
+                };
+            }
             "text-decoration" | "text-decoration-line" => {
                 read.strike = value.split_whitespace().any(|word| word == "line-through");
             }
@@ -512,6 +523,8 @@ enum Role {
 struct Frame {
     role: Role,
     flags: MarkFlags,
+    /// Whether line ends in the text of the element are line breaks.
+    lines: bool,
 }
 
 /// A paragraph of Word that is a list item.
@@ -544,6 +557,10 @@ struct Builder {
 }
 
 impl Builder {
+    fn keeps_lines(&self) -> bool {
+        self.frames.last().is_some_and(|frame| frame.lines)
+    }
+
     fn flags(&self) -> MarkFlags {
         self.frames
             .last()
@@ -664,7 +681,7 @@ impl Builder {
                 self.items += 1;
                 role = Role::Item;
             }
-            "tr" | "table" | "tbody" | "thead" | "tfoot" => {
+            "tr" | "table" | "tbody" | "thead" | "tfoot" | "pre" => {
                 self.end_block();
                 role = Role::Block;
             }
@@ -680,7 +697,8 @@ impl Builder {
                 }
             }
         }
-        self.frames.push(Frame { role, flags });
+        let lines = read.lines.unwrap_or(name == "pre" || self.keeps_lines());
+        self.frames.push(Frame { role, flags, lines });
     }
 
     fn close(&mut self) {
@@ -762,7 +780,12 @@ impl Builder {
             return;
         }
         let flags = self.flags();
+        let lines = self.keeps_lines();
         for c in text.chars() {
+            if lines && c == '\n' {
+                self.line_break();
+                continue;
+            }
             if matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}') {
                 if !self.text.is_empty() && !self.text.ends_with('\n') {
                     self.pending_space = true;
