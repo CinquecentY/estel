@@ -9,7 +9,7 @@ use estel_io::text::is_blank;
 use crate::scene::{Block, BlockKind, Mark, MarkFlags, SceneDoc, SceneError};
 
 pub(crate) fn document(doc: &SceneDoc) -> Result<String, SceneError> {
-    let body = body(&doc.blocks);
+    let body = settled(&doc.blocks);
     let mut out = String::new();
     match &doc.frontmatter {
         Some(frontmatter) => {
@@ -32,6 +32,30 @@ pub(crate) fn document(doc: &SceneDoc) -> Result<String, SceneError> {
         }
     }
     Ok(out)
+}
+
+/// The body as a reader gives it back and a second save writes it. Source text
+/// that was edited can run into the source text before it (an indented line
+/// after a blank line goes on with the list above) and is then read as other
+/// blocks than the ones written; writing what is read gives the text a second
+/// save would write, and that is what is saved, so a save, a reload and a save
+/// write the same bytes. A scene with no edited source text is written as it
+/// is.
+fn settled(blocks: &[Block]) -> String {
+    let mut text = body(blocks);
+    if blocks
+        .iter()
+        .any(|block| block.kind() == BlockKind::RawPassthrough && block.rev() != 0)
+    {
+        for _ in 0..4 {
+            let again = body(&super::load::body_blocks(&text));
+            if again == text {
+                break;
+            }
+            text = again;
+        }
+    }
+    text
 }
 
 /// The blocks as text, separated by blank lines. Items of a list are only

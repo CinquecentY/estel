@@ -365,3 +365,45 @@ fn an_empty_item_right_under_its_parent_cannot_be_written_as_an_item() {
     ]);
     assert_eq!(file, "- a\n  - y\n");
 }
+
+fn saved_twice(blocks: Vec<Block>) -> (String, String) {
+    let first = save(blocks);
+    let second = save(SceneDoc::parse(&first).unwrap().blocks);
+    (first, second)
+}
+
+#[test]
+fn source_text_that_runs_on_into_the_source_before_it_is_written_the_same_twice() {
+    // The second block starts with an indented line, which goes on with the
+    // list above once a blank line is all that parts them.
+    let (first, second) = saved_twice(vec![
+        block(
+            0,
+            BlockKind::RawPassthrough,
+            "1. one\n2. two\n   1. sub\n3```. <",
+        ),
+        block(1, BlockKind::RawPassthrough, "   - d\n- e"),
+        block(2, BlockKind::Heading(1), "After"),
+    ]);
+    assert_eq!(first, second);
+    assert!(first.ends_with("# After\n"), "{first:?}");
+}
+
+#[test]
+fn a_scene_read_from_a_file_is_written_back_as_it_was_read() {
+    let file = "1. one\n2. two\n   - d\n\n- e\n\n# After\n";
+    assert_eq!(save(SceneDoc::parse(file).unwrap().blocks), file);
+}
+
+#[test]
+fn what_stood_under_a_dropped_first_item_comes_one_level_up_and_nothing_else_moves() {
+    let file = save(vec![
+        bullet(0, 0, 0, "a"),
+        bullet(1, 0, 1, ""),
+        bullet(2, 0, 2, "y"),
+        bullet(3, 1, 2, "w"),
+        bullet(4, 1, 1, "z"),
+        bullet(5, 1, 0, "b"),
+    ]);
+    assert_eq!(file, "- a\n  - y\n    - w\n  - z\n- b\n");
+}
