@@ -970,3 +970,77 @@ fn a_wrapped_line_that_mixes_directions_is_reported_in_full_wherever_it_is_paint
         assert!(tree.contains(row), "a run holds {row:?}");
     }
 }
+
+/// Scrolls the page by the wheel's pixels without drawing a frame after it.
+fn scroll_without_a_frame(page: &mut Page, y: f32) {
+    let prose = page
+        .view
+        .read_with(&page.cx, |window, _| window.prose().clone());
+    prose.update(&mut page.cx, |prose, _| {
+        prose.scroll(ScrollDelta::Pixels(point(px(0.0), px(y))));
+    });
+}
+
+fn switch_without_a_frame(page: &mut Page, style: ParagraphStyle) {
+    let prose = page
+        .view
+        .read_with(&page.cx, |window, _| window.prose().clone());
+    prose.update(&mut page.cx, |prose, _| prose.set_style(style));
+}
+
+#[test]
+fn a_scroll_and_a_style_switch_before_the_next_frame_keep_the_row_scrolled_to() {
+    let files = varied_scenes(3);
+    // With a frame between the two events.
+    let mut between = open(&files);
+    scroll_without_a_frame(&mut between, -1_500.0);
+    between.frame();
+    switch_without_a_frame(&mut between, ParagraphStyle::BookIndent);
+    between.frame();
+    let expected = first_shown(&between);
+    assert!(expected.range.start > 0 || expected.block != Some(0));
+
+    // With none: both events inside one draw.
+    let mut together = open(&files);
+    scroll_without_a_frame(&mut together, -1_500.0);
+    switch_without_a_frame(&mut together, ParagraphStyle::BookIndent);
+    together.frame();
+    let shown = first_shown(&together);
+    assert_eq!(
+        (shown.scene, shown.block, shown.range.start),
+        (expected.scene, expected.block, expected.range.start),
+        "the first row on the screen"
+    );
+    assert!(
+        (shown.y - expected.y).abs() < 0.5,
+        "{} and {}",
+        shown.y,
+        expected.y
+    );
+}
+
+#[test]
+fn a_scroll_and_a_resize_before_the_next_frame_keep_the_row_scrolled_to() {
+    let files = varied_scenes(3);
+    let mut between = open(&files);
+    scroll_without_a_frame(&mut between, -1_500.0);
+    between.frame();
+    between.resize(600.0, 700.0);
+    let expected = first_shown(&between);
+
+    let mut together = open(&files);
+    scroll_without_a_frame(&mut together, -1_500.0);
+    together.resize(600.0, 700.0);
+    let shown = first_shown(&together);
+    assert_eq!(
+        (shown.scene, shown.block, shown.range.start),
+        (expected.scene, expected.block, expected.range.start),
+        "the first row on the screen"
+    );
+    assert!(
+        (shown.y - expected.y).abs() < 0.5,
+        "{} and {}",
+        shown.y,
+        expected.y
+    );
+}

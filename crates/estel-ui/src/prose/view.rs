@@ -41,16 +41,36 @@ struct RowPlace {
 }
 
 impl RowPlace {
-    /// The place of the first row of the frame that shows. A divider or a scene break has no text to find
-    /// again, so it gives none.
-    fn of(frame: &FrameRows) -> Option<Self> {
-        let row = frame.rows().iter().find(|row| row.y + row.height > 0.0)?;
-        Some(Self {
-            slot: row.scene,
-            block: row.block?,
-            byte: row.range.start,
-            y: row.y,
-        })
+    /// The place of the first row that shows now, found in the scenes of the
+    /// last frame at the page's scroll position as it is now, so that a
+    /// scroll that came after that frame is taken into account. `None` when
+    /// that row is a divider or a scene break (which have no text to find
+    /// again), or when its scene was not laid out in the last frame.
+    fn of(page: &MultibufferState, scenes: &HashMap<usize, SceneLayout>) -> Option<Self> {
+        let scroll_top = page.scroll_top() as f32;
+        for slot in page.visible_range() {
+            let scene = scenes.get(&slot)?;
+            let top = page.offset(slot) as f32 - scroll_top;
+            if let Some(divider) = &scene.divider
+                && top + divider.title_y + divider.title_height > 0.0
+            {
+                return None;
+            }
+            for (block, placed) in scene.blocks.iter().enumerate() {
+                for row in &placed.layout.rows {
+                    let y = top + placed.y + row.y;
+                    if y + row.height > 0.0 {
+                        return Some(Self {
+                            slot,
+                            block,
+                            byte: row.range.start,
+                            y,
+                        });
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// How far into `scene` the page has to be scrolled from the scene's top
@@ -83,7 +103,8 @@ pub struct ProseView {
     cache: LayoutCache,
     last_column: Option<f32>,
     last_style: Option<ParagraphStyle>,
-    reading: Option<RowPlace>,
+    /// The scenes of the last frame, to find the row being read by.
+    laid: HashMap<usize, SceneLayout>,
     frame: FrameRows,
     focus: FocusHandle,
     ring: bool,
@@ -111,7 +132,7 @@ impl ProseView {
             cache: LayoutCache::default(),
             last_column: None,
             last_style: None,
-            reading: None,
+            laid: HashMap::new(),
             frame: FrameRows::default(),
             focus: cx.focus_handle().tab_stop(true),
             ring: false,
@@ -266,7 +287,11 @@ impl ProseView {
         // estimates the page may be too short to hold the place, so it is
         // put back after every pass below.
         let changed = column_changed || style_changed;
-        let kept_row = if changed { self.reading.take() } else { None };
+        let kept_row = if changed {
+            RowPlace::of(&self.page, &self.laid)
+        } else {
+            None
+        };
         let mut kept_place = if changed {
             let anchor = self.page.anchor();
             // Every measured height is stale: go back to estimates and
@@ -348,7 +373,7 @@ impl ProseView {
             }
         }
         self.frame = builder.finish();
-        self.reading = RowPlace::of(&self.frame);
+        self.laid = layouts;
         self.cache.finish_frame();
         self.last_column = Some(column);
         self.last_style = Some(self.style);
