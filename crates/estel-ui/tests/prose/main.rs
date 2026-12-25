@@ -15,6 +15,7 @@ mod nav;
 mod orders;
 mod page;
 mod paint;
+mod places;
 mod pointer;
 mod scroll;
 mod selection;

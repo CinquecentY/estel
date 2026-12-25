@@ -1,0 +1,496 @@
+//! The caret places, the nearest byte, the selection fills and the lines
+//! through struck text of rows cut from lines laid by hand the way each text
+//! system lays out left-to-right, right-to-left and mixed paragraphs, from
+//! either list of glyphs. The truth here is worked out from the widths of the
+//! characters alone, never from the code under test.
+
+use std::ops::Range;
+
+use estel_ui::prose::geometry::{GlyphPoints, RowPoints};
+use estel_ui::prose::wrap::{Cut, rows_of};
+
+use super::common::Cases;
+use super::orders::{is_silent, model_with};
+
+const SAME: f32 = 0.05;
+const WIDE: f32 = 100_000.0;
+const INDENT: f32 = 15.0;
+const LIMITS: [f32; 7] = [12.0, 30.0, 60.0, 100.0, 160.0, 400.0, 5000.0];
+
+const HEBREW: &str = "\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5e2}\u{5d5}\u{5dc}\u{5dd} \u{5d6}\u{5d4} \u{5de}\u{5e9}\u{5e4}\u{5d8} ";
+const MORE_HEBREW: &str = "\u{5d0}\u{5e8}\u{5d5}\u{5da} \u{5d1}\u{5e2}\u{5d1}\u{5e8}\u{5d9}\u{5ea} \u{5d1}\u{5e8}\u{5d5}\u{5e8} ";
+const ARABIC: &str =
+    "\u{627}\u{644}\u{633}\u{644}\u{627}\u{645} \u{639}\u{644}\u{64a}\u{643}\u{645} ";
+const ENGLISH: &str = "English words go on and on and on in a long line of text here ";
+
+/// Characters differ in width, so a sum of widths does not come out right by
+/// chance.
+fn width_of(c: char) -> f32 {
+    if is_silent(c) {
+        0.0
+    } else if c == ' ' {
+        4.0
+    } else {
+        6.0 + (c as u32 % 5) as f32 * 2.0
+    }
+}
+
+/// One character of a row that draws something: its byte, its length, the way
+/// it runs and where its glyph is from the row's origin.
+#[derive(Clone, Copy)]
+struct Glyph {
+    byte: usize,
+    len: usize,
+    rtl: bool,
+    left: f32,
+    width: f32,
+}
+
+impl Glyph {
+    fn right(&self) -> f32 {
+        self.left + self.width
+    }
+
+    /// The place before the character in reading order.
+    fn before(&self) -> f32 {
+        if self.rtl { self.right() } else { self.left }
+    }
+
+    /// The place after the character in reading order.
+    fn after(&self) -> f32 {
+        if self.rtl { self.left } else { self.right() }
+    }
+}
+
+/// The stretches of glyphs that touch or overlap, left to right.
+fn merged(mut spans: Vec<(f32, f32)>) -> Vec<(f32, f32)> {
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out: Vec<(f32, f32)> = Vec::new();
+    for (left, right) in spans {
+        match out.last_mut() {
+            Some(last) if left <= last.1 => last.1 = last.1.max(right),
+            _ => out.push((left, right)),
+        }
+    }
+    out.retain(|(left, right)| right > left);
+    out
+}
+
+fn same_spans(a: &[(f32, f32)], b: &[(f32, f32)]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(a, b)| (a.0 - b.0).abs() <= SAME && (a.1 - b.1).abs() <= SAME)
+}
+
+/// What a run of checks has looked at, so that a run that stopped looking at
+/// something cannot pass.
+#[derive(Default, Clone, Copy)]
+struct Seen {
+    /// Rows with a glyph that runs right to left.
+    rows_with_right_to_left: usize,
+    /// Lines of right-to-left text that need several rows.
+    lines_over_several_rows: usize,
+    /// Selections that lie inside one right-to-left stretch.
+    inside_one_right_to_left_run: usize,
+    /// Selections over a change of direction, that give two fills.
+    two_fills_over_a_change: usize,
+    /// Rows with struck right-to-left text.
+    struck_right_to_left_rows: usize,
+}
+
+impl Seen {
+    fn add(&mut self, other: Seen) {
+        self.rows_with_right_to_left += other.rows_with_right_to_left;
+        self.lines_over_several_rows += other.lines_over_several_rows;
+        self.inside_one_right_to_left_run += other.inside_one_right_to_left_run;
+        self.two_fills_over_a_change += other.two_fills_over_a_change;
+        self.struck_right_to_left_rows += other.struck_right_to_left_rows;
+    }
+}
+
+/// The bytes struck in a line: most of the first stretch that runs right to
+/// left (the first stretch if none does).
+fn struck_in(stretches: &[(&str, bool)]) -> Vec<Range<usize>> {
+    let starts: Vec<usize> = stretches
+        .iter()
+        .scan(0, |at, (part, _)| {
+            let start = *at;
+            *at += part.len();
+            Some(start)
+        })
+        .collect();
+    let index = stretches.iter().position(|(_, rtl)| *rtl).unwrap_or(0);
+    let range = starts[index]..starts[index] + stretches[index].0.len();
+    let text: String = stretches.iter().map(|(part, _)| *part).collect();
+    let (start, end) = (range.start + 4, range.end.saturating_sub(6));
+    if end > start + 2 && text.is_char_boundary(start) && text.is_char_boundary(end) {
+        vec![start..end]
+    } else {
+        vec![range]
+    }
+}
+
+fn check(stretches: &[(&str, bool)], paragraph_rtl: bool, limit: f32) -> Result<Seen, String> {
+    let model = model_with(stretches, paragraph_rtl, &|_, c| width_of(c));
+    let text = &model.text;
+    let mut direction = vec![false; text.len()];
+    let mut at = 0;
+    for (part, rtl) in stretches {
+        for byte in at..at + part.len() {
+            direction[byte] = *rtl;
+        }
+        at += part.len();
+    }
+    let struck = struck_in(stretches);
+    let is_struck = |byte: usize| struck.iter().any(|range| range.contains(&byte));
+    // The glyphs of the whole line from left to right.
+    let screen: Vec<usize> = model.lists[0]
+        .1
+        .runs
+        .iter()
+        .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.index))
+        .collect();
+    let in_byte_order = screen.is_sorted();
+    let mut wrong = Vec::new();
+    let mut seen = Seen::default();
+    for (name, line) in &model.lists {
+        let rows = rows_of(line, text, &struck, (limit - INDENT).max(1.0), limit);
+        let glyphs_of_row = |row: &Cut, shown: usize| -> Vec<Glyph> {
+            let mut pen = 0.0;
+            let mut glyphs = Vec::new();
+            for &byte in screen
+                .iter()
+                .filter(|&&byte| byte >= row.range.start && byte < shown)
+            {
+                let c = text[byte..].chars().next().expect("a character");
+                let width = width_of(c);
+                if !is_silent(c) {
+                    glyphs.push(Glyph {
+                        byte,
+                        len: c.len_utf8(),
+                        rtl: direction[byte],
+                        left: pen,
+                        width,
+                    });
+                }
+                pen += width;
+            }
+            glyphs
+        };
+        let mut rtl_rows = 0;
+        for row in &rows {
+            let shown = row.range.start + text[row.range.clone()].trim_end_matches(' ').len();
+            let glyphs = glyphs_of_row(row, shown);
+            if glyphs.iter().any(|glyph| glyph.rtl) {
+                seen.rows_with_right_to_left += 1;
+                rtl_rows += 1;
+            }
+            let pieces: Vec<(Range<usize>, GlyphPoints)> = row
+                .pieces
+                .iter()
+                .map(|piece| {
+                    (
+                        piece.range.clone(),
+                        GlyphPoints::of(piece, &text[piece.range.clone()]),
+                    )
+                })
+                .collect();
+            let points =
+                RowPoints::from_pieces(0.0, row.range.clone(), &text[row.range.clone()], pieces);
+            let what = format!(
+                "{name}, paragraph rtl {paragraph_rtl}, limit {limit}, row {:?}",
+                row.range
+            );
+            let by_byte = |byte: usize| glyphs.iter().find(|glyph| glyph.byte == byte);
+            let before_byte = |byte: usize| {
+                let previous = text[..byte].char_indices().next_back()?.0;
+                by_byte(previous)
+            };
+            let mut unique_places: Vec<f32> = Vec::new();
+
+            // Places. Between two characters that run the same way there is
+            // one place. Where the direction changes the place is the end of
+            // the one or the start of the other, and the code may show
+            // either, for a place can be shown for one byte only. At the
+            // start and the end of the text of a row there is one.
+            for glyph in &glyphs {
+                let got = points.caret_x(glyph.byte, WIDE);
+                let wants = if glyph.byte == row.range.start {
+                    Some(vec![glyph.before()])
+                } else {
+                    before_byte(glyph.byte).map(|previous| {
+                        if previous.rtl == glyph.rtl {
+                            vec![glyph.before()]
+                        } else {
+                            vec![previous.after(), glyph.before()]
+                        }
+                    })
+                };
+                if let Some(wants) = wants {
+                    if wants.len() == 1 {
+                        unique_places.push(wants[0]);
+                    }
+                    if !wants.iter().any(|want| (got - want).abs() <= SAME) {
+                        wrong.push(format!(
+                            "{what}: the place before byte {} is at {got}, not {wants:?}",
+                            glyph.byte
+                        ));
+                    }
+                }
+            }
+            if let Some(last) = glyphs.iter().find(|glyph| glyph.byte + glyph.len == shown) {
+                let got = points.caret_x(shown, WIDE);
+                unique_places.push(last.after());
+                if (got - last.after()).abs() > SAME {
+                    wrong.push(format!(
+                        "{what}: the place at the end of the text, byte {shown}, is at {got}, not {}",
+                        last.after()
+                    ));
+                }
+            }
+
+            // Hits. A point inside a glyph is nearest to the edge it is
+            // nearer to, when that edge is a place; when it is not (the
+            // place at a change of direction that is shown for the other
+            // byte) the answer is the other edge of the glyph.
+            for glyph in &glyphs {
+                for fraction in [0.25, 0.75] {
+                    let inside = glyph.left + glyph.width * fraction;
+                    let nearer = if fraction < 0.5 {
+                        glyph.left
+                    } else {
+                        glyph.right()
+                    };
+                    let byte = points.byte_at(inside, WIDE);
+                    let at = points.caret_x(byte, WIDE);
+                    let nearer_is_a_place = unique_places
+                        .iter()
+                        .any(|place| (place - nearer).abs() <= SAME);
+                    let fine = if nearer_is_a_place {
+                        (at - nearer).abs() <= SAME
+                    } else {
+                        (at - glyph.left).abs() <= SAME || (at - glyph.right()).abs() <= SAME
+                    };
+                    if !fine {
+                        wrong.push(format!(
+                            "{what}: a point at {inside} in the glyph of byte {} ({}..{}) gives byte {byte}, whose place is {at}",
+                            glyph.byte,
+                            glyph.left,
+                            glyph.right()
+                        ));
+                    }
+                }
+            }
+
+            // Fills of runs of one, two and three neighbouring characters,
+            // and of the whole text of the row.
+            let mut ordered = glyphs.clone();
+            ordered.sort_by_key(|glyph| glyph.byte);
+            for size in 1..=3 {
+                for run in ordered.windows(size) {
+                    if run
+                        .windows(2)
+                        .any(|pair| pair[0].byte + pair[0].len != pair[1].byte)
+                    {
+                        continue;
+                    }
+                    let (first, last) = (run[0], run[run.len() - 1]);
+                    let want = merged(run.iter().map(|g| (g.left, g.right())).collect());
+                    let got = points.spans(first.byte, last.byte + last.len, WIDE);
+                    if !same_spans(&got, &want) {
+                        wrong.push(format!(
+                            "{what}: the fill of bytes {}..{} is {got:?}, not {want:?}",
+                            first.byte,
+                            last.byte + last.len
+                        ));
+                    }
+                    let one_run = run.iter().all(|g| g.rtl == first.rtl);
+                    if one_run && first.rtl && size > 1 {
+                        seen.inside_one_right_to_left_run += 1;
+                    }
+                    if !one_run && want.len() == 2 {
+                        seen.two_fills_over_a_change += 1;
+                    }
+                }
+            }
+            if let (Some(first), Some(last)) = (ordered.first(), ordered.last()) {
+                let want = merged(ordered.iter().map(|g| (g.left, g.right())).collect());
+                let got = points.spans(first.byte, last.byte + last.len, WIDE);
+                if !same_spans(&got, &want) {
+                    wrong.push(format!(
+                        "{what}: the fill of the whole text {got:?}, not {want:?}"
+                    ));
+                }
+            }
+
+            // The lines through struck text lie over the struck glyphs. In a
+            // line in the order of its bytes, spaces that hang off the end of
+            // a row and are struck have their line too.
+            let struck_glyphs = if in_byte_order {
+                glyphs_of_row(row, row.range.end)
+            } else {
+                glyphs.clone()
+            };
+            let want = merged(
+                struck_glyphs
+                    .iter()
+                    .filter(|glyph| is_struck(glyph.byte))
+                    .map(|g| (g.left, g.right()))
+                    .collect(),
+            );
+            let got = merged(
+                row.pieces
+                    .iter()
+                    .flat_map(|piece| {
+                        let origin = piece.x - piece.shift;
+                        piece
+                            .strikes
+                            .iter()
+                            .map(move |strike| (origin + strike.start, origin + strike.end))
+                    })
+                    .collect(),
+            );
+            if !same_spans(&got, &want) {
+                wrong.push(format!(
+                    "{what}: the lines through struck text are {got:?}, not {want:?}"
+                ));
+            }
+            if glyphs.iter().any(|g| g.rtl && is_struck(g.byte)) {
+                seen.struck_right_to_left_rows += 1;
+            }
+        }
+        if rtl_rows >= 3 {
+            seen.lines_over_several_rows += 1;
+        }
+    }
+    if wrong.is_empty() {
+        Ok(seen)
+    } else {
+        Err(wrong.join("\n"))
+    }
+}
+
+fn run(name: &str, lines: &[Vec<(&str, bool)>]) -> Seen {
+    let mut cases = Cases::new();
+    let mut seen = Seen::default();
+    for stretches in lines {
+        for paragraph_rtl in [false, true] {
+            for limit in LIMITS {
+                if let Some(more) = cases.case(
+                    || format!("{stretches:?}"),
+                    || check(stretches, paragraph_rtl, limit),
+                ) {
+                    seen.add(more);
+                }
+            }
+        }
+    }
+    cases.finish(name);
+    seen
+}
+
+#[test]
+fn places_hits_and_fills_are_right_on_a_left_to_right_line() {
+    let seen = run(
+        "places_hits_and_fills_are_right_on_a_left_to_right_line",
+        &[
+            vec![(ENGLISH, false), (ENGLISH, false)],
+            vec![("short", false)],
+        ],
+    );
+    assert_eq!(seen.rows_with_right_to_left, 0);
+}
+
+#[test]
+fn places_hits_and_fills_are_right_on_a_right_to_left_paragraph_over_several_rows() {
+    let seen = run(
+        "places_hits_and_fills_are_right_on_a_right_to_left_paragraph_over_several_rows",
+        &[
+            vec![
+                (HEBREW, true),
+                (MORE_HEBREW, true),
+                (HEBREW, true),
+                (MORE_HEBREW, true),
+            ],
+            vec![(ARABIC, true), (ARABIC, true), (ARABIC, true)],
+        ],
+    );
+    assert!(seen.lines_over_several_rows > 0, "no line of three rows");
+    assert!(
+        seen.inside_one_right_to_left_run > 0,
+        "no selection inside a run"
+    );
+    assert!(
+        seen.struck_right_to_left_rows > 0,
+        "no struck right-to-left text"
+    );
+}
+
+#[test]
+fn places_hits_and_fills_are_right_on_mixed_lines_that_wrap_inside_a_run() {
+    let seen = run(
+        "places_hits_and_fills_are_right_on_mixed_lines_that_wrap_inside_a_run",
+        &[
+            vec![
+                ("The lantern road ", false),
+                (HEBREW, true),
+                ("and the quiet river ", false),
+                (MORE_HEBREW, true),
+                ("bridge window", false),
+            ],
+            vec![
+                (HEBREW, true),
+                ("English words in the middle ", false),
+                (MORE_HEBREW, true),
+                (HEBREW, true),
+            ],
+            vec![
+                ("Start ", false),
+                (HEBREW, true),
+                (MORE_HEBREW, true),
+                (HEBREW, true),
+                ("end", false),
+            ],
+        ],
+    );
+    assert!(seen.rows_with_right_to_left > 0);
+    assert!(
+        seen.two_fills_over_a_change > 0,
+        "no selection over a change of direction with two fills"
+    );
+    assert!(
+        seen.struck_right_to_left_rows > 0,
+        "no struck right-to-left text"
+    );
+}
+
+#[test]
+fn places_hits_and_fills_are_right_beside_controls_that_draw_nothing() {
+    run(
+        "places_hits_and_fills_are_right_beside_controls_that_draw_nothing",
+        &[
+            vec![("\u{202b}", true), (ENGLISH, false), ("\u{202c}", true)],
+            vec![("  ", true), (HEBREW, true), (ENGLISH, false)],
+            vec![(HEBREW, true), ("\u{200f}", true), (ENGLISH, false)],
+            vec![
+                ("English words ", false),
+                ("\u{200f}\u{61c}", true),
+                (MORE_HEBREW, true),
+                ("\u{2069}", true),
+            ],
+            vec![
+                ("\u{61c}", true),
+                (ENGLISH, false),
+                ("\u{200f}\u{202c}", true),
+            ],
+            vec![
+                ("\u{2067}", true),
+                (HEBREW, true),
+                ("\u{2069}", true),
+                (ENGLISH, false),
+            ],
+            vec![("\u{200e}\u{200f}", false), (ENGLISH, false)],
+        ],
+    );
+}
