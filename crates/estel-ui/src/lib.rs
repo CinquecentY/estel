@@ -140,7 +140,7 @@ impl Render for MainWindow {
                 });
             }))
             .on_action(cx.listener(|this, _: &SaveAll, _, cx| {
-                for (_, error) in this.session.read(cx).save_all() {
+                for (_, error) in this.session.update(cx, |session, _| session.save_dirty()) {
                     eprintln!("estel: {error}");
                 }
             }))

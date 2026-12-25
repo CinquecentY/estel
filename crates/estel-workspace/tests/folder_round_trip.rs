@@ -21,7 +21,7 @@ fn read_all(folder: &Path) -> Vec<(String, Vec<u8>)> {
 
 #[test]
 fn the_sample_opens_in_name_order_and_saves_to_the_same_bytes() {
-    let (session, folder, skipped) = WorkspaceSession::open_sample().unwrap();
+    let (mut session, folder, skipped) = WorkspaceSession::open_sample().unwrap();
     assert!(skipped.is_empty());
     let before = read_all(&folder);
     assert_eq!(before.len(), 4);
@@ -71,7 +71,7 @@ fn a_folder_of_other_files_is_saved_without_losing_a_word_and_without_touching_t
     std::fs::write(folder.path().join("notes.txt"), "keep me\n").unwrap();
     let before = read_all(folder.path());
 
-    let (session, skipped) = WorkspaceSession::open_folder(folder.path()).unwrap();
+    let (mut session, skipped) = WorkspaceSession::open_folder(folder.path()).unwrap();
     assert_eq!(skipped.len(), 1);
     assert!(skipped[0].path.ends_with("broken.md"));
     assert!(session.save_all().is_empty());

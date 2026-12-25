@@ -11,7 +11,7 @@ use thiserror::Error;
 /// Names one open document for the length of a session. It is never written
 /// to a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct DocId(u64);
+pub struct DocId(pub(crate) u64);
 
 /// A document could not be opened or saved. Every case names the file.
 #[derive(Debug, Error)]
@@ -31,9 +31,21 @@ pub enum StoreError {
 pub struct OpenDoc {
     pub path: PathBuf,
     pub doc: SceneDoc,
+    /// Rises every time the blocks change: an edit, an undo, a redo or the
+    /// rewrite of a composition.
+    pub version: u64,
+    /// The version that was last written to the file.
+    pub saved_version: u64,
 }
 
 impl OpenDoc {
+    /// Whether the scene was changed since it was opened or saved. A scene
+    /// edited and then undone back to its saved text still counts as changed:
+    /// saving it writes the same bytes.
+    pub fn is_dirty(&self) -> bool {
+        self.version != self.saved_version
+    }
+
     /// The name the scene goes by on the page: the `title` of its
     /// frontmatter, or, when the file has none or the title is empty or
     /// blank (only spaces, tabs and line breaks), the file's name without its
@@ -103,6 +115,8 @@ impl DocumentStore {
             OpenDoc {
                 path: path.to_path_buf(),
                 doc,
+                version: 0,
+                saved_version: 0,
             },
         );
         self.by_file.insert(file, id);
@@ -159,8 +173,9 @@ impl DocumentStore {
     }
 
     /// Writes one document to its file in one atomic step.
-    pub fn save(&self, id: DocId) -> Result<(), StoreError> {
-        let open = self.docs.get(&id).ok_or(StoreError::NotOpen(id))?;
+    /// The scene counts as saved only after the write succeeded.
+    pub fn save(&mut self, id: DocId) -> Result<(), StoreError> {
+        let open = self.docs.get_mut(&id).ok_or(StoreError::NotOpen(id))?;
         let text = open
             .doc
             .to_markdown()
@@ -169,15 +184,32 @@ impl DocumentStore {
                 source,
             })?;
         write_atomic(&open.path, &text)?;
+        open.saved_version = open.version;
         Ok(())
     }
 
     /// Saves every document and returns the ones that failed, each with its
     /// error. An empty list means all were written.
-    pub fn save_all(&self) -> Vec<(DocId, StoreError)> {
-        self.order
+    pub fn save_all(&mut self) -> Vec<(DocId, StoreError)> {
+        let ids = self.order.clone();
+        ids.into_iter()
+            .filter_map(|id| self.save(id).err().map(|error| (id, error)))
+            .collect()
+    }
+
+    /// Saves the documents that changed since they were last written, and only
+    /// those. A document that failed stays changed and is tried again by the
+    /// next call; nothing else is touched.
+    pub fn save_dirty(&mut self) -> Vec<(DocId, StoreError)> {
+        let dirty: Vec<DocId> = self
+            .order
             .iter()
-            .filter_map(|id| self.save(*id).err().map(|error| (*id, error)))
+            .copied()
+            .filter(|id| self.docs.get(id).is_some_and(OpenDoc::is_dirty))
+            .collect();
+        dirty
+            .into_iter()
+            .filter_map(|id| self.save(id).err().map(|error| (id, error)))
             .collect()
     }
 }
