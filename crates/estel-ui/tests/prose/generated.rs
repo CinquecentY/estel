@@ -174,12 +174,31 @@ fn runs_right_to_left(c: char) -> bool {
         0x0590..=0x08ff | 0x200f | 0x202b..=0x202e | 0x2067 | 0xfb1d..=0xfdff | 0xfe70..=0xfefe)
 }
 
+/// What is known to go wrong when a line mixes right-to-left text with other
+/// content and wraps across it: the pieces of the line then hold gaps that
+/// belong to other rows, and some of the glyphs are drawn outside the column.
+/// Only the painting is wrong there; the rows still tile the text. The number
+/// of rows that do this in the generated set is held to what it was when it
+/// was counted, so the limit cannot grow without a test failing.
+#[derive(Default)]
+struct Mixed {
+    rows: usize,
+    over_the_limit: usize,
+    /// The same count for rows painted with the positions of the whole line.
+    over_the_limit_unshifted: usize,
+}
+
+/// The most rows of the generated set that may be drawn partly outside the
+/// column, all of them in lines that mix directions.
+const MIXED_ROWS_OVER_THE_LIMIT: usize = 359;
+
 fn check(
     layout: &BlockLayout,
     text: &str,
     style: ParagraphStyle,
     kind: BlockKind,
     column: f32,
+    mixed: &mut Mixed,
 ) -> Result<(), String> {
     let t = Typography::STANDARD;
     let mut at = 0;
@@ -281,6 +300,33 @@ fn check(
                         ));
                     }
                 }
+            }
+            if !one_direction && !single {
+                // Painting the row from the left-most of its glyphs never
+                // draws anything where it was not drawn before: no glyph that
+                // was inside the column is pushed out of it.
+                let starts: Vec<f32> = row
+                    .line
+                    .runs
+                    .iter()
+                    .flat_map(|run| run.glyphs.iter())
+                    .filter(|glyph| glyph.index < shown_len)
+                    .map(|glyph| f32::from(glyph.position.x))
+                    .collect();
+                let outside = |shift: f32| {
+                    starts
+                        .iter()
+                        .any(|&x| x - shift < -0.01 || x - shift > limit + 0.01)
+                };
+                if row.shift < 0.0 || (!outside(0.0) && outside(row.shift)) {
+                    return Err(format!(
+                        "a row of {:?} was moved out of the column",
+                        row.range
+                    ));
+                }
+                mixed.rows += 1;
+                mixed.over_the_limit += usize::from(outside(row.shift));
+                mixed.over_the_limit_unshifted += usize::from(outside(0.0));
             }
             position = row.range.end;
         }
@@ -438,6 +484,7 @@ fn generated_text_always_wraps_into_rows_that_tile_fit_and_cut_at_graphemes() {
     let mut documents = 0;
     let mut rows = 0;
     let mut marked_rows = 0;
+    let mut mixed = Mixed::default();
     for seed in SEEDS {
         let mut random = Lcg(seed);
         for n in 0..DOCUMENTS_PER_SEED {
@@ -458,7 +505,7 @@ fn generated_text_always_wraps_into_rows_that_tile_fit_and_cut_at_graphemes() {
                 "seed {seed}, document {n}: kind {kind:?}, style {style:?}, column {column}, text {text:?}"
             );
             let layout = lay_out(&system, &theme, &block, style, column, &context);
-            if let Err(wrong) = check(&layout, &text, style, kind, column) {
+            if let Err(wrong) = check(&layout, &text, style, kind, column, &mut mixed) {
                 panic!("{context}: {wrong}");
             }
             // The same text again with bold and italic marks that start and end
@@ -468,7 +515,7 @@ fn generated_text_always_wraps_into_rows_that_tile_fit_and_cut_at_graphemes() {
                 block.set_text(text.clone(), marks.clone());
                 let context = format!("{context}, marks {marks:?}");
                 let marked = lay_out(&system, &theme, &block, style, column, &context);
-                if let Err(wrong) = check(&marked, &text, style, kind, column) {
+                if let Err(wrong) = check(&marked, &text, style, kind, column, &mut mixed) {
                     panic!("{context}: {wrong}");
                 }
                 marked_rows += marked.rows.len();
@@ -483,7 +530,21 @@ fn generated_text_always_wraps_into_rows_that_tile_fit_and_cut_at_graphemes() {
         }
     }
     println!(
-        "{documents} generated documents, {rows} rows, {marked_rows} rows again with marks, {:?}",
+        "{documents} generated documents, {rows} rows, {marked_rows} rows again with marks, \
+         {} rows of mixed directions of which {} are drawn outside the column ({} without the \
+         shift), {:?}",
+        mixed.rows,
+        mixed.over_the_limit,
+        mixed.over_the_limit_unshifted,
         started.elapsed()
+    );
+    assert!(
+        mixed.over_the_limit <= mixed.over_the_limit_unshifted,
+        "the shift draws more rows outside the column than before it"
+    );
+    assert!(
+        mixed.over_the_limit <= MIXED_ROWS_OVER_THE_LIMIT,
+        "{} rows of mixed directions are drawn outside the column, it was {MIXED_ROWS_OVER_THE_LIMIT}",
+        mixed.over_the_limit
     );
 }

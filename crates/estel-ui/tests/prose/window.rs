@@ -924,3 +924,49 @@ fn a_switch_and_back_or_a_resize_and_back_leaves_the_anchor_byte_within_a_row_of
     page.resize(WINDOW_WIDTH, WINDOW_HEIGHT);
     within_a_row(&page, "a resize and back");
 }
+
+#[test]
+fn a_wrapped_line_that_mixes_directions_is_reported_in_full_wherever_it_is_painted() {
+    let hebrew = "\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5e2}\u{5d5}\u{5dc}\u{5dd} \u{5d6}\u{5d4} "
+        .repeat(9)
+        .trim_end()
+        .to_owned();
+    let paragraphs = [
+        format!("lead in words then {hebrew}and back to the end of the line."),
+        format!("\u{a0}\u{a0}{hebrew}"),
+        format!("{hebrew}and then English at the end of this line, wrapped again."),
+    ];
+    let files = vec![("a.md".to_owned(), paragraphs.join("\n\n"))];
+    let mut page = open(&files);
+    page.resize(420.0, 900.0);
+    let rows = page.rows_text();
+    let rows: Vec<&str> = rows.split('\n').collect();
+    assert!(
+        rows.len() > 2 * paragraphs.len(),
+        "the paragraphs wrap: {rows:?}"
+    );
+    // The rows of the last frame hold every character of every paragraph, in
+    // order: joined, they are the paragraphs again (the paragraphs here have
+    // no line ends of their own, so a line end in the rows is a cut).
+    let mut remaining = rows.join("");
+    for paragraph in &paragraphs {
+        let (head, rest) = remaining.split_at(paragraph.len());
+        assert_eq!(head, paragraph);
+        remaining = rest.to_owned();
+    }
+    assert!(
+        remaining.is_empty(),
+        "nothing more than the paragraphs: {remaining:?}"
+    );
+
+    // The editor node and its runs say the same.
+    VisualTestContext::from_window(page.handle, &page.cx).simulate_accessibility_activation();
+    let tree = page.with_window(|window, _| window.debug_a11y_tree_json().unwrap_or_default());
+    let editor =
+        page.with_window(|window, _| window.find("prose-editor").value().map(str::to_owned));
+    assert_eq!(editor.as_deref(), Some(page.rows_text().as_str()));
+    assert_eq!(tree.matches("\"role\": \"TextRun\"").count(), rows.len());
+    for row in &rows {
+        assert!(tree.contains(row), "a run holds {row:?}");
+    }
+}

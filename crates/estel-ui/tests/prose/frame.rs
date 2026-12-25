@@ -299,3 +299,65 @@ fn a_divider_title_with_separators_is_reported_as_the_writer_wrote_it() {
     builder.add_scene(1, 0.0, &scene);
     assert_eq!(builder.finish().rows_text(), title);
 }
+
+/// Lines that mix a run drawn right to left with other content, or that
+/// start with spaces before right-to-left letters.
+fn mixed_lines() -> Vec<String> {
+    vec![
+        format!(
+            "lead in words then {}and back to the end of the line.",
+            hebrew(6)
+        ),
+        format!(
+            "{}then some English words in the middle {}",
+            arabic(4),
+            hebrew(4)
+        ),
+        format!("  {}", hebrew(12)),
+        format!("\u{a0}{}tail\u{2005}{}", arabic(5), hebrew(5)),
+        format!(
+            "one {} two {} three {} four",
+            hebrew(3),
+            arabic(3),
+            hebrew(3)
+        ),
+    ]
+}
+
+#[test]
+fn rows_of_a_line_that_mixes_directions_tile_it_at_every_width_without_panicking() {
+    use estel_core::{Block, BlockId, BlockKind};
+    let system = text_system();
+    let theme = Theme::new(ThemeName::SlateDark);
+    for style in [ParagraphStyle::WebSerialBlock, ParagraphStyle::BookIndent] {
+        for column in [90.0, 160.0, 240.0, 400.0, 700.0] {
+            let ctx = LayoutContext {
+                text: &system,
+                typography: &Typography::STANDARD,
+                style,
+                theme: &theme,
+                column,
+            };
+            for text in mixed_lines() {
+                let block = Block::new(BlockId(1), BlockKind::Paragraph, text.clone());
+                let layout = layout_block(&block, &ctx);
+                let mut at = 0;
+                for row in &layout.rows {
+                    assert_eq!(
+                        row.range.start, at,
+                        "{text:?} at {column}: a gap or an overlap"
+                    );
+                    assert!(row.range.end > at, "{text:?} at {column}: an empty row");
+                    assert!(
+                        text.is_char_boundary(row.range.end),
+                        "{text:?} at {column}: a cut inside a character"
+                    );
+                    at = row.range.end;
+                }
+                assert_eq!(at, text.len(), "{text:?} at {column}: the rows stop early");
+                let shown: String = layout.rows.iter().map(|row| row.text.as_ref()).collect();
+                assert_eq!(shown, text, "{text:?} at {column}");
+            }
+        }
+    }
+}
