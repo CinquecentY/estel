@@ -1,6 +1,7 @@
 //! The prose page: wrapping, layout, the window and scrolling. One test
 //! program, so the helpers that shape real text are shared.
 
+mod caret;
 mod common;
 mod flow;
 mod frame;

@@ -566,3 +566,11 @@ fn a_run_of_cases_that_is_dropped_without_finish_or_has_no_case_fails() {
     let message = panic_message(empty.expect_err("no case").as_ref());
     assert!(message.contains("no case was checked"), "{message}");
 }
+
+/// Makes the window of `page` the active one, as the platform does when the
+/// writer clicks it, and lets the change reach the page.
+pub fn activate(page: &mut super::page::Page) {
+    page.with_window(|window, _| window.activate_window());
+    page.cx.run_until_parked();
+    page.frame();
+}
