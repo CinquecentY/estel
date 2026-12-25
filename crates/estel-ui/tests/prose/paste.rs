@@ -215,3 +215,134 @@ fn a_large_paste_is_one_step_and_takes_the_text_whole() {
     key(&mut page, "ctrl-z");
     assert_eq!(blocks(&page, 0), ["p:One two.", "p:Three."]);
 }
+
+fn fixture_html(name: &str) -> String {
+    let path = format!(
+        "{}/../estel-core/tests/fixtures/clipboard/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let bytes = std::fs::read(path).expect("the fixture");
+    estel_io::clipboard::cf_html::fragment(&bytes).expect("a fragment")
+}
+
+fn rich(html: &str, text: &str) -> ClipboardRead {
+    ClipboardRead {
+        text: Some(text.to_owned()),
+        html: Some(html.to_owned()),
+    }
+}
+
+#[test]
+fn ctrl_v_puts_in_the_blocks_of_a_page_of_html_and_one_step_takes_them_back() {
+    let (mut page, _) = page_with_clipboard(rich(
+        &fixture_html("chromium.html"),
+        "A short title\nPlain words",
+    ));
+    key(&mut page, "ctrl-end enter ctrl-v");
+    assert_eq!(
+        blocks(&page, 0),
+        [
+            "p:One two.",
+            "p:Three.",
+            "h2:A short title",
+            "p:Plain words, strong words, slanted words and struck words with a linked phrase in it.",
+            "p:Second paragraph\\nafter a break, semi bold and oblique.",
+            "li0:First item",
+            "li0:Second item",
+            "li1:Nested item",
+            "li1:Another nested",
+            "li2:Deep item",
+            "li0:Numbered one",
+            "li0:Numbered two",
+            "q:A quoted line.",
+            "q:Another quoted line.",
+            "hr:",
+            "p:Last paragraph & entities <done> \u{e9}\u{e9}\u{1f44d}.",
+        ]
+    );
+    key(&mut page, "ctrl-z");
+    assert_eq!(blocks(&page, 0), ["p:One two.", "p:Three.", "p:"]);
+}
+
+#[test]
+fn each_recorded_page_goes_in_and_saves_as_a_file_that_reads_back() {
+    for name in [
+        "chromium.html",
+        "firefox.html",
+        "google-docs.html",
+        "word.html",
+        "libreoffice.html",
+    ] {
+        let (mut page, _) = page_with_clipboard(rich(&fixture_html(name), "plain"));
+        key(&mut page, "ctrl-end enter ctrl-v");
+        assert!(blocks(&page, 0).len() > 4, "{name}");
+        key(&mut page, "ctrl-s");
+        let saved = std::fs::read_to_string(page.folder.path().join("a.md")).expect("the file");
+        let again = estel_core::SceneDoc::parse(&saved).expect("a scene file");
+        assert_eq!(again.to_markdown().expect("written"), saved, "{name}");
+        for hidden in [
+            "<p", "<b", "<s", "<h", "<u", "<l", "<a", "<div", "<span", "<font", "<o:", "<!", "</",
+            "mso-", "style", "font-",
+        ] {
+            assert!(!saved.contains(hidden), "{name} wrote {hidden}: {saved}");
+        }
+    }
+}
+
+#[test]
+fn the_html_wins_unless_it_holds_nothing_to_show() {
+    let (mut page, _) = page_with_clipboard(rich("<p><b>rich</b></p>", "plain"));
+    key(&mut page, "ctrl-end enter ctrl-v");
+    assert_eq!(blocks(&page, 0)[2], "p:rich");
+    let (mut page, _) = page_with_clipboard(rich("<p>&nbsp;</p><!-- c -->", "plain"));
+    key(&mut page, "ctrl-end enter ctrl-v");
+    assert_eq!(blocks(&page, 0)[2], "p:plain");
+    let (mut page, _) = page_with_clipboard(ClipboardRead {
+        text: None,
+        html: Some("<p>only html</p>".into()),
+    });
+    key(&mut page, "ctrl-end enter ctrl-v");
+    assert_eq!(blocks(&page, 0)[2], "p:only html");
+}
+
+#[test]
+fn html_over_the_limit_is_not_read_and_the_plain_text_goes_in() {
+    let big = format!("<p>{}</p>", "x".repeat(16 * 1024 * 1024));
+    let (mut page, _) = page_with_clipboard(rich(&big, "the plain text"));
+    key(&mut page, "ctrl-end enter ctrl-v");
+    assert_eq!(blocks(&page, 0)[2], "p:the plain text");
+}
+
+#[test]
+fn pasted_html_is_tidied_when_smart_typography_is_on_and_not_when_it_is_off() {
+    let html = "<p>\"a\" -- <b>'b'</b></p>";
+    let (mut page, _) = page_with_clipboard(rich(html, "x"));
+    key(&mut page, "ctrl-end enter ctrl-v");
+    assert_eq!(
+        blocks(&page, 0)[2],
+        "p:\u{201C}a\u{201D} \u{2014} \u{2018}b\u{2019}"
+    );
+    let (mut page, _) = page_with_clipboard(rich(html, "x"));
+    let prose = page
+        .view
+        .read_with(&page.cx, |window, _| window.prose().clone());
+    prose.update(&mut page.cx, |prose, _| prose.set_smart_typography(false));
+    key(&mut page, "ctrl-end enter ctrl-v");
+    assert_eq!(blocks(&page, 0)[2], "p:\"a\" -- 'b'");
+}
+
+#[test]
+fn html_pasted_into_a_raw_block_puts_the_plain_text_in_as_it_is() {
+    let files = vec![("a.md".to_owned(), "```\ncode\n```\n".to_owned())];
+    let mut page = open(&files);
+    activate(&mut page);
+    let clipboard = Rc::new(MemoryClipboard::new());
+    clipboard.set_read(rich("<p><b>rich</b></p>", "plain \"text\" -- here"));
+    page.cx
+        .update(|cx| cx.set_global(ClipboardGlobal(clipboard.clone())));
+    key(&mut page, "ctrl-home ctrl-v");
+    assert_eq!(
+        blocks(&page, 0)[0],
+        "raw:plain \"text\" -- here```\\ncode\\n```"
+    );
+}

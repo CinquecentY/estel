@@ -10,6 +10,9 @@ use gpui_kit::Context;
 use super::view::ProseView;
 use crate::ClipboardGlobal;
 
+/// HTML over this is not read; the plain text is pasted.
+const MAX_HTML_BYTES: usize = 16 * 1024 * 1024;
+
 impl ProseView {
     /// `Ctrl+V`: the HTML of the clipboard when it holds text to show, else
     /// its plain text, tidied as typed text is when Smart Typography is on.
@@ -58,8 +61,20 @@ impl ProseView {
             } else {
                 Tidy::Off
             };
-            let text = read.text.as_deref()?;
-            let pasted = paste::blocks(PasteSource::Plain(text), tidy);
+            // The page's own HTML wins unless it holds nothing to show.
+            let rich = read
+                .html
+                .as_deref()
+                .filter(|html| !plain_only && html.len() <= MAX_HTML_BYTES)
+                .map(|html| paste::blocks(PasteSource::Html(html), tidy))
+                .filter(|blocks| !blocks.is_empty());
+            let pasted = match rich {
+                Some(blocks) => blocks,
+                None => {
+                    let text = read.text.as_deref()?;
+                    paste::blocks(PasteSource::Plain(text), tidy)
+                }
+            };
             if pasted.is_empty() {
                 return None;
             }
