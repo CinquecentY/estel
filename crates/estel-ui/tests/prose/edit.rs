@@ -3,7 +3,7 @@
 
 use estel_core::{Block, BlockKind};
 use estel_ui::prose::view::ProseView;
-use gpui_kit::{Context, Modifiers};
+use gpui_kit::{Context, Modifiers, VisualTestContext};
 
 use super::caret::{head, key, open, scenes};
 use super::common::activate;
@@ -555,4 +555,90 @@ fn the_other_page_does_not_scroll_when_the_first_one_edits() {
     key(&mut page, "ctrl-z");
     let after = other.read_with(&page.cx, |view, _| view.page().scroll_top());
     assert_eq!(before, after);
+}
+
+fn any_dirty(page: &Page) -> bool {
+    page.view
+        .read_with(&page.cx, |window, cx| window.session().read(cx).any_dirty())
+}
+
+fn names(folder: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// Puts a directory where the file of the first scene is, so no write to it
+/// can succeed.
+fn block_the_file(page: &Page) -> std::path::PathBuf {
+    let path = page.folder.path().join("a.md");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    path
+}
+
+#[test]
+fn a_save_that_cannot_write_leaves_the_text_in_the_window_and_still_changed() {
+    let mut page = open(&[("a.md".into(), "One.\n".into())]);
+    activate(&mut page);
+    type_text(&mut page, "More ");
+    let typed = blocks(&page, 0);
+    assert!(any_dirty(&page));
+    let path = block_the_file(&page);
+    let before = names(page.folder.path());
+    key(&mut page, "ctrl-s");
+    assert!(any_dirty(&page), "the scene is still changed");
+    assert_eq!(blocks(&page, 0), typed, "the text is still in the window");
+    assert_eq!(names(page.folder.path()), before, "no half-written file");
+    assert!(path.is_dir());
+    // The way is cleared: the next save writes it.
+    std::fs::remove_dir(&path).unwrap();
+    key(&mut page, "ctrl-s");
+    assert!(!any_dirty(&page));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "More One.\n");
+}
+
+fn close(page: &Page) -> bool {
+    VisualTestContext::from_window(page.handle, &page.cx).simulate_close()
+}
+
+#[test]
+fn a_close_with_changes_that_cannot_be_written_is_refused_once_and_then_allowed() {
+    let mut page = open(&[("a.md".into(), "One.\n".into())]);
+    activate(&mut page);
+    type_text(&mut page, "More ");
+    let path = block_the_file(&page);
+    assert!(!close(&page), "the first close is refused");
+    assert!(any_dirty(&page));
+    assert!(
+        close(&page),
+        "the next one is allowed, the way still blocked"
+    );
+    assert!(path.is_dir());
+}
+
+#[test]
+fn a_close_writes_the_changes_and_the_refusal_is_forgotten_after_a_good_save() {
+    let mut page = open(&[("a.md".into(), "One.\n".into())]);
+    activate(&mut page);
+    type_text(&mut page, "More ");
+    let path = block_the_file(&page);
+    assert!(!close(&page));
+    std::fs::remove_dir(&path).unwrap();
+    key(&mut page, "ctrl-s");
+    assert!(!any_dirty(&page));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "More One.\n");
+    // A later failure is refused once again, not allowed at once.
+    type_text(&mut page, "Again ");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert!(!close(&page), "refused again after a good save in between");
+    assert!(close(&page));
+    // With the way clear the close writes the text and goes.
+    std::fs::remove_dir(&path).unwrap();
+    assert!(close(&page), "the save in the close succeeds now");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "More Again One.\n");
 }
