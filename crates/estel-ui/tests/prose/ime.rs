@@ -270,6 +270,38 @@ fn losing_the_focus_commits_what_is_composed() {
 }
 
 #[test]
+fn the_window_going_inactive_commits_what_is_composed() {
+    use gpui_kit::VisualTestContext;
+    let mut page = open(&files());
+    activate(&mut page);
+    with_input(&mut page, |input, cx| {
+        input.compose_text(None, "ab", Some(2..2), cx);
+    });
+    assert!(composing(&page));
+    VisualTestContext::from_window(page.handle, &page.cx).deactivate_window();
+    page.frame();
+    assert!(!composing(&page));
+    assert_eq!(blocks(&page, 0)[0], "p:abFirst paragraph here.");
+    assert_eq!(steps(&page), 1);
+}
+
+#[test]
+fn a_press_of_the_pointer_alone_ends_the_wait_for_a_late_result() {
+    use super::pointer::{point_of, press};
+    let mut page = open(&files());
+    activate(&mut page);
+    with_input(&mut page, |input, cx| {
+        input.compose_text(None, "ab", Some(2..2), cx);
+    });
+    key(&mut page, "ctrl-s");
+    // Nothing but a press of the pointer comes between the save and the text.
+    let at = point_of(&page, 0, 0, 0);
+    press(&mut page, at, 1, gpui_kit::Modifiers::default());
+    with_input(&mut page, |input, cx| input.commit_text("ab", cx));
+    assert_eq!(blocks(&page, 0)[0], "p:ababFirst paragraph here.");
+}
+
+#[test]
 fn a_scene_jump_while_composing_keeps_the_text_and_moves_the_caret() {
     let mut page = open(&files());
     activate(&mut page);
