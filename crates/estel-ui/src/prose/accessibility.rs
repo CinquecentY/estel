@@ -213,13 +213,23 @@ pub fn selection_ends(
     (anchor_side != head_side || anchor_side == 0).then_some((anchor, head))
 }
 
+/// Which text-run node of a row holds the character `character` and its index
+/// inside that node: a row is described in runs of at most `RUN_CHARACTERS`
+/// characters.
+pub fn run_of(character: usize) -> (usize, usize) {
+    (character / RUN_CHARACTERS, character % RUN_CHARACTERS)
+}
+
 /// Tells the screen reader what is selected, as the first and last character
 /// of the selection in the runs `push_runs` pushed.
 pub fn push_selection(ends: Option<(TextPlace, TextPlace)>, builder: &mut A11ySubtreeBuilder) {
     let Some((anchor, focus)) = ends else { return };
-    let position = |at: TextPlace| accesskit::TextPosition {
-        node: builder.synthetic_node_id(("row", at.row, at.character / RUN_CHARACTERS)),
-        character_index: at.character % RUN_CHARACTERS,
+    let position = |at: TextPlace| {
+        let (run, character_index) = run_of(at.character);
+        accesskit::TextPosition {
+            node: builder.synthetic_node_id(("row", at.row, run)),
+            character_index,
+        }
     };
     let selection = accesskit::TextSelection {
         anchor: position(anchor),

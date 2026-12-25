@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use estel_ui::prose::accessibility::{TextPlace, selection_ends};
+use estel_ui::prose::accessibility::{TextPlace, run_of, selection_ends};
 use estel_ui::prose::flow::{SceneLayout, layout_scene};
 use estel_ui::prose::frame::{FrameBuilder, FrameRows};
 use estel_ui::prose::layout::{LayoutContext, layout_block};
@@ -188,4 +188,15 @@ fn an_empty_screen_says_nothing() {
         selection_ends(&frame, selection(Pos::at(0, 0, 0), Pos::at(0, 0, 1))),
         None
     );
+}
+
+#[test]
+fn a_character_of_a_long_row_is_named_by_its_run_and_its_place_in_the_run() {
+    assert_eq!(run_of(0), (0, 0));
+    assert_eq!(run_of(254), (0, 254));
+    assert_eq!(run_of(255), (1, 0));
+    assert_eq!(run_of(600), (2, 90));
+    // Every character of a long row has exactly one name and the names run in order.
+    let names: Vec<(usize, usize)> = (0..1000).map(run_of).collect();
+    assert!(names.windows(2).all(|pair| pair[0] < pair[1]));
 }
