@@ -176,14 +176,23 @@ impl DocumentStore {
     /// The scene counts as saved only after the write succeeded.
     pub fn save(&mut self, id: DocId) -> Result<(), StoreError> {
         let open = self.docs.get_mut(&id).ok_or(StoreError::NotOpen(id))?;
-        let text = open
+        let written = open
             .doc
-            .to_markdown()
+            .to_markdown_report()
             .map_err(|source| StoreError::Unwritable {
                 path: open.path.clone(),
                 source,
             })?;
-        write_atomic(&open.path, &text)?;
+        if !written.settled {
+            // The text is still saved, as the last round wrote it: nothing is
+            // lost, but a second save may write other blank lines.
+            eprintln!(
+                "estel: the text of {} did not settle after {} rounds of writing; saved as the last round wrote it",
+                open.path.display(),
+                written.rounds
+            );
+        }
+        write_atomic(&open.path, &written.text)?;
         open.saved_version = open.version;
         Ok(())
     }

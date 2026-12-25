@@ -26,28 +26,62 @@ pub(crate) fn parse(raw: &str) -> Result<SceneDoc, SceneError> {
     })
 }
 
+thread_local! {
+    /// Whether the reader is reading text only to try how a block is written.
+    static TRYING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Marks that the reader is trying a form of writing: what it reads in the
+/// meantime is compared with blocks as written plain, not tried again.
+struct Trying(bool);
+
+impl Trying {
+    fn enter() -> Self {
+        Self(TRYING.replace(true))
+    }
+}
+
+impl Drop for Trying {
+    fn drop(&mut self) {
+        TRYING.set(self.0);
+    }
+}
+
+/// Whether the reader is trying a form of writing.
+pub(super) fn trying() -> bool {
+    TRYING.get()
+}
+
 /// Whether `inline` (as written for `block`) is read back as the same text
 /// and marks.
 pub(crate) fn reads_back(inline: &str, block: &Block, heading: bool) -> bool {
+    let _trying = Trying::enter();
     let source = if heading {
         format!("# {inline}")
     } else {
         inline.to_owned()
     };
     // Markdown cannot style the blanks at the edge of a run.
-    let expected: Vec<Mark> = block
-        .marks()
-        .iter()
-        .filter_map(|mark| {
-            let run = &block.text()[mark.range.clone()];
-            let lead = run.len() - run.trim_start().len();
-            let trail = run.len() - run.trim_end().len();
-            (lead < run.len()).then(|| Mark {
-                range: mark.range.start + lead..mark.range.end - trail,
+    let mut expected: Vec<Mark> = Vec::new();
+    for mark in block.marks() {
+        let run = &block.text()[mark.range.clone()];
+        let lead = run.len() - run.trim_start().len();
+        let trail = run.len() - run.trim_end().len();
+        if lead == run.len() {
+            continue;
+        }
+        let range = mark.range.start + lead..mark.range.end - trail;
+        // The reader gives one mark for two that touch and have the same flags.
+        match expected.last_mut() {
+            Some(last) if last.range.end == range.start && last.flags == mark.flags => {
+                last.range.end = range.end;
+            }
+            _ => expected.push(Mark {
+                range,
                 flags: mark.flags,
-            })
-        })
-        .collect();
+            }),
+        }
+    }
     match body_blocks(&source).as_slice() {
         [read] => read.text() == block.text() && read.marks() == expected,
         _ => false,
@@ -62,6 +96,27 @@ struct Piece {
 }
 
 pub(super) fn body_blocks(body: &str) -> Vec<Block> {
+    // What the reader compares with how a block is written knows of no
+    // definitions but those of the text it reads: a first look finds them (they
+    // are source text), and a second read goes with them when there are any.
+    let first = {
+        let _none = write::Defined::none();
+        read_blocks(body)
+    };
+    let defined = write::Defined::of(&first);
+    if defined.is_empty() {
+        return first;
+    }
+    read_blocks(body)
+}
+
+/// Whether the writer gives `source` for a block: plain, which is how almost
+/// everything is written, or with the marks tried against the reader.
+fn is_written_as(source: &str, write: impl Fn(bool) -> String) -> bool {
+    write(false) == source || write(true) == source
+}
+
+fn read_blocks(body: &str) -> Vec<Block> {
     let events: Vec<_> = Parser::new_ext(body, Options::ENABLE_STRIKETHROUGH)
         .into_offset_iter()
         .collect();
@@ -84,6 +139,8 @@ pub(super) fn body_blocks(body: &str) -> Vec<Block> {
     let mut covered = 0;
     let mut index = 0;
     let mut previous_was_list = false;
+    // The kind of the list just before, when it was read as items.
+    let mut previous_items: Option<bool> = None;
     while index < events.len() {
         let last = block_end(&events, index);
         let range = events[index].1.clone();
@@ -95,6 +152,10 @@ pub(super) fn body_blocks(body: &str) -> Vec<Block> {
         let gap = trim_blank_lines(&body[covered..line_start]);
         if !gap.is_empty() {
             push(&mut blocks, raw(gap), None);
+            // A block of its own stands between this block and the one
+            // before it, so a list here does not follow a list straight.
+            previous_was_list = false;
+            previous_items = None;
         }
         // The parser's end offset can run over blank-only lines and over the
         // indentation of the next block (a list does), so the source ends at
@@ -102,12 +163,20 @@ pub(super) fn body_blocks(body: &str) -> Vec<Block> {
         // that line are the writer's text.
         let source = trim_trailing_blank_lines(&body[line_start..range.end]);
         let is_list = matches!(events[index].0, Event::Start(Tag::List(_)));
+        let ordered = matches!(events[index].0, Event::Start(Tag::List(Some(_))));
+        let mut items_now: Option<bool> = None;
         match convert(&events[index..=last]) {
             Some(pieces) if is_list => {
                 let items: Vec<Block> = pieces.iter().map(trial_block).collect();
-                if previous_was_list || write::list(&items, false) != source {
+                // A list straight after a list is source text, unless the
+                // list before it was items of the other kind: then it is a
+                // list of its own, as the writer parts them.
+                let follows_other_kind = previous_items == Some(!ordered);
+                if (previous_was_list && !follows_other_kind) || write::list(&items, true) != source
+                {
                     push(&mut blocks, raw(source), None);
                 } else {
+                    items_now = Some(ordered);
                     for piece in pieces {
                         push(&mut blocks, piece, None);
                     }
@@ -115,13 +184,15 @@ pub(super) fn body_blocks(body: &str) -> Vec<Block> {
             }
             Some(mut pieces) => {
                 let piece = pieces.remove(0);
-                let verbatim = (write::canonical(&trial_block(&piece), false) != source)
+                let trial = trial_block(&piece);
+                let verbatim = (!is_written_as(source, |check| write::canonical(&trial, check)))
                     .then(|| source.to_owned());
                 push(&mut blocks, piece, verbatim);
             }
             None => push(&mut blocks, raw(source), None),
         }
         previous_was_list = is_list;
+        previous_items = items_now;
         covered = line_start + source.len();
         index = last + 1;
     }

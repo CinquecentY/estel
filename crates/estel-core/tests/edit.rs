@@ -813,10 +813,18 @@ fn moving_an_ordered_item_numbers_the_lists_it_leaves_and_joins() {
 }
 
 #[test]
-fn a_moved_item_takes_the_kind_of_the_list_it_joins() {
+fn a_moved_item_keeps_its_kind_and_a_list_of_the_other_kind_is_a_list_of_its_own() {
     let blocks = doc(&["ul0:a", "ol1:1:b", "ul0:c"]);
     let (after, _) = run(&blocks, edit::outdent(&blocks, cs(1, 0)));
-    assert_eq!(after, ["ul0:a", "ul0:b", "ul0:c"]);
+    assert_eq!(after, ["ul0:a", "ol0:1:b", "ul0:c"]);
+    // Two lists of different kinds that meet are two lists, whatever the
+    // block between them was, and the second starts again.
+    let blocks = doc(&["ul0:a", "ul0:b", "p:", "ol0:5:c", "ol0:6:d"]);
+    let (after, _) = run(&blocks, edit::delete_forward(&blocks, cs(2, 0)));
+    assert_eq!(after, ["ul0:a", "ul0:b", "ol0:5:c", "ol0:6:d"]);
+    let blocks = doc(&["ol0:3:a", "ol0:4:b", "p:", "ul0:c", "ul0:d"]);
+    let (after, _) = run(&blocks, edit::delete_forward(&blocks, cs(2, 0)));
+    assert_eq!(after, ["ol0:3:a", "ol0:4:b", "ul0:c", "ul0:d"]);
 }
 
 // Marks

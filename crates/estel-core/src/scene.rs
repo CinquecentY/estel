@@ -253,6 +253,20 @@ pub struct SceneDoc {
     pub blocks: Vec<Block>,
 }
 
+/// A scene written as text, with a report of how it was written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Written {
+    /// The text of the file.
+    pub text: String,
+    /// How many times more than once the body was written: source text that
+    /// was edited can read back as other blocks than the ones written, and
+    /// writing what is read gives the text a second save would write.
+    pub rounds: usize,
+    /// Whether the text stopped changing. When it did not, the last text is
+    /// the one given, and a second save may write other bytes.
+    pub settled: bool,
+}
+
 impl SceneDoc {
     /// Reads a scene file's text. Fails only for a file whose frontmatter is
     /// damaged; such a file must not be written.
@@ -262,6 +276,13 @@ impl SceneDoc {
 
     /// The text to write to the scene's file.
     pub fn to_markdown(&self) -> Result<String, SceneError> {
+        Ok(markdown::write::document(self)?.text)
+    }
+
+    /// The text to write, and how it came about: how many more times the
+    /// text was written and read to make it the text a second save writes,
+    /// and whether it got there.
+    pub fn to_markdown_report(&self) -> Result<Written, SceneError> {
         markdown::write::document(self)
     }
 

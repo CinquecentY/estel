@@ -6,10 +6,90 @@
 use estel_io::frontmatter::is_fence;
 use estel_io::text::is_blank;
 
-use crate::scene::{Block, BlockKind, Mark, MarkFlags, SceneDoc, SceneError};
+use crate::scene::{Block, BlockKind, Mark, MarkFlags, SceneDoc, SceneError, Written};
 
-pub(crate) fn document(doc: &SceneDoc) -> Result<String, SceneError> {
-    let body = settled(&doc.blocks);
+thread_local! {
+    /// The labels the scene being written defines for link references, in the
+    /// form a reader compares them (lower case, blanks as one space).
+    static DEFINED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Holds the labels of a scene's link reference definitions while it is
+/// written, and gives the earlier ones back after.
+pub(super) struct Defined(Vec<String>);
+
+impl Defined {
+    /// The labels that the source text of `blocks` defines. A bracketed word
+    /// that is one of them reads as a link in the same file, so its bracket is
+    /// written with a backslash.
+    pub(super) fn of(blocks: &[Block]) -> Self {
+        let mut labels = Vec::new();
+        for block in blocks
+            .iter()
+            .filter(|b| b.kind() == BlockKind::RawPassthrough)
+        {
+            for line in block.text().split('\n') {
+                let line = line.trim_start_matches(' ');
+                let Some(rest) = line.strip_prefix('[') else {
+                    continue;
+                };
+                if let Some((label, after)) = rest.split_once(']')
+                    && after.starts_with(':')
+                    && !label.contains('[')
+                {
+                    let label = normal_label(label);
+                    // A label with nothing in it defines nothing.
+                    if !label.is_empty() {
+                        labels.push(label);
+                    }
+                }
+            }
+        }
+        Self(DEFINED.replace(labels))
+    }
+
+    /// Nothing defined: what the reader does while it compares what it reads
+    /// with how a block is written.
+    pub(super) fn none() -> Self {
+        Self(DEFINED.replace(Vec::new()))
+    }
+
+    /// Whether no label is defined.
+    pub(super) fn is_empty(&self) -> bool {
+        DEFINED.with(|defined| defined.borrow().is_empty())
+    }
+}
+
+impl Drop for Defined {
+    fn drop(&mut self) {
+        DEFINED.replace(std::mem::take(&mut self.0));
+    }
+}
+
+fn normal_label(label: &str) -> String {
+    label
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// Whether the `[` at `at` opens a bracketed word that is a defined label.
+fn opens_defined_label(text: &str, at: usize) -> bool {
+    let rest = &text[at + 1..];
+    let Some(end) = rest.find([']', '[', '\n']) else {
+        return false;
+    };
+    rest[end..].starts_with(']')
+        && DEFINED.with(|defined| defined.borrow().contains(&normal_label(&rest[..end])))
+}
+
+/// How many times the body is written again at most, each time from what a
+/// reader makes of the text before.
+const MOST_ROUNDS: usize = 4;
+
+pub(crate) fn document(doc: &SceneDoc) -> Result<Written, SceneError> {
+    let (body, rounds, settled) = settled(&doc.blocks);
     let mut out = String::new();
     match &doc.frontmatter {
         Some(frontmatter) => {
@@ -31,31 +111,39 @@ pub(crate) fn document(doc: &SceneDoc) -> Result<String, SceneError> {
             out.push('\n');
         }
     }
-    Ok(out)
+    Ok(Written {
+        text: out,
+        rounds,
+        settled,
+    })
 }
 
-/// The body as a reader gives it back and a second save writes it. Source text
-/// that was edited can run into the source text before it (an indented line
-/// after a blank line goes on with the list above) and is then read as other
-/// blocks than the ones written; writing what is read gives the text a second
-/// save would write, and that is what is saved, so a save, a reload and a save
-/// write the same bytes. A scene with no edited source text is written as it
-/// is.
-fn settled(blocks: &[Block]) -> String {
+/// The body as a reader gives it back and a second save writes it, how many
+/// times it was written again to get there, and whether it got there. Source
+/// text that was edited can run into the source text before it (an indented
+/// line after a blank line goes on with the list above) and is then read as
+/// other blocks than the ones written; writing what is read gives the text a
+/// second save would write, and that is what is saved, so a save, a reload and
+/// a save write the same bytes. A scene with no edited source text is written
+/// once. Only blank lines between blocks change from one round to the next.
+fn settled(blocks: &[Block]) -> (String, usize, bool) {
     let mut text = body(blocks);
-    if blocks
+    if !blocks
         .iter()
         .any(|block| block.kind() == BlockKind::RawPassthrough && block.rev() != 0)
     {
-        for _ in 0..4 {
-            let again = body(&super::load::body_blocks(&text));
-            if again == text {
-                break;
-            }
-            text = again;
-        }
+        return (text, 0, true);
     }
-    text
+    for rounds in 0..MOST_ROUNDS {
+        let again = body(&super::load::body_blocks(&text));
+        if again == text {
+            return (text, rounds, true);
+        }
+        text = again;
+    }
+    // One more look: the text of the last round may be the settled one.
+    let settled = body(&super::load::body_blocks(&text)) == text;
+    (text, MOST_ROUNDS, settled)
 }
 
 /// The blocks as text, separated by blank lines. Items of a list are only
@@ -65,6 +153,7 @@ fn settled(blocks: &[Block]) -> String {
 /// two lists with nothing between them are one list, which is also how a
 /// reader finds them.
 fn body(blocks: &[Block]) -> String {
+    let _defined = Defined::of(blocks);
     let flat = flatten(blocks);
     let mut parts: Vec<String> = Vec::new();
     let mut index = 0;
@@ -93,26 +182,28 @@ fn body(blocks: &[Block]) -> String {
 }
 
 /// The blocks that are written, in order: the ones an edit left empty are
-/// out, and source text that was edited is the blocks it reads as now, so that
-/// reading the file and writing it again gives the same file. A raw block
-/// that was edited and leaves something open (a fence, a comment) is closed,
-/// so that it cannot take the blocks after it into itself.
+/// out. A raw block that was edited and leaves something open (a fence, a
+/// comment) is closed, so that it cannot take the blocks after it into
+/// itself.
 fn flatten(blocks: &[Block]) -> Vec<std::borrow::Cow<'_, Block>> {
     use std::borrow::Cow;
     let mut flat: Vec<Cow<Block>> = Vec::new();
     for block in blocks {
         if block.kind() == BlockKind::RawPassthrough && block.rev() != 0 {
+            // Source text is written as it is: nothing but the blank lines
+            // at its ends goes, and a line that closes what it leaves open
+            // comes after it. It is never turned into other blocks, which
+            // would write it in another form.
             let source = super::load::trim_blank_lines(block.text());
-            let mut read = super::load::body_blocks(source);
-            if let Some(last) = read.last_mut()
-                && last.kind() == BlockKind::RawPassthrough
-            {
-                let text = close_open_constructs(last.text());
-                if text != last.text() {
-                    *last = Block::from_parts(last.id, last.kind(), text, Vec::new());
-                }
+            if !source.is_empty() {
+                let text = close_open_constructs(source);
+                flat.push(Cow::Owned(Block::from_parts(
+                    block.id,
+                    BlockKind::RawPassthrough,
+                    text,
+                    Vec::new(),
+                )));
             }
-            flat.extend(read.into_iter().map(Cow::Owned));
         } else if !is_left_out(block) {
             flat.push(Cow::Borrowed(block));
         }
@@ -246,8 +337,9 @@ fn tidy(block: &Block) -> std::borrow::Cow<'_, Block> {
     Cow::Owned(Block::from_parts(block.id, block.kind(), new_text, marks))
 }
 
-/// A block in the serializer's own style. With `check` off the inline text is
-/// not tried against the reader (the reader itself uses it that way).
+/// A block in the serializer's own style. With `check` off, or while the
+/// reader is trying a form of writing, the inline text is not tried against
+/// the reader.
 pub(crate) fn canonical(block: &Block, check: bool) -> String {
     let block = &*tidy(block);
     match block.kind() {
@@ -294,6 +386,20 @@ pub(crate) fn list(items: &[Block], check: bool) -> String {
         };
         let item = &*tidy(item);
         let depth = usize::from(depth).min(content_columns.len());
+        if depth == 0
+            && kinds
+                .first()
+                .copied()
+                .flatten()
+                .is_some_and(|kind| kind != ordered)
+        {
+            // A list of the other kind is a list of its own, parted from the
+            // one before it by a blank line, with its own markers.
+            lines.push(String::new());
+            content_columns.clear();
+            numbers.clear();
+            kinds.clear();
+        }
         if item.text().is_empty() && depth > 0 && depth == content_columns.len() {
             // An item with nothing in it cannot start the list inside an item:
             // its marker alone, right under the line of the item above, would
@@ -353,24 +459,311 @@ const DELIMITERS: [(MarkFlags, &str); 3] = [
 /// would start Markdown written with a backslash. Blanks at the edge of a
 /// marked run go outside the delimiters, where Markdown needs them.
 fn inline(block: &Block, heading: bool, check: bool) -> String {
-    let out = inline_with_marks(block, heading);
-    if !check || super::load::reads_back(&out, block, heading) {
+    let all: Vec<Placed> = block.marks().iter().cloned().map(Placed::plain).collect();
+    let out = inline_with_marks(block.text(), &all, heading);
+    // While the reader tries a form of writing it does not try another inside.
+    if !check || super::load::trying() || super::load::reads_back(&out, block, heading) {
         return out;
     }
-    // A mark cannot always be written where it stands: bold that ends in a
-    // bracket and goes on in a word cannot be closed there. The mark is kept
-    // and its edge moves in past the punctuation that is in the way, as far as
-    // needed and no further.
-    let with = |marks: Vec<Mark>| {
-        Block::from_parts(block.id, block.kind(), block.text().to_owned(), marks)
-    };
-    let mut kept: Vec<Mark> = Vec::new();
+    // A mark cannot always be written where it stands. Its edge moves in past
+    // the punctuation that is in the way, as far as needed and no further; if
+    // that is not enough its delimiters are tried in the other order; and when
+    // two different marks start or end at one place inside a word, so that no
+    // order of delimiters can close them both, the mark that cannot be closed
+    // is the only one lost on that run and the others stay.
+    let mut kept: Vec<Placed> = Vec::new();
     for mark in block.marks() {
         if let Some(fitted) = fit(block, &kept, mark, heading) {
             kept.push(fitted);
         }
     }
-    inline_with_marks(&with(kept), heading)
+    // When the one-by-one way lost something, the marks are tried again as a
+    // whole with all their delimiters in view: what is lost is then no more
+    // than what no order of delimiters can carry.
+    let marks: Vec<Mark> = kept.iter().map(|p| p.mark.clone()).collect();
+    let lost = lost_bits(block, &marks);
+    if lost > 0
+        && let Some(whole) = marks_as_a_whole(block, heading, lost)
+    {
+        return whole;
+    }
+    inline_with_marks(block.text(), &kept, heading)
+}
+
+/// The most ways of writing the marks of a block as a whole that are tried.
+const MOST_TRIES: usize = 20_000;
+
+/// How many flags the characters of the block lose when it has `marks` and
+/// not the marks it has.
+fn lost_bits(block: &Block, marks: &[Mark]) -> usize {
+    let mut lost = 0;
+    for mark in block.marks() {
+        for at in mark.range.clone() {
+            if !block.text().is_char_boundary(at) {
+                continue;
+            }
+            let kept = marks
+                .iter()
+                .find(|m| m.range.contains(&at))
+                .map_or(MarkFlags::NONE, |m| m.flags);
+            lost += DELIMITERS
+                .iter()
+                .filter(|(flag, _)| mark.flags.contains(*flag) && !kept.contains(*flag))
+                .count();
+        }
+    }
+    lost
+}
+
+/// The marks of the block written together, the delimiters of each in an
+/// order chosen with the ones it touches in view, with as few flags left out
+/// as can be and the least important ones first: the way that reads back and
+/// loses less than `than`. `None` when there is none.
+fn marks_as_a_whole(block: &Block, heading: bool, than: usize) -> Option<String> {
+    // Marks that touch go together; the others do not change how a mark can be
+    // written, and are settled one group after another.
+    let marks = block.marks();
+    let mut groups: Vec<Vec<Mark>> = Vec::new();
+    for mark in marks {
+        match groups.last_mut() {
+            Some(group)
+                if group
+                    .last()
+                    .is_some_and(|last| last.range.end == mark.range.start) =>
+            {
+                group.push(mark.clone());
+            }
+            _ => groups.push(vec![mark.clone()]),
+        }
+    }
+    let mut decided: Vec<Placed> = Vec::new();
+    for group in &groups {
+        decided.extend(the_best_way_to_write(block, heading, &decided, group)?);
+    }
+    let chosen: Vec<Mark> = decided.iter().map(|p| p.mark.clone()).collect();
+    (lost_bits(block, &chosen) < than).then(|| inline_with_marks(block.text(), &decided, heading))
+}
+
+/// How `group`, marks that touch, is written after the marks `decided`: the
+/// first way that reads back, with the least left out.
+fn the_best_way_to_write(
+    block: &Block,
+    heading: bool,
+    decided: &[Placed],
+    group: &[Mark],
+) -> Option<Vec<Placed>> {
+    // Every flag of every mark: the mark it is on and its place in DELIMITERS.
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    for (at, mark) in group.iter().enumerate() {
+        for (bit, (flag, _)) in DELIMITERS.iter().enumerate() {
+            if mark.flags.contains(*flag) {
+                pairs.push((at, bit));
+            }
+        }
+    }
+    let weight = |bit: usize| match DELIMITERS[bit].0 {
+        MarkFlags::BOLD => 4,
+        MarkFlags::ITALIC => 2,
+        _ => 1,
+    };
+    // The sets of flags to leave out: none, then one, two and three.
+    let many = pairs.len().min(16);
+    let mut sets: Vec<Vec<usize>> = vec![Vec::new()];
+    for size in 1..=many.min(3) {
+        let mut of_size: Vec<Vec<usize>> = Vec::new();
+        let mut pick: Vec<usize> = (0..size).collect();
+        loop {
+            of_size.push(pick.clone());
+            let Some(at) = (0..size).rev().find(|&at| pick[at] != many - size + at) else {
+                break;
+            };
+            pick[at] += 1;
+            for next in at + 1..size {
+                pick[next] = pick[next - 1] + 1;
+            }
+        }
+        of_size.sort_by_key(|set| set.iter().map(|&at| weight(pairs[at].1)).sum::<usize>());
+        sets.extend(of_size);
+    }
+    let mut tries = 0;
+    for set in sets {
+        let reduced: Vec<Mark> = group
+            .iter()
+            .enumerate()
+            .filter_map(|(at, mark)| {
+                let mut flags = mark.flags;
+                for &index in &set {
+                    let (owner, bit) = pairs[index];
+                    if owner == at {
+                        flags = flags.without(DELIMITERS[bit].0);
+                    }
+                }
+                (!flags.is_empty()).then(|| Mark {
+                    range: mark.range.clone(),
+                    flags,
+                })
+            })
+            .collect();
+        // Each mark over its own range, and then over the ranges it may be
+        // narrowed to; the least narrowing first.
+        let ranges: Vec<Vec<std::ops::Range<usize>>> = reduced
+            .iter()
+            .map(|mark| {
+                let ranges = narrowed(block, mark);
+                if ranges.is_empty() {
+                    vec![mark.range.clone()]
+                } else {
+                    ranges
+                }
+            })
+            .collect();
+        let mut fits: usize = 1;
+        for each in &ranges {
+            fits = fits.saturating_mul(each.len());
+        }
+        let mut assignments: Vec<Vec<usize>> = Vec::new();
+        if fits <= MOST_NARROWINGS {
+            for mut n in 0..fits {
+                let mut pick = vec![0; ranges.len()];
+                for (slot, each) in pick.iter_mut().zip(&ranges) {
+                    *slot = n % each.len();
+                    n /= each.len();
+                }
+                assignments.push(pick);
+            }
+            assignments.sort_by_key(|pick| pick.iter().sum::<usize>());
+        } else {
+            assignments.push(vec![0; ranges.len()]);
+        }
+        for pick in assignments {
+            let narrowed_marks: Vec<Mark> = reduced
+                .iter()
+                .zip(ranges.iter().zip(&pick))
+                .map(|(mark, (each, at))| Mark {
+                    range: each[*at].clone(),
+                    flags: mark.flags,
+                })
+                .collect();
+            let trial = Block::from_parts(
+                block.id,
+                block.kind(),
+                block.text().to_owned(),
+                decided
+                    .iter()
+                    .map(|p| p.mark.clone())
+                    .chain(narrowed_marks.iter().cloned())
+                    .collect(),
+            );
+            let choices: Vec<Vec<Vec<usize>>> = narrowed_marks
+                .iter()
+                .map(|mark| orders(&delimiters_of(mark.flags)))
+                .collect();
+            let total = choices
+                .iter()
+                .fold(1usize, |all, options| all.saturating_mul(options.len()));
+            for mut combo in 0..total.min(MOST_ORDERS) {
+                tries += 1;
+                if tries > MOST_TRIES {
+                    return None;
+                }
+                // The last mark changes first.
+                let mut picks = vec![0; choices.len()];
+                for (slot, options) in picks.iter_mut().zip(&choices).rev() {
+                    *slot = combo % options.len();
+                    combo /= options.len();
+                }
+                let mut placed: Vec<Placed> = decided.to_vec();
+                placed.extend(narrowed_marks.iter().zip(choices.iter().zip(&picks)).map(
+                    |(mark, (options, pick))| Placed {
+                        mark: mark.clone(),
+                        order: options[*pick].clone(),
+                    },
+                ));
+                let out = inline_with_marks(block.text(), &placed, heading);
+                if super::load::reads_back(&out, &trial, heading) {
+                    return Some(placed.split_off(decided.len()));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The most orders of delimiters tried for one set of marks.
+const MOST_ORDERS: usize = 4096;
+
+/// The most ways of narrowing the marks of a block that are tried together.
+const MOST_NARROWINGS: usize = 64;
+
+/// A mark as it is written: the flags it carries, in the order their
+/// delimiters open, the first being the outermost.
+#[derive(Clone)]
+struct Placed {
+    mark: Mark,
+    order: Vec<usize>,
+}
+
+impl Placed {
+    /// The mark with its delimiters in the usual order.
+    fn plain(mark: Mark) -> Self {
+        let order = delimiters_of(mark.flags);
+        Self { mark, order }
+    }
+}
+
+/// The indexes into `DELIMITERS` of the flags, in the usual order.
+fn delimiters_of(flags: MarkFlags) -> Vec<usize> {
+    (0..DELIMITERS.len())
+        .filter(|&at| flags.contains(DELIMITERS[at].0))
+        .collect()
+}
+
+/// Every order of `items`, the order they come in first.
+fn orders(items: &[usize]) -> Vec<Vec<usize>> {
+    if items.len() <= 1 {
+        return vec![items.to_vec()];
+    }
+    let mut all = Vec::new();
+    for (at, &first) in items.iter().enumerate() {
+        let mut rest = items.to_vec();
+        rest.remove(at);
+        for tail in orders(&rest) {
+            let mut order = vec![first];
+            order.extend(tail);
+            all.push(order);
+        }
+    }
+    all
+}
+
+/// The flags a mark may be written with when it cannot be written with all of
+/// them: the most flags first, and among as many, the ones that matter most.
+fn flag_subsets(flags: MarkFlags) -> Vec<MarkFlags> {
+    let weight = |flag: MarkFlags| match flag {
+        MarkFlags::BOLD => 4,
+        MarkFlags::ITALIC => 2,
+        _ => 1,
+    };
+    let own: Vec<MarkFlags> = DELIMITERS
+        .iter()
+        .map(|(flag, _)| *flag)
+        .filter(|flag| flags.contains(*flag))
+        .collect();
+    let mut subsets: Vec<(usize, u32, MarkFlags)> = Vec::new();
+    for bits in 1..(1u32 << own.len()) {
+        let mut subset = MarkFlags::NONE;
+        let (mut count, mut total) = (0, 0);
+        for (at, flag) in own.iter().enumerate() {
+            if bits & (1 << at) != 0 {
+                subset = subset | *flag;
+                count += 1;
+                total += weight(*flag);
+            }
+        }
+        subsets.push((count, total, subset));
+    }
+    subsets.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+    subsets.into_iter().map(|(_, _, subset)| subset).collect()
 }
 
 /// Whether the text is made of punctuation and symbols alone: no letter, no
@@ -380,17 +773,16 @@ fn is_punctuation(text: &str) -> bool {
         .all(|ch| !ch.is_alphanumeric() && !ch.is_whitespace())
 }
 
-/// The mark with its edges moved in past punctuation as little as Markdown
-/// needs to read it back with the marks kept so far, or `None` when nothing
-/// but punctuation is left of it.
-fn fit(block: &Block, kept: &[Mark], mark: &Mark, heading: bool) -> Option<Mark> {
+/// The ranges a mark may be written over: its own without the blanks at its
+/// ends, then with its edges moved in past punctuation, as little first. None
+/// when the mark holds nothing but blanks.
+fn narrowed(block: &Block, mark: &Mark) -> Vec<std::ops::Range<usize>> {
     let text = block.text();
     let run = &text[mark.range.clone()];
     let lead = run.len() - run.trim_start().len();
     let trail = run.len() - run.trim_end().len();
     if lead == run.len() {
-        // Blanks only: written as they are, with no delimiter.
-        return Some(mark.clone());
+        return Vec::new();
     }
     let inner = mark.range.start + lead..mark.range.end - trail;
     // The clusters of punctuation at either end of the run.
@@ -413,62 +805,92 @@ fn fit(block: &Block, kept: &[Mark], mark: &Mark, heading: bool) -> Option<Mark>
         .take_while(|pair| clusters(pair[0], pair[1]))
         .count();
     let count = stops.len() - 1;
+    let mut ranges = Vec::new();
     for moved in 0..=(leading + trailing).min(count) {
         for front in 0..=moved.min(leading) {
             let back = moved - front;
             if back > trailing || front + back >= count {
                 continue;
             }
-            let range = inner.start + stops[front]..inner.start + stops[count - back];
-            let candidate = Mark {
-                range,
-                flags: mark.flags,
-            };
-            let mut marks = kept.to_vec();
-            marks.push(candidate.clone());
-            let trial = Block::from_parts(block.id, block.kind(), text.to_owned(), marks);
-            if super::load::reads_back(&inline_with_marks(&trial, heading), &trial, heading) {
-                return Some(candidate);
+            ranges.push(inner.start + stops[front]..inner.start + stops[count - back]);
+        }
+    }
+    ranges
+}
+
+/// The mark as Markdown can carry it next to the marks kept so far: its edges
+/// moved in past punctuation as little as Markdown needs, its delimiters in an
+/// order that closes, and, only when no order does, with fewer of its flags.
+/// `None` when nothing but punctuation is left of it.
+fn fit(block: &Block, kept: &[Placed], mark: &Mark, heading: bool) -> Option<Placed> {
+    let text = block.text();
+    let ranges = narrowed(block, mark);
+    if ranges.is_empty() {
+        // Blanks only: written as they are, with no delimiter.
+        return Some(Placed::plain(mark.clone()));
+    }
+    for flags in flag_subsets(mark.flags) {
+        for range in &ranges {
+            for order in orders(&delimiters_of(flags)) {
+                let candidate = Placed {
+                    mark: Mark {
+                        range: range.clone(),
+                        flags,
+                    },
+                    order,
+                };
+                let mut placed = kept.to_vec();
+                placed.push(candidate.clone());
+                let trial = Block::from_parts(
+                    block.id,
+                    block.kind(),
+                    text.to_owned(),
+                    placed.iter().map(|p| p.mark.clone()).collect(),
+                );
+                let written = inline_with_marks(text, &placed, heading);
+                if super::load::reads_back(&written, &trial, heading) {
+                    return Some(candidate);
+                }
             }
         }
     }
     None
 }
 
-fn inline_with_marks(block: &Block, heading: bool) -> String {
-    let text = block.text();
-    let mut pieces: Vec<(std::ops::Range<usize>, MarkFlags)> = Vec::new();
+fn inline_with_marks(text: &str, marks: &[Placed], heading: bool) -> String {
+    let mut pieces: Vec<(std::ops::Range<usize>, Vec<usize>)> = Vec::new();
     let mut position = 0;
-    for Mark { range, flags } in block.marks() {
+    for Placed {
+        mark: Mark { range, .. },
+        order,
+    } in marks
+    {
         if range.start > position {
-            pieces.push((position..range.start, MarkFlags::NONE));
+            pieces.push((position..range.start, Vec::new()));
         }
         let run = &text[range.clone()];
         let lead = run.len() - run.trim_start().len();
         let trail = run.len() - run.trim_end().len();
         if lead == run.len() {
-            pieces.push((range.clone(), MarkFlags::NONE));
+            pieces.push((range.clone(), Vec::new()));
         } else {
             if lead > 0 {
-                pieces.push((range.start..range.start + lead, MarkFlags::NONE));
+                pieces.push((range.start..range.start + lead, Vec::new()));
             }
-            pieces.push((range.start + lead..range.end - trail, *flags));
+            pieces.push((range.start + lead..range.end - trail, order.clone()));
             if trail > 0 {
-                pieces.push((range.end - trail..range.end, MarkFlags::NONE));
+                pieces.push((range.end - trail..range.end, Vec::new()));
             }
         }
         position = range.end;
     }
     if position < text.len() {
-        pieces.push((position..text.len(), MarkFlags::NONE));
+        pieces.push((position..text.len(), Vec::new()));
     }
 
     let mut out = String::new();
     let mut open: Vec<usize> = Vec::new();
-    for (range, flags) in pieces {
-        let wanted: Vec<usize> = (0..DELIMITERS.len())
-            .filter(|&at| flags.contains(DELIMITERS[at].0))
-            .collect();
+    for (range, wanted) in pieces {
         let kept = open.iter().zip(&wanted).take_while(|(a, b)| a == b).count();
         for at in open.drain(kept..).rev() {
             delimiter(&mut out, DELIMITERS[at].1);
@@ -508,6 +930,7 @@ fn escape(out: &mut String, text: &str, range: std::ops::Range<usize>, heading: 
         let blank_after = matches!(after, None | Some('\n' | ' ' | '\t'));
         let escaped = match ch {
             '`' | '*' | '~' => true,
+            '[' => opens_defined_label(text, at),
             '\\' => after.is_none_or(|next| next == '\n' || next.is_ascii_punctuation()),
             '_' => {
                 !(before.is_some_and(char::is_alphanumeric)

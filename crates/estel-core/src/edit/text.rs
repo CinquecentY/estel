@@ -263,7 +263,8 @@ fn clean_breaks(block: &mut Block, index: usize, carets: &mut [&mut (usize, usiz
 
 /// Runs of list items as Markdown reads them: the first of a run is at depth
 /// 0, no item is more than one deeper than the item before it, items at one
-/// depth are all ordered or all not, and an item is numbered one more than
+/// depth inside a list are all ordered or all not (an item at depth 0 of the
+/// other kind starts a list of its own), and an item is numbered one more than
 /// the item before it at its depth (the first of a list keeps its number, a
 /// bullet starts at 0).
 fn list_runs(blocks: &mut [Block], above: ListState) {
@@ -288,6 +289,18 @@ fn list_runs(blocks: &mut [Block], above: ListState) {
             .min(previous_depth.map_or(0, |above| above + 1))
             .min(2);
         let level = usize::from(depth);
+        if level == 0
+            && ordered_at
+                .first()
+                .copied()
+                .flatten()
+                .is_some_and(|kind| kind != ordered)
+        {
+            // A list of the other kind is a list of its own: it starts again
+            // and nothing about it changes.
+            ordered_at.clear();
+            number_at.clear();
+        }
         ordered_at.truncate(level + 1);
         number_at.truncate(level + 1);
         ordered_at.resize(level + 1, None);
