@@ -572,3 +572,26 @@ fn the_page_keeps_the_row_of_the_caret_in_view_when_the_wheel_has_scrolled_it_aw
     page.resize(900.0, 700.0);
     assert_eq!(head(&page), place, "a resize moves no place");
 }
+
+#[test]
+fn the_layouts_a_move_made_are_the_ones_the_next_frame_draws_with() {
+    let mut page = open(&scenes());
+    let kept = |page: &Page| {
+        page.view.read_with(&page.cx, |window, cx| {
+            window.prose().read(cx).cached_layouts()
+        })
+    };
+    key(&mut page, "down down end ctrl-down shift-right");
+    let moved = kept(&page);
+    assert!(!moved.is_empty());
+    page.frame();
+    page.frame();
+    let drawn = kept(&page);
+    assert_eq!(moved.len(), drawn.len());
+    for layout in &moved {
+        assert!(
+            drawn.iter().any(|kept| std::rc::Rc::ptr_eq(kept, layout)),
+            "a frame laid a block out again"
+        );
+    }
+}
