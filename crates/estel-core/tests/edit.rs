@@ -208,6 +208,18 @@ fn typing_in_a_scene_with_no_block_makes_the_first_paragraph() {
 }
 
 #[test]
+fn no_key_makes_a_block_in_a_scene_with_none_unless_it_puts_something_in_it() {
+    let blocks: Vec<Block> = Vec::new();
+    nothing(splice(&blocks, cs(0, 0), "", None));
+    nothing(edit::delete_word_back(&blocks, cs(0, 0)));
+    nothing(edit::delete_word_forward(&blocks, cs(0, 0)));
+    nothing(edit::soft_break(&blocks, cs(0, 0)));
+    nothing(edit::indent(&blocks, cs(0, 0)));
+    nothing(edit::outdent(&blocks, cs(0, 0)));
+    nothing(edit::toggle_mark(&blocks, cs(0, 0), MarkFlags::BOLD));
+}
+
+#[test]
 fn typing_on_a_scene_break_starts_a_paragraph_after_it() {
     let blocks = doc(&["p:a", "hr:", "p:b"]);
     let (after, place) = run(&blocks, splice(&blocks, cs(1, 0), "x", None));

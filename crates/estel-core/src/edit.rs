@@ -250,9 +250,7 @@ impl<'a> Draft<'a> {
                 Block::created(id, old.kind(), old.text().to_owned(), old.marks().to_vec());
         }
         let old = &self.all[self.lo..self.hi];
-        let untouched_empty_scene =
-            old.is_empty() && matches!(self.new.as_slice(), [only] if is_empty_paragraph(only));
-        if untouched_empty_scene || old == self.new.as_slice() {
+        if old == self.new.as_slice() {
             return None;
         }
         let cursor = |(index, byte): (usize, usize)| {
