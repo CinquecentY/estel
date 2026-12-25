@@ -6,6 +6,7 @@ mod flow;
 mod frame;
 mod generated;
 mod layout;
+mod nav;
 mod orders;
 mod page;
 mod paint;
