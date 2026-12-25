@@ -17,7 +17,7 @@ use super::view::ProseView;
 
 /// A place of the page as a place of its scene's blocks. A scene with no
 /// block has the one empty paragraph that stands for it.
-fn point_of(blocks: &[Block], place: &Place) -> Option<Point> {
+pub(super) fn point_of(blocks: &[Block], place: &Place) -> Option<Point> {
     if blocks.is_empty() {
         return (place.block == BlockId::VIRTUAL).then_some(Point { index: 0, byte: 0 });
     }
@@ -28,7 +28,7 @@ fn point_of(blocks: &[Block], place: &Place) -> Option<Point> {
     })
 }
 
-fn cursor_of(blocks: &[Block], point: Point) -> Cursor {
+pub(super) fn cursor_of(blocks: &[Block], point: Point) -> Cursor {
     Cursor {
         block: blocks
             .get(point.index)
@@ -37,7 +37,7 @@ fn cursor_of(blocks: &[Block], point: Point) -> Cursor {
     }
 }
 
-fn place_of(doc: DocId, cursor: Cursor) -> Place {
+pub(super) fn place_of(doc: DocId, cursor: Cursor) -> Place {
     Place {
         doc,
         block: cursor.block,
@@ -56,6 +56,7 @@ impl ProseView {
     /// is over, and a format toggled for the next letter is dropped.
     pub(super) fn caret_moved(&mut self, cx: &mut Context<Self>) {
         self.caret.pending = None;
+        self.dash = None;
         self.session.update(cx, |session, _| session.close_group());
     }
 
@@ -68,7 +69,7 @@ impl ProseView {
         cx: &mut Context<Self>,
         make: impl FnOnce(&[Block], Core) -> Option<Edit>,
     ) -> bool {
-        self.begin_action(cx);
+        self.begin_key_action(cx);
         let Some(selection) = self.caret.selection else {
             return false;
         };
@@ -105,7 +106,7 @@ impl ProseView {
     }
 
     /// Sets the caret to a selection of a scene and brings the head into view.
-    fn put_caret(&mut self, at: DocSelection, cx: &mut Context<Self>) {
+    pub(super) fn put_caret(&mut self, at: DocSelection, cx: &mut Context<Self>) {
         self.caret.selection = Some(Selection {
             anchor: place_of(at.doc, at.anchor),
             head: place_of(at.doc, at.head),
@@ -132,7 +133,7 @@ impl ProseView {
 
     /// The format that was toggled for the next letter, if the caret is still
     /// where it was toggled.
-    fn pending_flags(&self) -> Option<MarkFlags> {
+    pub(super) fn pending_flags(&self) -> Option<MarkFlags> {
         let selection = self.caret.selection?;
         self.caret
             .pending
@@ -190,7 +191,7 @@ impl ProseView {
     /// `Ctrl+B`, `Ctrl+I`, `Ctrl+Shift+X`. On a selection the format is
     /// toggled over it; on a caret it is toggled for the next letter.
     pub fn toggle_format(&mut self, flag: MarkFlags, cx: &mut Context<Self>) {
-        self.begin_action(cx);
+        self.begin_key_action(cx);
         let Some(selection) = self.caret.selection else {
             return;
         };
@@ -239,7 +240,7 @@ impl ProseView {
     /// `Ctrl+X`: the selected text goes to the clipboard as plain text and is
     /// deleted, as one step. A selection across scenes does nothing.
     pub fn cut_selection(&mut self, cx: &mut Context<Self>) {
-        self.begin_action(cx);
+        self.begin_key_action(cx);
         let Some(selection) = self.caret.selection else {
             return;
         };
@@ -256,7 +257,7 @@ impl ProseView {
     /// the page scrolls there and nothing is undone; the next press finds the
     /// place in view and undoes.
     pub fn undo(&mut self, cx: &mut Context<Self>) {
-        self.begin_action(cx);
+        self.begin_key_action(cx);
         let visible = self.visible_docs();
         let Some(target) = self.session.read(cx).peek_undo(&visible) else {
             return;
@@ -280,7 +281,7 @@ impl ProseView {
     /// `Ctrl+Y` and `Ctrl+Shift+Z`: does the undone step again, at once, and
     /// shows where.
     pub fn redo(&mut self, cx: &mut Context<Self>) {
-        self.begin_action(cx);
+        self.begin_key_action(cx);
         let visible = self.visible_docs();
         let origin = cx.entity_id();
         let done = self
@@ -358,6 +359,14 @@ impl ProseView {
             });
             self.caret.pending = None;
             self.caret.goal_x = None;
+        }
+        // Another page changed the block the dash was made in.
+        if *origin != Some(cx.entity_id())
+            && self
+                .dash
+                .is_some_and(|dash| change.removed.iter().any(|block| block.id == dash.block))
+        {
+            self.dash = None;
         }
         cx.notify();
     }

@@ -17,6 +17,7 @@ pub mod paint;
 pub mod place;
 pub mod pointer;
 mod scene_break;
+mod typed;
 pub mod typography;
 pub mod view;
 pub mod wrap;

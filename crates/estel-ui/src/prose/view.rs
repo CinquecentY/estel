@@ -237,6 +237,12 @@ pub struct ProseView {
     /// composition on its side.
     pub(super) committing: bool,
     pub(super) committing_frames: u8,
+    /// Whether Smart Typography is on. One fact of the page, on by default;
+    /// no setting, key or option changes it yet.
+    pub(super) smart_typography: bool,
+    /// The em dash the last keystroke made, while it is still the thing just
+    /// before the caret.
+    pub(super) dash: Option<estel_core::edit::DashFact>,
     /// Where the caret was when the window was last told, so it is told when
     /// it moves.
     reported_caret: Option<Selection<super::place::Place>>,
@@ -290,6 +296,8 @@ impl ProseView {
             absorb: None,
             committing: false,
             committing_frames: 0,
+            smart_typography: true,
+            dash: None,
             reported_caret: None,
             _subscriptions: vec![watch],
         }
@@ -320,12 +328,14 @@ impl ProseView {
             .push(cx.on_focus_out(&focus, window, |this, _, window, cx| {
                 this.left_while_active = window.is_window_active();
                 this.end_drag();
+                this.dash = None;
                 this.finish_composition(cx);
                 cx.notify();
             }));
         self._subscriptions
             .push(cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
+                    this.dash = None;
                     this.finish_composition(cx);
                 }
                 cx.notify();

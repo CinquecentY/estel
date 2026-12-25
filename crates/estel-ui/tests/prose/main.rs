@@ -23,6 +23,7 @@ mod pointer;
 mod scroll;
 mod selection;
 mod strike;
+mod typed;
 mod walk;
 mod window;
 mod wrap;

@@ -216,6 +216,14 @@ impl ProseView {
         self.finish_composition(cx);
     }
 
+    /// A key or a click that is not a typed character: as [`Self::begin_action`],
+    /// and the em dash the last keystroke made is no longer the one just
+    /// before.
+    pub(super) fn begin_key_action(&mut self, cx: &mut Context<Self>) {
+        self.dash = None;
+        self.begin_action(cx);
+    }
+
     /// Records the composition as one step and forgets it. Returns the
     /// composed text and its scene.
     fn end_composition(&mut self, cx: &mut Context<Self>) -> Option<Absorb> {
@@ -574,6 +582,12 @@ impl EntityInputHandler for ProseView {
             }
             return;
         }
+        let mut chars = text.chars();
+        if let (None, Some(c), None) = (&range, chars.next(), chars.next())
+            && self.type_character(c, cx)
+        {
+            return;
+        }
         if let Some(range) = range {
             self.select_range16(range, cx);
         }
@@ -590,6 +604,7 @@ impl EntityInputHandler for ProseView {
     ) {
         self.absorb = None;
         self.committing = false;
+        self.dash = None;
         let text = sanitize(new_text).into_owned();
         if text.is_empty() {
             self.cancel_composition(cx);
