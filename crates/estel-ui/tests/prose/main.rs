@@ -9,5 +9,6 @@ mod layout;
 mod page;
 mod paint;
 mod scroll;
+mod strike;
 mod window;
 mod wrap;

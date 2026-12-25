@@ -5,11 +5,11 @@ use std::panic::Location;
 
 use gpui_kit::{
     App, BorderStyle, Bounds, ContentMask, Element, ElementId, GlobalElementId, Hsla,
-    InspectorElementId, LayoutId, Pixels, Style, TextAlign, Window, fill, outline, point, px,
-    relative,
+    InspectorElementId, LayoutId, Pixels, Point, ShapedLine, StrikethroughStyle, Style, TextAlign,
+    Window, fill, outline, point, px, relative,
 };
 
-use super::frame::PaintItem;
+use super::frame::{PaintItem, Strike};
 
 /// The whole of the room the parent gives, as a fraction of it.
 const WHOLE: f32 = 1.0;
@@ -43,6 +43,30 @@ fn thin_bounds(origin: (f32, f32), size_logical: (f32, f32), scale: f32) -> Boun
         point(px(left / scale), px(top / scale)),
         point(px(right.max(left) / scale), px(bottom.max(top) / scale)),
     )
+}
+
+/// A line through struck text, drawn the way the text system draws one for
+/// text in one direction: through the height at which the middle of the
+/// letters is, from `strike.from` to `strike.to` along the line of text
+/// drawn at `origin`.
+fn paint_strike(
+    window: &mut Window,
+    line: &ShapedLine,
+    origin: Point<Pixels>,
+    line_height: f32,
+    strike: &Strike,
+) {
+    let padding = (px(line_height) - line.ascent - line.descent) / 2.0;
+    let y = origin.y + (line.ascent / 2.0 + (padding + line.ascent)) / 2.0;
+    let (start, end) = (origin.x + px(strike.from), origin.x + px(strike.to));
+    window.paint_strikethrough(
+        point(start, y),
+        end - start,
+        &StrikethroughStyle {
+            thickness: px(strike.thickness),
+            color: Some(strike.color),
+        },
+    );
 }
 
 /// A frame around the pane, drawn just inside its edge.
@@ -119,12 +143,16 @@ impl Element for ProseCanvasElement {
                         x,
                         y,
                         line_height,
+                        strikes,
                     } => {
                         let origin = bounds.origin + point(px(*x), px(*y));
                         // A glyph that cannot be drawn is skipped by the text
                         // system; there is nothing to do about it here.
                         let _ =
                             line.paint(origin, px(*line_height), TextAlign::Left, None, window, cx);
+                        for strike in strikes {
+                            paint_strike(window, line, origin, *line_height, strike);
+                        }
                     }
                     PaintItem::Rect {
                         x,

@@ -123,7 +123,6 @@ pub(super) struct Face {
     pub(super) italic: bool,
     pub(super) line_height: f32,
     pub(super) color: Hsla,
-    pub(super) strike_width: f32,
 }
 
 impl Face {
@@ -147,12 +146,14 @@ impl Face {
             color: self.color,
             background_color: None,
             underline: None,
+            // The page draws the line through struck text itself, from where
+            // the glyphs are. A strikethrough as thick as nothing is drawn by
+            // no one, and still sets the struck run apart for the shaper, as
+            // it always did: text is shaped the same whether or not the page
+            // draws the line.
             strikethrough: flags
                 .contains(MarkFlags::STRIKE)
-                .then(|| StrikethroughStyle {
-                    thickness: px(self.strike_width),
-                    color: Some(self.color),
-                }),
+                .then(StrikethroughStyle::default),
         }
     }
 
@@ -171,20 +172,24 @@ impl Face {
     }
 }
 
-/// Runs for `line`, which is `text[range]`, from the marks that touch it. The
-/// run lengths add up to the line's length. A mark whose range is not on
-/// character boundaries is snapped to them rather than trusted.
-fn runs_for(face: &Face, text: &str, range: &Range<usize>, marks: &[Mark]) -> Vec<TextRun> {
-    let line_len = range.len();
-    if line_len == 0 {
+/// What `text[range]`, a line, is made of: the stretches of it that the marks
+/// touching it set apart, with the marks that hold for each. They follow each
+/// other without a gap. A mark whose range is not on character boundaries is
+/// snapped to them rather than trusted.
+fn segments_for(
+    text: &str,
+    range: &Range<usize>,
+    marks: &[Mark],
+) -> Vec<(Range<usize>, MarkFlags)> {
+    if range.is_empty() {
         return Vec::new();
     }
     let snap = |at: usize| text.floor_char_boundary(at.min(text.len()));
-    let mut runs: Vec<TextRun> = Vec::new();
+    let mut segments: Vec<(Range<usize>, MarkFlags)> = Vec::new();
     let mut at = range.start;
     let mut push = |from: usize, to: usize, flags: MarkFlags| {
         if to > from {
-            runs.push(face.run(to - from, flags));
+            segments.push((from..to, flags));
         }
     };
     for mark in marks {
@@ -198,7 +203,33 @@ fn runs_for(face: &Face, text: &str, range: &Range<usize>, marks: &[Mark]) -> Ve
         at = end;
     }
     push(at, range.end, MarkFlags::NONE);
-    runs
+    segments
+}
+
+/// Runs for the line `segments` were made for. The run lengths add up to the
+/// line's length.
+fn runs_for(face: &Face, segments: &[(Range<usize>, MarkFlags)]) -> Vec<TextRun> {
+    segments
+        .iter()
+        .map(|(range, flags)| face.run(range.len(), *flags))
+        .collect()
+}
+
+/// The bytes of the line that are struck through, counted from the start of
+/// the line, in order and apart.
+fn struck_in(segments: &[(Range<usize>, MarkFlags)], line_start: usize) -> Vec<Range<usize>> {
+    let mut struck: Vec<Range<usize>> = Vec::new();
+    for (range, _) in segments
+        .iter()
+        .filter(|(_, flags)| flags.contains(MarkFlags::STRIKE))
+    {
+        let range = range.start - line_start..range.end - line_start;
+        match struck.last_mut() {
+            Some(last) if last.end == range.start => last.end = range.end,
+            _ => struck.push(range),
+        }
+    }
+    struck
 }
 
 /// The lines of `text` between its `\n`s, with where each one starts.
@@ -245,13 +276,20 @@ fn text_rows(
     for line in logical_lines(text) {
         let source = &text[line.clone()];
         let shaped_source = text_to_shape(source);
-        let runs = runs_for(face, text, &line, marks);
-        let shaped = face.shape(ctx.text, &shaped_source, &runs);
+        let segments = segments_for(text, &line, marks);
+        let shaped = face.shape(ctx.text, &shaped_source, &runs_for(face, &segments));
+        let struck = struck_in(&segments, line.start);
         let first_row = rows.is_empty();
         let indent = if first_row { column.first_indent } else { 0.0 };
-        for (index, cut) in rows_of(&shaped, source, column.width - indent, column.width)
-            .into_iter()
-            .enumerate()
+        for (index, cut) in rows_of(
+            &shaped,
+            source,
+            &struck,
+            column.width - indent,
+            column.width,
+        )
+        .into_iter()
+        .enumerate()
         {
             let indent = if first_row && index == 0 {
                 column.first_indent
@@ -309,7 +347,6 @@ fn body_face(ctx: &LayoutContext) -> Face {
         italic: false,
         line_height: t.body_line_height(),
         color: token_colour(ctx.theme, Token::TextPrimary),
-        strike_width: ctx.typography.strike_width,
     }
 }
 
@@ -343,7 +380,6 @@ pub fn layout_block(block: &Block, ctx: &LayoutContext) -> BlockLayout {
                 italic: false,
                 line_height: t.heading_line_height(level),
                 color: token_colour(ctx.theme, Token::TextPrimary),
-                strike_width: ctx.typography.strike_width,
             };
             let column = Column {
                 x: 0.0,
@@ -368,7 +404,6 @@ pub fn layout_block(block: &Block, ctx: &LayoutContext) -> BlockLayout {
                 italic: true,
                 line_height: t.quote_line_height(),
                 color: token_colour(ctx.theme, Token::TextPrimary),
-                strike_width: ctx.typography.strike_width,
             };
             let x = t.quote_text_x();
             let column = Column {
@@ -426,7 +461,6 @@ pub fn layout_block(block: &Block, ctx: &LayoutContext) -> BlockLayout {
                 italic: false,
                 line_height: t.raw_line_height(),
                 color: token_colour(ctx.theme, Token::TextPrimary),
-                strike_width: ctx.typography.strike_width,
             };
             let column = Column {
                 x: 0.0,

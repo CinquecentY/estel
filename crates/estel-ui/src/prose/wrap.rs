@@ -19,7 +19,10 @@ use gpui_kit::{ShapedLine, SharedString};
 /// directions can hold stretches that lie apart on the whole line, with the
 /// glyphs of other rows between them; each stretch is a piece, and the pieces
 /// are drawn one after the other so that no gap is left where those glyphs
-/// were.
+/// were. Characters at the start or the end of a piece that draw nothing (the
+/// ones that set a direction by themselves) are pieces of their own, so that
+/// the glyph of one of them, which the shaper puts to the side of the letter
+/// next to it, does not move the text.
 ///
 /// To find where a byte of the row is drawn: take the piece whose `range`
 /// holds it, the glyph of `line` whose `index` is the byte less `range.start`,
@@ -33,12 +36,21 @@ pub struct Piece {
     /// Where the piece's left edge is, from the row's origin.
     pub x: f32,
     /// How far left of `x` the piece's line has to be drawn so that its
-    /// leftmost glyph is at `x`: a piece cut from right-to-left text keeps the
-    /// positions its glyphs had in the whole line.
+    /// leftmost glyph is at `x`. Pieces are cut so that no glyph lies left of
+    /// the start of its line, which makes this 0 or more: 0 for text in the
+    /// order of its bytes, and for text that is not, how far right of the
+    /// start of the line its leftmost glyph is.
     pub shift: f32,
     /// The shaped text of the piece. Glyph indices start at 0 at the start of
     /// `range`.
     pub line: Rc<ShapedLine>,
+    /// Where lines run through struck text, as spans of the horizontal axis
+    /// in the coordinates of `line`: each lies within the glyphs of struck
+    /// text and nowhere else. The text system draws no strikethrough of its
+    /// own for these lines, because it finds the ends of one by walking the
+    /// glyphs in the order they are stored, which is only where they are on
+    /// screen for text that is stored in the order it is read.
+    pub strikes: Vec<Range<f32>>,
 }
 
 /// One row cut from a line.
@@ -160,6 +172,8 @@ fn widths_up_to(drawn: &[(usize, f32)], len: usize) -> Vec<f32> {
 struct Drawn {
     /// Each glyph's byte and advance, left to right.
     glyphs: Vec<(usize, f32)>,
+    /// Where each glyph starts, from the left edge of the line.
+    starts: Vec<f32>,
     /// The places in `glyphs`, sorted by the byte of the glyph.
     by_byte: Vec<(usize, usize)>,
     /// Every byte a glyph starts at, once, in order.
@@ -176,8 +190,18 @@ impl Drawn {
         by_byte.sort_unstable();
         let mut clusters: Vec<usize> = by_byte.iter().map(|&(index, _)| index).collect();
         clusters.dedup();
+        let mut pen = 0.0_f32;
+        let starts = glyphs
+            .iter()
+            .map(|&(_, advance)| {
+                let start = pen;
+                pen += advance;
+                start
+            })
+            .collect();
         Self {
             glyphs,
+            starts,
             by_byte,
             clusters,
         }
@@ -212,6 +236,205 @@ fn leftmost(line: &ShapedLine, shown: usize) -> f32 {
         .unwrap_or(0.0)
 }
 
+/// The character that starts at byte `at` of `text`, if one does.
+fn char_at(text: &str, at: usize) -> Option<char> {
+    text.get(at..)?.chars().next()
+}
+
+/// Whether `byte` is in struck text. `struck` holds the struck byte ranges of
+/// the line, in order and apart.
+fn is_struck(struck: &[Range<usize>], byte: usize) -> bool {
+    let at = struck.partition_point(|range| range.end <= byte);
+    struck.get(at).is_some_and(|range| range.start <= byte)
+}
+
+/// The lines through the struck text of a row whose line is stored in the
+/// order of its bytes: each begins at the first glyph of struck text and ends
+/// where the next glyph, which is not struck, begins (or at the end of the
+/// row). `start` is the byte of the line the row starts at.
+fn strikes_in_order(row: &ShapedLine, start: usize, struck: &[Range<usize>]) -> Vec<Range<f32>> {
+    if struck.is_empty() {
+        return Vec::new();
+    }
+    let glyphs = || row.runs.iter().flat_map(|run| run.glyphs.iter());
+    let row_end = glyphs()
+        .next()
+        .map_or(0.0, |glyph| f32::from(glyph.position.x))
+        + f32::from(row.width());
+    let mut strikes = Vec::new();
+    let mut open: Option<f32> = None;
+    for glyph in glyphs() {
+        // A glyph that draws nothing does not begin or end a line: it can lie
+        // to either side of the letter next to it.
+        if char_at(&row.text, glyph.index).is_some_and(is_silent) {
+            continue;
+        }
+        let x = f32::from(glyph.position.x);
+        match (open, is_struck(struck, start + glyph.index)) {
+            (None, true) => open = Some(x),
+            (Some(from), false) => {
+                strikes.push(from..x);
+                open = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(from) = open {
+        strikes.push(from..row_end);
+    }
+    strikes.retain(|strike| strike.end > strike.start);
+    strikes
+}
+
+/// The lines through the struck text of a piece cut from a line that is not
+/// stored in the order of its bytes. `places` are the glyphs of the piece in
+/// `drawn`, left to right; each line covers glyphs that are struck and next to
+/// each other, from where the first begins to where the last one ends, and is
+/// given in the coordinates of the piece's line, whose leftmost glyph is at
+/// `shift`.
+fn strikes_drawn(
+    drawn: &Drawn,
+    places: &[usize],
+    source: &str,
+    shift: f32,
+    struck: &[Range<usize>],
+) -> Vec<Range<f32>> {
+    let Some(&first) = places.first() else {
+        return Vec::new();
+    };
+    if struck.is_empty() {
+        return Vec::new();
+    }
+    let origin = drawn.starts[first];
+    let mut strikes: Vec<Range<f32>> = Vec::new();
+    let mut previous: Option<usize> = None;
+    for &place in places {
+        let (byte, advance) = drawn.glyphs[place];
+        if char_at(source, byte).is_some_and(is_silent) {
+            continue;
+        }
+        if !is_struck(struck, byte) {
+            previous = None;
+            continue;
+        }
+        let from = drawn.starts[place] - origin + shift;
+        let to = from + advance;
+        match (previous, strikes.last_mut()) {
+            (Some(last), Some(open)) if place == last + 1 => open.end = to,
+            _ => strikes.push(from..to),
+        }
+        previous = Some(place);
+    }
+    strikes.retain(|strike| strike.end > strike.start);
+    strikes
+}
+
+/// Whether `c` sets a direction by itself or ends such a setting, or is a
+/// zero-width mark. It draws nothing, but the shaper puts its glyph where it
+/// likes, often to one side of the glyph of the letter next to it.
+fn is_silent(c: char) -> bool {
+    matches!(
+        c,
+        '\u{61c}'
+            | '\u{200b}'
+            | '\u{200c}'
+            | '\u{200d}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{feff}'
+    )
+}
+
+/// Where the text of a piece is drawn from and the lines through it.
+struct Ink {
+    shift: f32,
+    strikes: Vec<Range<f32>>,
+}
+
+/// The pieces for `line`, which holds `range` of the source and is drawn
+/// from `x`. `core` says where the left edge of the text that is drawn is
+/// and where the lines through it run, for a piece's line and range.
+/// `rebase` is for a line that is not drawn in the order of its bytes: what
+/// is left of a piece after the cut starts at the piece's own first glyph.
+///
+/// Characters that draw nothing at the start or the end of the piece are cut
+/// off it into pieces of their own, which have no ink and no shift. Their
+/// glyphs can sit to the side of the glyph next to them, and the line is cut
+/// at the glyph of the first byte: with the control in front, the letter next
+/// to it would lie left of the start of the piece.
+fn settle(
+    line: &ShapedLine,
+    range: Range<usize>,
+    x: f32,
+    source: &str,
+    rebase: bool,
+    core: &dyn Fn(&ShapedLine, &Range<usize>) -> Ink,
+) -> Vec<Piece> {
+    let text = &source[range.clone()];
+    let lead = text.len() - text.trim_start_matches(is_silent).len();
+    let trail = text.len() - text.trim_end_matches(is_silent).len();
+    let silent = |line: ShapedLine, range: Range<usize>, x: f32| Piece {
+        range,
+        x,
+        shift: 0.0,
+        strikes: Vec::new(),
+        line: Rc::new(line),
+    };
+    if lead == text.len() {
+        return vec![silent(line.clone(), range, x)];
+    }
+    let inked = |line: ShapedLine, range: Range<usize>, x: f32| {
+        let Ink { shift, strikes } = core(&line, &range);
+        Piece {
+            range,
+            x,
+            shift,
+            strikes,
+            line: Rc::new(line),
+        }
+    };
+    if lead == 0 && trail == 0 {
+        return vec![inked(line.clone(), range, x)];
+    }
+    // The text between is cut at its end first, so that the line starts at its
+    // own first glyph.
+    let (start, stop) = (range.start + lead, range.end - trail);
+    let head = (lead > 0).then(|| line.split_at(lead).0);
+    let tail = (trail > 0).then(|| line.split_at(text.len() - trail).1);
+    let middle = {
+        let cut = if trail > 0 {
+            line.split_at(text.len() - trail).0
+        } else {
+            line.clone()
+        };
+        if lead > 0 || rebase {
+            cut.split_at(lead).1
+        } else {
+            cut
+        }
+    };
+    let middle = inked(middle, start..stop, x);
+    let reach = middle
+        .line
+        .runs
+        .iter()
+        .flat_map(|run| run.glyphs.iter())
+        .map(|glyph| f32::from(glyph.position.x) - middle.shift)
+        .fold(0.0_f32, f32::max);
+    let mut pieces = Vec::with_capacity(3);
+    if let Some(head) = head {
+        pieces.push(silent(head, range.start..start, x));
+    }
+    pieces.push(middle);
+    if let Some(tail) = tail {
+        pieces.push(silent(tail, stop..range.end, x + reach));
+    }
+    pieces
+}
+
 /// How a row cut from a line that is not drawn in the order of its bytes is
 /// drawn. `piece` is the row's own piece of the line (glyph indices from 0 at
 /// the row's start), `from..end` its bytes and `shown` where its trailing
@@ -229,19 +452,35 @@ fn pieces_of(
     piece: &ShapedLine,
     drawn: &Drawn,
     source: &str,
+    struck: &[Range<usize>],
     from: usize,
     end: usize,
     shown: usize,
 ) -> Vec<Piece> {
-    let whole = |piece: &ShapedLine| Piece {
-        range: from..end,
-        x: 0.0,
-        shift: leftmost(piece, shown - from),
-        line: Rc::new(piece.clone()),
+    // What is drawn for the glyphs `places` of a piece: where its left edge
+    // is and the lines through its struck text.
+    let ink = |places: &[usize], line: &ShapedLine, range: &Range<usize>, leftmost_of: usize| {
+        let shift = leftmost(line, leftmost_of);
+        let within: Vec<usize> = places
+            .iter()
+            .copied()
+            .filter(|&place| range.contains(&drawn.glyphs[place].0))
+            .collect();
+        Ink {
+            shift,
+            strikes: strikes_drawn(drawn, &within, source, shift, struck),
+        }
+    };
+    let whole = |piece: &ShapedLine| {
+        let places = drawn.places(from, shown);
+        settle(piece, from..end, 0.0, source, true, &|line, range| {
+            ink(&places, line, range, shown.saturating_sub(range.start))
+        })
     };
     // Glyphs of one stretch follow each other in the whole line and run
     // through neighbouring bytes the same way, up or down.
     struct Stretch {
+        first: usize,
         low: usize,
         high: usize,
         advance: f32,
@@ -271,6 +510,7 @@ fn pieces_of(
             last = Some((place, rank, up));
         } else {
             stretches.push(Stretch {
+                first: place,
                 low: rank,
                 high: rank,
                 advance,
@@ -280,7 +520,7 @@ fn pieces_of(
         }
     }
     if stretches.len() <= 1 {
-        return vec![whole(piece)];
+        return whole(piece);
     }
     let mut pieces = Vec::with_capacity(stretches.len());
     let mut x = 0.0;
@@ -293,31 +533,37 @@ fn pieces_of(
             .unwrap_or(end)
             .min(end);
         if !source.is_char_boundary(start) || !source.is_char_boundary(stop) {
-            return vec![whole(piece)];
+            return whole(piece);
         }
-        let tail = if start > from {
-            piece.split_at(start - from).1
+        // Cut at the end first: the glyphs left are then the stretch's and the
+        // ones after it, and the line starts at the stretch's own first glyph
+        // rather than at a glyph of a stretch beyond it.
+        let head = if stop < end {
+            piece.split_at(stop - from).0
         } else {
             piece.clone()
         };
-        let line = if stop < end {
-            tail.split_at(stop - start).0
+        let line = if start > from {
+            head.split_at(start - from).1
         } else {
-            tail
+            head
         };
         // Glyphs of one byte can lie apart on the line with the glyphs of
         // others between them; cutting by bytes then takes glyphs that are
         // not this stretch's, and the row is not cut in stretches.
         let taken: usize = line.runs.iter().map(|run| run.glyphs.len()).sum();
         if taken != stretch.glyphs {
-            return vec![whole(piece)];
+            return whole(piece);
         }
-        pieces.push(Piece {
-            range: start..stop,
+        let places: Vec<usize> = (stretch.first..stretch.first + stretch.glyphs).collect();
+        pieces.extend(settle(
+            &line,
+            start..stop,
             x,
-            shift: leftmost(&line, usize::MAX),
-            line: Rc::new(line),
-        });
+            source,
+            true,
+            &|line, range| ink(&places, line, range, usize::MAX),
+        ));
         x += stretch.advance;
     }
     pieces
@@ -332,10 +578,17 @@ fn pieces_of(
 /// the last grapheme boundary that fits, and holds at least one grapheme
 /// even when that is wider than the limit. A cut is never inside a grapheme
 /// cluster. An empty line is one empty row. The rows follow each other
-/// without a gap in the bytes. Rows are cut in the order of the bytes, which
+/// without a gap in the bytes. `struck` holds the byte ranges of the line that
+/// are struck through, in order and apart. Rows are cut in the order of the bytes, which
 /// for right-to-left text is not the order of the glyphs on screen; every row
 /// still fits its limit and holds whole graphemes.
-pub fn rows_of(line: &ShapedLine, source: &str, first_limit: f32, limit: f32) -> Vec<Cut> {
+pub fn rows_of(
+    line: &ShapedLine,
+    source: &str,
+    struck: &[Range<usize>],
+    first_limit: f32,
+    limit: f32,
+) -> Vec<Cut> {
     let len = source.len();
     if len == 0 {
         return vec![Cut {
@@ -346,6 +599,7 @@ pub fn rows_of(line: &ShapedLine, source: &str, first_limit: f32, limit: f32) ->
                 range: 0..0,
                 x: 0.0,
                 shift: 0.0,
+                strikes: Vec::new(),
                 line: Rc::new(line.clone()),
             }],
         }];
@@ -418,25 +672,41 @@ pub fn rows_of(line: &ShapedLine, source: &str, first_limit: f32, limit: f32) ->
 
     // Only text drawn against the order of its bytes can lie in stretches.
     let drawn = (!in_byte_order).then(|| Drawn::new(glyphs));
-    let mut cursor = line.cursor();
+    let mut cursor = in_byte_order.then(|| line.cursor());
     let mut from = 0;
     ends.into_iter()
         .map(|(end, width)| {
-            let piece = cursor.take_until(end);
+            let piece = match cursor.as_mut() {
+                Some(cursor) => cursor.take_until(end),
+                // Cut at the end first, so that the row's line starts at the
+                // row's own first glyph. Cut the other way round, it would
+                // start at a glyph of the text after the row, which in a
+                // line that mixes directions can lie to either side.
+                None => {
+                    let head = if end < len {
+                        line.split_at(end).0
+                    } else {
+                        line.clone()
+                    };
+                    if from > 0 {
+                        head.split_at(from).1
+                    } else {
+                        head
+                    }
+                }
+            };
             let pieces = match &drawn {
                 Some(drawn) => {
                     let shown = without_trailing_spaces(source, from, end);
-                    pieces_of(&piece, drawn, source, from, end, shown)
+                    pieces_of(&piece, drawn, source, struck, from, end, shown)
                 }
                 // Text in the order of its bytes starts where the row does.
                 // A glyph that sits left of that (what follows a zero-width
                 // control that is drawn ahead of it) is moved onto it.
-                None => vec![Piece {
-                    range: from..end,
-                    x: 0.0,
-                    shift: leftmost(&piece, end - from).min(0.0),
-                    line: Rc::new(piece.clone()),
-                }],
+                None => settle(&piece, from..end, 0.0, source, false, &|line, range| Ink {
+                    shift: leftmost(line, usize::MAX).min(0.0),
+                    strikes: strikes_in_order(line, range.start, struck),
+                }),
             };
             let cut = Cut {
                 range: from..end,

@@ -19,7 +19,6 @@ const MARK: &str = "* * *";
 pub(super) fn layout(ctx: &LayoutContext, body: &Face, gap: f32) -> BlockLayout {
     let face = Face {
         color: token_colour(ctx.theme, Token::TextMuted),
-        strike_width: ctx.typography.strike_width,
         ..*body
     };
     let line = shape(ctx.text, &face);
@@ -36,6 +35,7 @@ pub(super) fn layout(ctx: &LayoutContext, body: &Face, gap: f32) -> BlockLayout 
             range: 0..0,
             x: 0.0,
             shift: 0.0,
+            strikes: Vec::new(),
             line: Rc::new(line),
         }],
     };

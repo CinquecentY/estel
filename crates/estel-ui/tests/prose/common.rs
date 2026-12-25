@@ -168,3 +168,32 @@ pub fn generate_scenes(count: usize, words_per_scene: usize, seed: u64) -> Vec<(
         })
         .collect()
 }
+
+/// The phrase of four Hebrew words, `words` times, each followed by a space.
+pub fn hebrew(words: usize) -> String {
+    "\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5e2}\u{5d5}\u{5dc}\u{5dd} \u{5d6}\u{5d4} \u{5de}\u{5e9}\u{5e4}\u{5d8} "
+        .repeat(words)
+}
+
+/// The phrase of three Arabic words, `words` times, each followed by a space.
+pub fn arabic(words: usize) -> String {
+    "\u{645}\u{631}\u{62d}\u{628}\u{627} \u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645} \u{643}\u{64a}\u{641} "
+        .repeat(words)
+}
+
+/// The phrase of two words of unassigned code points, `words` times, each
+/// followed by a space. No font has a glyph for them, so they are drawn as the
+/// box for a missing glyph, which is what a machine without a Hebrew or Arabic
+/// font draws for those letters. The shaper gives such glyphs in byte order.
+pub fn tofu(words: usize) -> String {
+    "\u{5c8}\u{5c9}\u{5ca}\u{5cb} \u{5cc}\u{5cd}\u{5ce}\u{5cf} ".repeat(words)
+}
+
+/// Whether the shaper gave the glyphs of `line` in the order of their bytes.
+/// Where it did not, the text has stretches that lie apart on the line.
+pub fn in_byte_order(line: &ShapedLine) -> bool {
+    line.runs
+        .iter()
+        .flat_map(|run| run.glyphs.iter().map(|glyph| glyph.index))
+        .is_sorted()
+}

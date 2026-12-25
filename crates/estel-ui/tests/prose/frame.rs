@@ -8,7 +8,7 @@ use estel_ui::prose::layout::{LayoutContext, RowKind, layout_block};
 use estel_ui::prose::typography::{ParagraphStyle, Typography};
 use estel_ui::theme::{Theme, ThemeName};
 
-use super::common::{blocks_of, text_system};
+use super::common::{arabic, blocks_of, body_line, hebrew, in_byte_order, text_system, tofu};
 
 const COLUMN: f32 = 700.0;
 const PANE: f32 = 900.0;
@@ -189,16 +189,6 @@ fn glyph_starts(frame: &FrameRows) -> Vec<Vec<f32>> {
         .collect()
 }
 
-fn hebrew(words: usize) -> String {
-    "\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5e2}\u{5d5}\u{5dc}\u{5dd} \u{5d6}\u{5d4} \u{5de}\u{5e9}\u{5e4}\u{5d8} "
-        .repeat(words)
-}
-
-fn arabic(words: usize) -> String {
-    "\u{645}\u{631}\u{62d}\u{628}\u{627} \u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645} \u{643}\u{64a}\u{641} "
-        .repeat(words)
-}
-
 #[test]
 fn wrapped_right_to_left_rows_are_drawn_inside_the_column() {
     // The column runs from 100 to 800 in the pane of 900.
@@ -362,15 +352,44 @@ fn rows_of_a_line_that_mixes_directions_tile_it_at_every_width_without_panicking
     }
 }
 
+/// What `check_mixed_rows` saw.
+struct Mixed {
+    /// How many rows were drawn in more than one piece.
+    pieced: usize,
+    /// Whether the shaper gave some line out of the order of its bytes, as it
+    /// does for right-to-left letters only where the machine has a font for
+    /// them.
+    out_of_order: bool,
+}
+
+impl Mixed {
+    /// A line the shaper gave out of the order of its bytes is drawn in
+    /// stretches, and when a row is cut inside such a line one of them is cut.
+    fn assert_cut_in_pieces(&self, what: &str) {
+        assert!(
+            !self.out_of_order || self.pieced > 0,
+            "{what}: the shaper gave a line out of the order of its bytes, but no row is cut in pieces"
+        );
+    }
+}
+
 /// Lays `text` out as a paragraph at each of `columns` and holds every row to
 /// what has to be true of it on any font: its glyphs lie in the column, the
 /// pieces come one after the other without overlapping, and the rows hold
 /// the text. Returns how many rows were drawn in more than one piece.
-fn check_mixed_rows(text: &str, columns: &[f32]) -> usize {
+fn check_mixed_rows(text: &str, columns: &[f32]) -> Mixed {
     use estel_core::{Block, BlockId, BlockKind};
     let system = text_system();
     let theme = Theme::new(ThemeName::SlateDark);
     let mut pieced = 0;
+    // Whether the shaper put the glyphs of some line out of the order of the
+    // bytes: it does only where the machine has a font for the letters.
+    let out_of_order = text.split('\n').any(|line| {
+        !in_byte_order(&body_line(
+            &system,
+            &estel_ui::prose::wrap::text_to_shape(line),
+        ))
+    });
     for &column in columns {
         let ctx = LayoutContext {
             text: &system,
@@ -390,7 +409,14 @@ fn check_mixed_rows(text: &str, columns: &[f32]) -> usize {
             }
             let kept = row.text.trim_end_matches(' ').len();
             let mut reached = f32::MIN;
+            let mut first_ink = f32::MAX;
             for piece in &row.pieces {
+                assert!(
+                    piece.shift >= -0.01,
+                    "{text:?} at {column}: the piece {:?} is drawn {} to the right of where it starts",
+                    piece.range,
+                    -piece.shift
+                );
                 assert!(
                     piece.x >= reached - 0.01,
                     "{text:?} at {column}: the piece {:?} starts at {} where the one before it reaches {reached}",
@@ -413,12 +439,25 @@ fn check_mixed_rows(text: &str, columns: &[f32]) -> usize {
                         row.range
                     );
                     reached = reached.max(x);
+                    first_ink = first_ink.min(x);
                 }
             }
+            assert!(
+                first_ink == f32::MAX || first_ink.abs() <= FIRST_INK_REACH,
+                "{text:?} at {column}: the text of {:?} starts at {first_ink}, not at the row's origin",
+                row.range
+            );
         }
     }
-    pieced
+    Mixed {
+        pieced,
+        out_of_order,
+    }
 }
+
+/// How far from the origin of its row the first letter of a row may be drawn,
+/// in logical pixels: the shaper gives some glyphs a pen position of its own.
+const FIRST_INK_REACH: f32 = 0.1;
 
 const WIDTHS: [f32; 12] = [
     60.0, 90.0, 120.0, 160.0, 200.0, 240.0, 300.0, 360.0, 420.0, 500.0, 600.0, 700.0,
@@ -430,8 +469,7 @@ fn english_with_a_hebrew_phrase_that_crosses_a_row_end_stays_in_the_column() {
         "She read the sign that said {} above the door of the old stone arch while the bells rang.",
         hebrew(5).trim_end()
     );
-    let pieced = check_mixed_rows(&text, &WIDTHS);
-    assert!(pieced > 0, "some row is cut inside the phrase");
+    check_mixed_rows(&text, &WIDTHS).assert_cut_in_pieces("a phrase cut by a row end");
 }
 
 #[test]
@@ -458,8 +496,31 @@ fn arabic_then_english_stays_in_the_column() {
         "{}then the sentence goes on in English for long enough to take several rows.",
         arabic(5)
     );
-    let pieced = check_mixed_rows(&text, &WIDTHS);
-    assert!(pieced > 0, "some row holds the Arabic and the English");
+    check_mixed_rows(&text, &WIDTHS).assert_cut_in_pieces("Arabic then English");
+}
+
+#[test]
+fn letters_that_no_font_has_stay_in_the_column() {
+    // The code points are not assigned, so every font draws the box for a
+    // missing glyph. This is what a machine without a Hebrew or an Arabic font
+    // draws for those letters, and what the other tests of mixed text see
+    // there: the glyphs come in the order of the bytes, and then a row is one
+    // piece.
+    for text in [
+        format!(
+            "English then {}and the sentence goes on in English to take several rows.",
+            tofu(5)
+        ),
+        format!("{}then the English, wrapping the row.", tofu(6)),
+        format!("  {}", tofu(10)),
+        format!("{}and {}and {}", tofu(3), tofu(2), tofu(4)),
+    ] {
+        let mixed = check_mixed_rows(&text, &WIDTHS);
+        assert!(
+            mixed.out_of_order || mixed.pieced == 0,
+            "{text:?}: a line in the order of its bytes is drawn in one piece per row"
+        );
+    }
 }
 
 #[test]

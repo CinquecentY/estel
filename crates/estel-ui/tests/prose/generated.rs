@@ -17,6 +17,13 @@ use gpui_kit::{ShapedLine, WindowTextSystem};
 
 use super::common::{Lcg, body_line, text_system};
 
+/// A glyph or a line shorter than this is not told from none, in logical
+/// pixels.
+const MEASURABLE: f32 = 0.05;
+
+/// No glyph of the text is wider than this, in logical pixels.
+const WIDEST_GLYPH: f32 = 80.0;
+
 const SEEDS: [u64; 4] = [1, 2, 3, 4];
 const DOCUMENTS_PER_SEED: usize = 700;
 
@@ -330,6 +337,12 @@ fn check(
                     row.range.end
                 ));
             }
+            if let Some(piece) = row.pieces.iter().find(|piece| piece.shift < -0.01) {
+                return Err(format!(
+                    "the piece {:?} is drawn {} to the right of where it starts",
+                    piece.range, -piece.shift
+                ));
+            }
             if row.pieces.iter().any(|piece| {
                 piece.line.len() != piece.range.len() || piece.line.text.len() != piece.range.len()
             }) {
@@ -386,11 +399,11 @@ fn pushes(line: &ShapedLine) -> Vec<f32> {
 /// that hang), and the rows together are as wide as the line. This holds for
 /// text drawn against the order of its bytes, which a piece cut from the line
 /// cannot show.
-fn check_cuts(system: &WindowTextSystem, line: &str, limit: f32) -> Result<usize, String> {
+fn check_cuts(system: &WindowTextSystem, line: &str, limit: f32) -> Result<(usize, bool), String> {
     let shaped = body_line(system, &text_to_shape(line));
     let pushes = pushes(&shaped);
-    let rows = rows_of(&shaped, line, limit, limit);
-    let apart_rows = check_what_is_drawn(&shaped, line, limit, &rows)?;
+    let rows = rows_of(&shaped, line, &[], limit, limit);
+    let (apart_rows, out_of_order) = check_what_is_drawn(&shaped, line, limit, &rows)?;
     let mut total = 0.0;
     for row in &rows {
         let all: f32 = pushes[row.range.clone()].iter().sum();
@@ -413,7 +426,7 @@ fn check_cuts(system: &WindowTextSystem, line: &str, limit: f32) -> Result<usize
             shaped.width()
         ));
     }
-    Ok(apart_rows)
+    Ok((apart_rows, out_of_order))
 }
 
 /// What is drawn for each row of one line, worked out from the glyphs of the
@@ -421,18 +434,20 @@ fn check_cuts(system: &WindowTextSystem, line: &str, limit: f32) -> Result<usize
 ///
 /// In every row the pieces hold exactly the glyphs of the row's bytes (the
 /// spaces that hang aside), each once. In a line drawn in the order of its
-/// bytes a row is one piece whose glyphs are where they were in the whole
-/// line, less the row's start; this holds where several glyphs share one
-/// cluster too. In a line that is not, every glyph of every row that has more
-/// than one grapheme lies in the column, and the pieces do not overlap; the
-/// exception is a row with a byte whose glyphs lie apart on the line, with
-/// the glyphs of other bytes between them, which cannot be cut out by bytes.
+/// bytes the glyphs of the row are where they were in the whole line, less the
+/// row's start; this holds where several glyphs share one cluster too. A row
+/// of such a line is one piece, apart from the characters that draw nothing at
+/// its ends, which are pieces of their own. In a line that is not, every glyph
+/// of every row that has more than one grapheme lies in the column, and the
+/// pieces do not overlap; the exception is a row with a byte whose glyphs lie
+/// apart on the line, with the glyphs of other bytes between them, which
+/// cannot be cut out by bytes.
 fn check_what_is_drawn(
     whole: &ShapedLine,
     line: &str,
     limit: f32,
     rows: &[estel_ui::prose::wrap::Cut],
-) -> Result<usize, String> {
+) -> Result<(usize, bool), String> {
     let mut apart_rows = 0;
     let drawn: Vec<(usize, f32)> = whole
         .runs
@@ -506,7 +521,7 @@ fn check_what_is_drawn(
                 .flat_map(|run| run.glyphs.iter())
                 .map(|glyph| f32::from(glyph.position.x))
                 .collect();
-            if own.len() != all.len() || row.pieces.len() != 1 {
+            if own.len() != all.len() || row.pieces.is_empty() {
                 return Err(format!("the row {:?} lost glyphs", row.range));
             }
             let single = !graphemes.iter().any(|&g| g > start && g < end);
@@ -539,7 +554,7 @@ fn check_what_is_drawn(
             }
         }
     }
-    Ok(apart_rows)
+    Ok((apart_rows, !in_byte_order))
 }
 
 /// A row is as full as it can be: it ends at the last place the line may be
@@ -636,6 +651,104 @@ fn marks_on_the_cuts(layout: &BlockLayout) -> Vec<Mark> {
         .collect()
 }
 
+/// Marks that strike text through, each from the middle of one row to the
+/// middle of the next row of the same line, so that a struck stretch crosses a
+/// cut and begins and ends inside text.
+fn strike_marks(layout: &BlockLayout, text: &str) -> Vec<Mark> {
+    let middle =
+        |range: &std::ops::Range<usize>| text.floor_char_boundary(range.start + range.len() / 2);
+    layout
+        .rows
+        .chunks(3)
+        .filter_map(|rows| {
+            let (first, second) = (rows.first()?, rows.get(1)?);
+            let (from, to) = (middle(&first.range), middle(&second.range));
+            (second.range.start == first.range.end && from < to).then_some(Mark {
+                range: from..to,
+                flags: MarkFlags::STRIKE,
+            })
+        })
+        .collect()
+}
+
+/// The lines through struck text lie where struck glyphs are and nowhere else:
+/// of the glyphs of a piece that are drawn, the struck ones that have room
+/// have a line over their start, and no line lies over a glyph that is not
+/// struck. Glyphs that draw nothing are left out.
+fn check_strikes(layout: &BlockLayout, text: &str, marks: &[Mark]) -> Result<(), String> {
+    let struck = |byte: usize| marks.iter().any(|mark| mark.range.contains(&byte));
+    for row in &layout.rows {
+        let text_end = row.range.start + row.text.trim_end_matches(' ').len();
+        for piece in &row.pieces {
+            for strike in &piece.strikes {
+                if strike.end <= strike.start {
+                    return Err(format!(
+                        "a line of {strike:?} in {:?} is empty",
+                        piece.range
+                    ));
+                }
+            }
+            // The glyphs of the row's text that draw something, left to right.
+            let mut glyphs: Vec<(f32, usize)> = piece
+                .line
+                .runs
+                .iter()
+                .flat_map(|run| run.glyphs.iter())
+                .map(|glyph| (f32::from(glyph.position.x), piece.range.start + glyph.index))
+                .filter(|&(_, byte)| {
+                    byte < text_end
+                        && text[byte..]
+                            .chars()
+                            .next()
+                            .is_some_and(|c| !BIDI_CONTROLS.contains(&c))
+                })
+                .collect();
+            glyphs.sort_by(|a, b| a.0.total_cmp(&b.0));
+            // A row whose glyphs lie apart (the glyphs of one byte with those of
+            // others between them) cannot be cut out by bytes; what lies
+            // between the glyphs of its piece is not text.
+            if glyphs
+                .windows(2)
+                .any(|pair| pair[1].0 - pair[0].0 > WIDEST_GLYPH)
+            {
+                continue;
+            }
+            for (at, &(x, byte)) in glyphs.iter().enumerate() {
+                let Some(&(next, _)) = glyphs.get(at + 1) else {
+                    continue;
+                };
+                if next - x < MEASURABLE {
+                    continue;
+                }
+                let middle = (x + next) / 2.0;
+                let covered = piece.strikes.iter().any(|strike| {
+                    strike.start - MEASURABLE / 2.0 <= middle
+                        && middle <= strike.end + MEASURABLE / 2.0
+                });
+                if struck(byte) && !covered {
+                    return Err(format!(
+                        "the struck glyph of byte {byte} at {x} has no line over it in {:?}: {:?}",
+                        piece.range, piece.strikes
+                    ));
+                }
+                if !struck(byte)
+                    && covered
+                    && piece.strikes.iter().any(|strike| {
+                        strike.start + MEASURABLE / 2.0 < middle
+                            && middle < strike.end - MEASURABLE / 2.0
+                    })
+                {
+                    return Err(format!(
+                        "a line lies over the glyph of byte {byte} at {x}, which is not struck, in {:?}: {:?}",
+                        piece.range, piece.strikes
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn generated_text_always_wraps_into_rows_that_tile_fit_and_cut_at_graphemes() {
     let system = text_system();
@@ -644,8 +757,10 @@ fn generated_text_always_wraps_into_rows_that_tile_fit_and_cut_at_graphemes() {
     let mut documents = 0;
     let mut rows = 0;
     let mut marked_rows = 0;
+    let mut struck_rows = 0;
     let mut pieced_rows = 0;
     let mut apart_rows = 0;
+    let mut unordered_lines = 0;
     let mut seen = std::collections::BTreeSet::new();
     for seed in SEEDS {
         let mut random = Lcg(seed);
@@ -683,10 +798,30 @@ fn generated_text_always_wraps_into_rows_that_tile_fit_and_cut_at_graphemes() {
                     panic!("{context}: {wrong}");
                 }
                 marked_rows += marked.rows.len();
+            } else {
+                // The same text again with lines struck through, from the middle
+                // of one row to the middle of the next.
+                let marks = strike_marks(&layout, &text);
+                block.set_text(text.clone(), marks.clone());
+                let context = format!("{context}, marks {marks:?}");
+                let struck = lay_out(&system, &theme, &block, style, column, &context);
+                if let Err(wrong) = check(&struck, &text, style, kind, column) {
+                    panic!("{context}: {wrong}");
+                }
+                // The source of a raw block is shown as it is: no mark applies.
+                if kind != BlockKind::RawPassthrough
+                    && let Err(wrong) = check_strikes(&struck, &text, &marks)
+                {
+                    panic!("{context}: {wrong}");
+                }
+                struck_rows += struck.rows.len();
             }
             for line in text.split('\n').filter(|line| !line.is_empty()) {
                 match check_cuts(&system, line, column) {
-                    Ok(apart) => apart_rows += apart,
+                    Ok((apart, out_of_order)) => {
+                        apart_rows += apart;
+                        unordered_lines += usize::from(out_of_order);
+                    }
                     Err(wrong) => {
                         panic!("seed {seed}, document {n}: {wrong}; column {column}, line {line:?}")
                     }
@@ -703,9 +838,9 @@ fn generated_text_always_wraps_into_rows_that_tile_fit_and_cut_at_graphemes() {
         }
     }
     println!(
-        "{documents} generated documents, {rows} rows, {marked_rows} rows again with marks, \
+        "{documents} generated documents, {rows} rows, {marked_rows} rows again with marks, {struck_rows} rows again with strikethrough, \
          {pieced_rows} rows drawn in more than one piece, {apart_rows} rows with glyphs of one \
-         byte lying apart, {:?}",
+         byte lying apart, {unordered_lines} lines out of the order of their bytes, {:?}",
         started.elapsed()
     );
     // The generator reaches what it is meant to: every character that sets a
@@ -716,5 +851,12 @@ fn generated_text_always_wraps_into_rows_that_tile_fit_and_cut_at_graphemes() {
             "no generated text holds {control:?}"
         );
     }
-    assert!(pieced_rows > 0, "no row was drawn in more than one piece");
+    // Rows are cut in pieces only where the shaper gave a line out of the order
+    // of its bytes, which it does for right-to-left letters only where the
+    // machine has a font for them.
+    assert!(
+        unordered_lines == 0 || pieced_rows > 0,
+        "{unordered_lines} lines are out of the order of their bytes, but no row was drawn in \
+         more than one piece"
+    );
 }

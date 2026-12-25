@@ -7,7 +7,7 @@ use super::common::{body_line, text_system};
 
 /// Rows of a line whose shaped text is the text the writer wrote.
 fn rows_for(line: &ShapedLine, first_limit: f32, limit: f32) -> Vec<Cut> {
-    rows_of(line, &line.text, first_limit, limit)
+    rows_of(line, &line.text, &[], first_limit, limit)
 }
 
 fn texts(rows: &[Cut]) -> Vec<&str> {
@@ -271,7 +271,7 @@ fn separator_characters_that_the_shaper_gives_no_layout_for_are_still_cut() {
         );
         let line = body_line(&system, &shaped);
         for limit in [3.0, 40.0, 4000.0] {
-            let rows = rows_of(&line, text, limit, limit);
+            let rows = rows_of(&line, text, &[], limit, limit);
             assert_eq!(rows.first().map(|row| row.range.start), Some(0));
             assert_eq!(rows.last().map(|row| row.range.end), Some(text.len()));
         }
@@ -283,7 +283,7 @@ fn a_layout_that_does_not_cover_the_text_is_still_cut() {
     let system = text_system();
     let text = "a line the shaper could not lay out";
     let line = body_line(&system, "").with_len(0);
-    let rows = rows_of(&line, text, 30.0, 30.0);
+    let rows = rows_of(&line, text, &[], 30.0, 30.0);
     assert_eq!(rows.last().map(|row| row.range.end), Some(text.len()));
     assert!(
         rows.windows(2)

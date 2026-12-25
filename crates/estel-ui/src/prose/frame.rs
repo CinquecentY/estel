@@ -34,6 +34,16 @@ pub struct RowGeometry {
     pub color: Hsla,
 }
 
+/// A line through struck text. `from` and `to` are the ends of the line along
+/// the line of text it belongs to, counted from where that text is drawn.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Strike {
+    pub from: f32,
+    pub to: f32,
+    pub thickness: f32,
+    pub color: Hsla,
+}
+
 /// Something the canvas draws, in pane coordinates.
 #[derive(Clone)]
 pub enum PaintItem {
@@ -42,6 +52,9 @@ pub enum PaintItem {
         x: f32,
         y: f32,
         line_height: f32,
+        /// The lines through struck text. The text system draws none of its
+        /// own.
+        strikes: Vec<Strike>,
     },
     Rect {
         x: f32,
@@ -144,6 +157,7 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
                 x: left,
                 y,
                 line_height: divider.title_height,
+                strikes: Vec::new(),
             });
         }
         for (index, placed) in scene.blocks.iter().enumerate() {
@@ -174,6 +188,7 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
                         x: left + marker.x,
                         y,
                         line_height: row.height,
+                        strikes: Vec::new(),
                     });
                 }
                 self.frame.rows.push(RowGeometry {
@@ -194,6 +209,16 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
                         x: left + row.x + piece.x - piece.shift,
                         y,
                         line_height: row.height,
+                        strikes: piece
+                            .strikes
+                            .iter()
+                            .map(|strike| Strike {
+                                from: strike.start,
+                                to: strike.end,
+                                thickness: t.strike_width,
+                                color: row.color,
+                            })
+                            .collect(),
                     });
                 }
             }
