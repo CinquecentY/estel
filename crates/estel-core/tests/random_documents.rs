@@ -42,7 +42,7 @@ impl Rng {
 // Pieces of text.
 
 /// Words that may start a line.
-const PLAIN: [&str; 12] = [
+const PLAIN: [&str; 17] = [
     "moon",
     "tide",
     "Mara",
@@ -53,6 +53,11 @@ const PLAIN: [&str; 12] = [
     "x\u{a0}y",
     "wait\u{3000}now",
     "k\u{feff}z",
+    "\u{feff}k",
+    "a\u{2028}b",
+    "n\u{85}l",
+    "\u{2028}",
+    "\u{85}",
     "\u{a0}",
     "\u{3000}",
 ];
@@ -71,6 +76,9 @@ const ENDINGS: [&str; 10] = [
 /// A line that holds only blanks.
 const BLANK_LINES: [&str; 7] = ["", "", " ", "\t", "  ", " \t", "    "];
 
+/// Space characters that are not blanks to Markdown, put after dashes.
+const UNICODE_SPACES: [&str; 3] = ["\u{a0}", "\u{2003}", "\u{3000}"];
+
 fn words(rng: &mut Rng, specials: bool) -> String {
     let mut line = rng.pick(&PLAIN).to_owned();
     for _ in 0..rng.below(4) {
@@ -88,73 +96,149 @@ fn spaces(n: usize) -> String {
     " ".repeat(n)
 }
 
+/// Inline Markdown the model does not represent: the block is kept raw.
+fn needs_raw(text: &str) -> bool {
+    ["[l](u)", "`c`", "<i>"]
+        .iter()
+        .any(|inline| text.contains(inline))
+}
+
 // Fragments: the blocks a document is built from.
 
 struct Fragment {
     /// The fragment as written, lines joined by `\n`.
     text: String,
-    is_list: bool,
-    /// The number of list items the loader must read as items.
-    canonical_items: usize,
+    /// The kinds of the blocks the loader must read it as, on its own.
+    kinds: Vec<BlockKind>,
+    /// Spaces in front of its first line.
+    indent: usize,
+    /// For a list: the column its items' content starts at. A later block
+    /// indented at least that far continues the list (see `case`).
+    list_offset: Option<usize>,
 }
 
 struct Style {
-    /// The previous fragment is a list of any kind: what follows may be
-    /// indented by one space at most, or it would continue the last item and
-    /// become part of that block (which keeps its own blank lines as written).
-    after_list: bool,
-    /// Dividers made of dashes would close a fence that was left open.
+    /// The column of the list the previous fragments left open, if any.
+    open_list: Option<usize>,
+    /// Dividers and underlines made of dashes would close a fence that was
+    /// left open.
     dash_dividers: bool,
 }
 
-fn indent(rng: &mut Rng, style: &Style) -> String {
-    let most = if style.after_list { 1 } else { 3 };
-    spaces(rng.below(most + 1))
+/// An indentation for a block that is one line, or whose later lines the
+/// list item above would take along anyway.
+fn indent_wide(rng: &mut Rng) -> usize {
+    rng.below(4)
 }
 
-fn paragraph(rng: &mut Rng, style: &Style) -> Fragment {
+/// An indentation for a block that must not be taken into an open list:
+/// its later lines start blocks of their own.
+fn indent_narrow(rng: &mut Rng, style: &Style) -> usize {
+    rng.below(if style.open_list.is_some() { 2 } else { 4 })
+}
+
+fn paragraph(rng: &mut Rng) -> Fragment {
     let count = 1 + rng.below(3);
+    let indent = indent_wide(rng);
     let mut lines = Vec::new();
+    let mut hard_break = false;
     for at in 0..count {
         let lead = if at == 0 {
-            indent(rng, style)
+            spaces(indent)
         } else {
             spaces(rng.below(3))
         };
         let end = if at + 1 == count {
             rng.pick(&ENDINGS)
         } else {
-            rng.pick(&["", "", "  ", " "])
+            let end = rng.pick(&["", "", "  ", " "]);
+            hard_break |= end == "  ";
+            end
         };
         lines.push(format!("{lead}{}{end}", words(rng, true)));
     }
+    let text = lines.join("\n");
+    // A line that ends in two spaces is a hard break, which the model lacks.
+    let kind = if hard_break || needs_raw(&text) {
+        BlockKind::RawPassthrough
+    } else {
+        BlockKind::Paragraph
+    };
     Fragment {
-        text: lines.join("\n"),
-        is_list: false,
-        canonical_items: 0,
+        text,
+        kinds: vec![kind],
+        indent,
+        list_offset: None,
     }
 }
 
-fn heading(rng: &mut Rng, style: &Style) -> Fragment {
-    let level = "#".repeat(1 + rng.below(3));
+fn heading(rng: &mut Rng) -> Fragment {
+    let level = 1 + rng.below(3);
+    let indent = indent_wide(rng);
+    let text = format!(
+        "{}{} {}{}",
+        spaces(indent),
+        "#".repeat(level),
+        words(rng, true),
+        rng.pick(&ENDINGS)
+    );
+    let kind = if needs_raw(&text) {
+        BlockKind::RawPassthrough
+    } else {
+        BlockKind::Heading(level as u8)
+    };
     Fragment {
-        text: format!(
-            "{}{level} {}{}",
-            indent(rng, style),
-            words(rng, true),
-            rng.pick(&ENDINGS)
-        ),
-        is_list: false,
-        canonical_items: 0,
+        text,
+        kinds: vec![kind],
+        indent,
+        list_offset: None,
+    }
+}
+
+/// A heading written as a line of words with a line of `=` or `-` under it.
+fn setext_heading(rng: &mut Rng, style: &Style) -> Fragment {
+    let indent = indent_narrow(rng, style);
+    let title = format!(
+        "{}{}{}",
+        spaces(indent),
+        words(rng, true),
+        rng.pick(&ENDINGS)
+    );
+    let (underline, level) = if style.dash_dividers && rng.chance(50) {
+        ("-".repeat(2 + rng.below(3)), 2)
+    } else {
+        ("=".repeat(1 + rng.below(4)), 1)
+    };
+    let text = format!(
+        "{title}\n{}{underline}{}",
+        spaces(rng.below(4)),
+        rng.pick(&["", "", "  ", "\t"])
+    );
+    let kind = if needs_raw(&title) {
+        BlockKind::RawPassthrough
+    } else {
+        BlockKind::Heading(level)
+    };
+    Fragment {
+        text,
+        kinds: vec![kind],
+        indent,
+        list_offset: None,
     }
 }
 
 fn quote(rng: &mut Rng, style: &Style) -> Fragment {
     let count = 1 + rng.below(2);
+    // A second line starts a block of its own, so it must not sit in a list.
+    let indent = if count > 1 {
+        indent_narrow(rng, style)
+    } else {
+        indent_wide(rng)
+    };
     let mut lines = Vec::new();
     for at in 0..count {
         let lead = if at == 0 {
-            indent(rng, style)
+            spaces(indent)
         } else {
             String::new()
         };
@@ -170,10 +254,17 @@ fn quote(rng: &mut Rng, style: &Style) -> Fragment {
         };
         lines.push(format!("{lead}{marker}{}{end}", words(rng, true)));
     }
+    let text = lines.join("\n");
+    let kind = if needs_raw(&text) {
+        BlockKind::RawPassthrough
+    } else {
+        BlockKind::Blockquote
+    };
     Fragment {
-        text: lines.join("\n"),
-        is_list: false,
-        canonical_items: 0,
+        text,
+        kinds: vec![kind],
+        indent,
+        list_offset: None,
     }
 }
 
@@ -182,25 +273,89 @@ fn divider(rng: &mut Rng, style: &Style) -> Fragment {
     if style.dash_dividers {
         choices.extend(["---", "---", "---  ", "-----"]);
     }
-    if style.after_list {
+    if style.open_list.is_some() {
         // A marker that could start an item of the list before it.
         choices.retain(|choice| !choice.starts_with("- -") && !choice.starts_with("* *"));
     }
     let choice = choices[rng.below(choices.len())];
+    let indent = indent_wide(rng);
     Fragment {
-        text: format!("{}{choice}", indent(rng, style)),
-        is_list: false,
-        canonical_items: 0,
+        text: format!("{}{choice}", spaces(indent)),
+        kinds: vec![BlockKind::SceneDivider],
+        indent,
+        list_offset: None,
+    }
+}
+
+/// A line of dashes followed by a space character that is not a blank: not a
+/// fence and not a scene break, just words.
+fn dashes_and_a_space(rng: &mut Rng) -> Fragment {
+    let indent = indent_wide(rng);
+    let mut text = format!(
+        "{}---{}{}",
+        spaces(indent),
+        rng.pick(&["", "", " "]),
+        rng.pick(&UNICODE_SPACES)
+    );
+    if rng.chance(40) {
+        text.push('\n');
+        text.push_str(&words(rng, false));
+    }
+    Fragment {
+        text,
+        kinds: vec![BlockKind::Paragraph],
+        indent,
+        list_offset: None,
+    }
+}
+
+fn fenced_code(rng: &mut Rng, style: &Style) -> Fragment {
+    let marker = rng.pick(&["```", "~~~"]);
+    let indent = indent_narrow(rng, style);
+    let mut lines = vec![format!(
+        "{}{marker}{}",
+        spaces(indent),
+        rng.pick(&["", "rust", " x"])
+    )];
+    for _ in 0..1 + rng.below(2) {
+        lines.push(words(rng, true));
+    }
+    if rng.chance(30) {
+        lines.insert(2, rng.pick(&BLANK_LINES).to_owned());
+    }
+    lines.push(format!("{}{marker}", spaces(rng.below(4))));
+    Fragment {
+        text: lines.join("\n"),
+        kinds: vec![BlockKind::RawPassthrough],
+        indent,
+        list_offset: None,
+    }
+}
+
+fn html_block(rng: &mut Rng, style: &Style) -> Fragment {
+    let indent = indent_narrow(rng, style);
+    let body = words(rng, false);
+    let text = if rng.chance(50) {
+        format!("{}<div>{body}</div>{}", spaces(indent), rng.pick(&ENDINGS))
+    } else {
+        format!("{}<!-- {body} -->{}", spaces(indent), rng.pick(&ENDINGS))
+    };
+    Fragment {
+        text,
+        kinds: vec![BlockKind::RawPassthrough],
+        indent,
+        list_offset: None,
     }
 }
 
 /// A list in the serializer's own style, or one written another way.
-fn list(rng: &mut Rng, style: &Style) -> Fragment {
+fn list(rng: &mut Rng) -> Fragment {
     let items = 1 + rng.below(3);
     if rng.chance(65) {
         let ordered = rng.chance(40);
-        let nested = !ordered && rng.chance(25);
+        let nested_after = (!ordered && rng.chance(25)).then(|| rng.below(items));
         let mut lines = Vec::new();
+        let mut kinds = Vec::new();
         for at in 0..items {
             let marker = if ordered {
                 format!("{}. ", at + 1)
@@ -208,47 +363,61 @@ fn list(rng: &mut Rng, style: &Style) -> Fragment {
                 "- ".to_owned()
             };
             lines.push(format!("{marker}{}", words(rng, false)));
-        }
-        if nested {
-            let at = 1 + rng.below(lines.len());
-            lines.insert(at, format!("  - {}", words(rng, false)));
+            kinds.push(BlockKind::ListItem {
+                ordered,
+                // A bullet list counts from 0, a numbered one from its first number.
+                index: if ordered { at as u64 + 1 } else { at as u64 },
+                depth: 0,
+            });
+            if nested_after == Some(at) {
+                lines.push(format!("  - {}", words(rng, false)));
+                kinds.push(BlockKind::ListItem {
+                    ordered: false,
+                    index: 0,
+                    depth: 1,
+                });
+            }
         }
         return Fragment {
-            canonical_items: lines.len(),
             text: lines.join("\n"),
-            is_list: true,
+            kinds,
+            indent: 0,
+            list_offset: Some(if ordered { 3 } else { 2 }),
         };
     }
-    // Other styles: the loader keeps the whole list as it was written.
-    let mut lines = Vec::new();
+    // Other styles: the loader keeps the whole list as it was written. A
+    // `1.` list needs a second item to differ from the canonical numbering.
     let marker = rng.pick(&["* ", "+ ", "1) ", "1. "]);
+    let items = if marker == "1. " { items.max(2) } else { items };
+    let lead = rng.below(4);
+    let mut lines = Vec::new();
     for _ in 0..items {
         let end = rng.pick(&ENDINGS);
-        lines.push(format!("{marker}{}{end}", words(rng, true)));
+        lines.push(format!("{}{marker}{}{end}", spaces(lead), words(rng, true)));
     }
-    let lead = indent(rng, style);
     Fragment {
-        text: format!("{lead}{}", lines.join("\n")),
-        is_list: true,
-        canonical_items: 0,
+        text: lines.join("\n"),
+        kinds: vec![BlockKind::RawPassthrough],
+        indent: lead,
+        list_offset: Some(lead + marker.len()),
     }
 }
 
-fn fragment(rng: &mut Rng, previous: Option<&Fragment>, dash_dividers: bool) -> Fragment {
-    let style = Style {
-        after_list: previous.is_some_and(|last| last.is_list),
-        dash_dividers,
-    };
+fn fragment(rng: &mut Rng, style: &Style) -> Fragment {
     loop {
-        let fragment = match rng.below(10) {
-            0..=2 => paragraph(rng, &style),
-            3 => heading(rng, &style),
-            4 | 5 => quote(rng, &style),
-            6 | 7 => list(rng, &style),
-            _ => divider(rng, &style),
+        let fragment = match rng.below(14) {
+            0..=2 => paragraph(rng),
+            3 => heading(rng),
+            4 => setext_heading(rng, style),
+            5 | 6 => quote(rng, style),
+            7 | 8 => list(rng),
+            9 => divider(rng, style),
+            10 => fenced_code(rng, style),
+            11 => html_block(rng, style),
+            _ => dashes_and_a_space(rng),
         };
-        // Two lists in a row would be read as one loose list.
-        if !(fragment.is_list && style.after_list) {
+        // A list right after a list would be read as one loose list.
+        if !(fragment.list_offset.is_some() && style.open_list.is_some()) {
             return fragment;
         }
     }
@@ -257,8 +426,8 @@ fn fragment(rng: &mut Rng, previous: Option<&Fragment>, dash_dividers: bool) -> 
 // Documents.
 
 enum Expect {
-    /// The file is read and saved as this text.
-    Saved(String),
+    /// The file is read and saved as this text, in blocks of these kinds.
+    Saved(String, Vec<BlockKind>),
     /// The frontmatter is damaged: the file is reported and never written.
     Damaged,
 }
@@ -266,7 +435,6 @@ enum Expect {
 struct Case {
     input: String,
     expect: Expect,
-    canonical_items: usize,
 }
 
 fn blank_line(rng: &mut Rng) -> String {
@@ -297,20 +465,53 @@ fn with_line_ends(rng: &mut Rng, logical: &str) -> String {
 }
 
 fn case(rng: &mut Rng) -> Case {
-    // 0: no frontmatter, 1: frontmatter, 2: an unclosed fence, 3: not a mapping.
-    let kind = match rng.below(20) {
+    // 0: no frontmatter, 1: frontmatter, 2: an unclosed fence, 3: not a
+    // mapping, 4: no frontmatter, a first line of dashes and a space that is
+    // no blank, 5: a closing line of dashes and a space that is no blank.
+    let kind = match rng.below(24) {
         0..=9 => 0,
         10..=16 => 1,
         17 | 18 => 2,
-        _ => 3,
+        19 => 3,
+        20 | 21 => 4,
+        _ => 5,
     };
-    let has_fence = kind != 0;
-    let dash_dividers = kind != 2;
+    let has_fence = matches!(kind, 1..=3 | 5);
+    let dash_dividers = !matches!(kind, 2 | 5);
 
     let mut fragments: Vec<Fragment> = Vec::new();
+    let mut joins_list: Vec<bool> = Vec::new();
     let count = if rng.chance(5) { 0 } else { 1 + rng.below(6) };
-    for _ in 0..count {
-        let next = fragment(rng, fragments.last(), dash_dividers);
+    let mut open_list: Option<usize> = None;
+    for at in 0..count {
+        let style = Style {
+            open_list,
+            dash_dividers,
+        };
+        let mut next = if at == 0 && kind == 4 {
+            dashes_and_a_space(rng)
+        } else {
+            fragment(rng, &style)
+        };
+        if at == 0 && !has_fence {
+            // A mark in front of the first character is a byte-order mark.
+            while next
+                .text
+                .trim_start_matches([' ', '\t'])
+                .starts_with('\u{feff}')
+            {
+                next = fragment(rng, &style);
+            }
+        }
+        // A block indented as far as the list's content continues the list.
+        let joins =
+            open_list.is_some_and(|offset| next.list_offset.is_none() && next.indent >= offset);
+        open_list = match next.list_offset {
+            Some(offset) => Some(offset),
+            None if joins => open_list,
+            None => None,
+        };
+        joins_list.push(joins);
         fragments.push(next);
     }
 
@@ -347,7 +548,7 @@ fn case(rng: &mut Rng) -> Case {
     let mut yaml = String::new();
     let mut expected = String::new();
     match kind {
-        1 | 2 => {
+        1 | 2 | 5 => {
             let lines: [&str; 8] = [
                 "id: s-1",
                 "title: A title",
@@ -380,9 +581,19 @@ fn case(rng: &mut Rng) -> Case {
         logical.push_str(&fence(rng));
         logical.push('\n');
         logical.push_str(&yaml);
-        if kind != 2 {
-            logical.push_str(&fence(rng));
-            logical.push('\n');
+        match kind {
+            2 => {}
+            5 => {
+                logical.push_str(&format!(
+                    "---{}{}\n",
+                    rng.pick(&["", " "]),
+                    rng.pick(&UNICODE_SPACES)
+                ));
+            }
+            _ => {
+                logical.push_str(&fence(rng));
+                logical.push('\n');
+            }
         }
         for _ in 0..rng.below(3) {
             logical.push_str(&blank_line(rng));
@@ -393,16 +604,26 @@ fn case(rng: &mut Rng) -> Case {
         expected.push_str("---\n\n");
     }
 
-    // The fragments, one or more blank-only lines between them.
+    // The fragments, one or more blank-only lines between them. A block that
+    // continues a list is part of the list's block, which keeps its own blank
+    // lines as they were written; between other blocks they become one.
     let mut body = String::new();
     for (at, fragment) in fragments.iter().enumerate() {
         if at > 0 {
             logical.push('\n');
-            for _ in 0..1 + rng.below(3) {
-                logical.push_str(&blank_line(rng));
+            body.push('\n');
+            let gap: Vec<String> = (0..1 + rng.below(3)).map(|_| blank_line(rng)).collect();
+            for line in &gap {
+                logical.push_str(line);
                 logical.push('\n');
+                if joins_list[at] {
+                    body.push_str(line);
+                    body.push('\n');
+                }
             }
-            body.push_str("\n\n");
+            if !joins_list[at] {
+                body.push('\n');
+            }
         }
         logical.push_str(&fragment.text);
         body.push_str(&fragment.text);
@@ -431,14 +652,30 @@ fn case(rng: &mut Rng) -> Case {
     }
     expected.push_str(&body);
 
+    // The blocks: one per fragment, except that a list and what continues it
+    // are one raw block.
+    let mut kinds = Vec::new();
+    let mut at = 0;
+    while at < fragments.len() {
+        let mut end = at + 1;
+        while end < fragments.len() && joins_list[end] {
+            end += 1;
+        }
+        if end - at == 1 {
+            kinds.extend(fragments[at].kinds.iter().copied());
+        } else {
+            kinds.push(BlockKind::RawPassthrough);
+        }
+        at = end;
+    }
+
     Case {
         input: with_line_ends(rng, &logical),
-        expect: if kind >= 2 {
+        expect: if matches!(kind, 2 | 3 | 5) {
             Expect::Damaged
         } else {
-            Expect::Saved(expected)
+            Expect::Saved(expected, kinds)
         },
-        canonical_items: fragments.iter().map(|f| f.canonical_items).sum(),
     }
 }
 
@@ -454,11 +691,11 @@ fn blocks_of(doc: &SceneDoc) -> Vec<String> {
 fn check(case: &Case) -> Result<(), String> {
     let doc = match (SceneDoc::parse(&case.input), &case.expect) {
         (Err(SceneError::Damaged(_)), Expect::Damaged) => return Ok(()),
-        (Err(error), Expect::Saved(_)) => return Err(format!("reported damaged: {error}")),
+        (Err(error), Expect::Saved(..)) => return Err(format!("reported damaged: {error}")),
         (Ok(_), Expect::Damaged) => return Err("read, but its frontmatter is damaged".into()),
-        (Ok(doc), Expect::Saved(_)) => doc,
+        (Ok(doc), Expect::Saved(..)) => doc,
     };
-    let Expect::Saved(expected) = &case.expect else {
+    let Expect::Saved(expected, kinds) = &case.expect else {
         unreachable!()
     };
     let saved = doc
@@ -483,16 +720,14 @@ fn check(case: &Case) -> Result<(), String> {
             blocks_of(&again)
         ));
     }
-    let items = doc
-        .blocks
-        .iter()
-        .filter(|block| matches!(block.kind(), BlockKind::ListItem { .. }))
-        .count();
-    if items < case.canonical_items {
+    let read: Vec<BlockKind> = doc.blocks.iter().map(|block| block.kind()).collect();
+    if &read != kinds {
         return Err(format!(
-            "{} canonical list items were written, {items} were read as items: {:?}",
-            case.canonical_items,
-            blocks_of(&doc)
+            "blocks read as {read:?}, expected {kinds:?}\n  texts: {:?}",
+            doc.blocks
+                .iter()
+                .map(|block| block.text())
+                .collect::<Vec<_>>()
         ));
     }
     Ok(())
