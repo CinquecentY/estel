@@ -110,6 +110,31 @@ impl MultibufferState {
         self.scroll_top = self.clamp(scroll_top);
     }
 
+    /// What the writer is looking at, for keeping it through a change of
+    /// width: the first scene that is on screen and how far the top of the
+    /// window is below that scene's top (negative while the window still
+    /// shows the space above the first scene). `None` for an empty page.
+    pub fn anchor(&self) -> Option<(usize, f64)> {
+        let slot = self
+            .heights
+            .slot_at((self.scroll_top - self.padding_top).max(0.0))?;
+        Some((slot, self.scroll_top - self.offset(slot)))
+    }
+
+    /// Puts the window back at `distance` below the top of `slot`, as
+    /// [`Self::anchor`] gave them, wherever that scene is now.
+    pub fn restore_anchor(&mut self, slot: usize, distance: f64) {
+        if slot < self.slots.len() {
+            self.scroll_top = self.clamp(self.offset(slot) + distance);
+        }
+    }
+
+    /// Moves the page by `delta` pixels (down for a positive one), staying
+    /// inside the page.
+    pub fn scroll_by(&mut self, delta: f64) {
+        self.scroll_top = self.clamp(self.scroll_top + delta);
+    }
+
     fn clamp(&self, scroll_top: f64) -> f64 {
         let furthest = (self.total_height() - self.viewport_height).max(0.0);
         scroll_top.clamp(0.0, furthest)
@@ -262,6 +287,41 @@ mod tests {
         assert_eq!(page.visible_range(), 0..0);
         assert_eq!(page.materialize_range(), 0..0);
         assert_eq!(page.total_height(), 0.0);
+    }
+
+    #[test]
+    fn scrolling_by_a_distance_moves_the_page_and_stops_at_both_ends() {
+        let mut page = page();
+        page.set_viewport(100.0, 600.0);
+        page.scroll_by(250.0);
+        assert_eq!(page.scroll_top(), 350.0);
+        page.scroll_by(-1000.0);
+        assert_eq!(page.scroll_top(), 0.0);
+        page.scroll_by(1.0e9);
+        assert_eq!(page.scroll_top(), 4400.0);
+    }
+
+    #[test]
+    fn the_anchor_is_the_first_scene_on_screen_and_the_distance_into_it() {
+        let mut page = page();
+        page.set_padding(40.0, 40.0);
+        page.set_viewport(0.0, 600.0);
+        assert_eq!(page.anchor(), Some((0, -40.0)));
+        page.set_viewport(1640.0, 600.0);
+        assert_eq!(page.anchor(), Some((3, 100.0)));
+        assert_eq!(MultibufferState::new([]).anchor(), None);
+    }
+
+    #[test]
+    fn restoring_the_anchor_after_the_scenes_changed_height_keeps_the_same_place() {
+        let mut page = page();
+        page.set_padding(40.0, 40.0);
+        page.set_viewport(1640.0, 600.0);
+        let (slot, distance) = page.anchor().unwrap();
+        page.reset_to_estimates(std::iter::repeat_n(300.0, 10));
+        page.restore_anchor(slot, distance);
+        assert_eq!(page.scroll_top(), 40.0 + 3.0 * 300.0 + 100.0);
+        assert_eq!(page.anchor(), Some((3, 100.0)));
     }
 
     #[test]
