@@ -1,7 +1,7 @@
 //! A big folder open as one page: what a frame lays out while the page is
 //! scrolled from the top to the end and back.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use estel_ui::prose::typography::ParagraphStyle;
 use estel_ui::theme::ThemeName;
@@ -20,36 +20,38 @@ struct After {
     heights: Vec<f64>,
     scroll_top: f64,
     total: f64,
-    materialized: std::ops::Range<usize>,
     reach: std::ops::Range<usize>,
+    /// The scenes that have rows on the screen.
+    shown: std::ops::Range<usize>,
     cached: usize,
     in_reach_blocks: usize,
     rows: Vec<(usize, Option<usize>, std::ops::Range<usize>, f32)>,
 }
 
 fn look(page: &Page) -> After {
-    page.view.read_with(&page.cx, |window, _| {
-        let session = window.session();
-        let multibuffer = session.multibuffer();
-        let materialized = window.prose().last_work().materialized.clone();
+    page.view.read_with(&page.cx, |window, cx| {
+        let session = window.session().read(cx);
+        let prose = window.prose().read(cx);
+        let multibuffer = prose.page();
+        let reach = multibuffer.materialize_range();
         let blocks_in = |range: std::ops::Range<usize>| -> usize {
             range
                 .filter_map(|slot| session.store().get(multibuffer.slots()[slot].doc))
                 .map(|open| open.doc.blocks.len())
                 .sum()
         };
+        let scenes = prose.rows().iter().map(|row| row.scene);
         After {
             heights: (0..multibuffer.slots().len())
                 .map(|slot| multibuffer.height(slot))
                 .collect(),
             scroll_top: multibuffer.scroll_top(),
             total: multibuffer.total_height(),
-            reach: multibuffer.materialize_range(),
-            cached: window.prose().cached_blocks(),
-            in_reach_blocks: blocks_in(materialized.clone()),
-            materialized,
-            rows: window
-                .prose()
+            shown: scenes.clone().min().unwrap_or(0)..scenes.max().map_or(0, |last| last + 1),
+            in_reach_blocks: blocks_in(reach.clone()),
+            reach,
+            cached: prose.cached_blocks(),
+            rows: prose
                 .rows()
                 .iter()
                 .map(|row| (row.scene, row.block, row.range.clone(), row.y))
@@ -74,39 +76,33 @@ fn a_big_folder_is_laid_out_a_few_scenes_at_a_time_and_nothing_jumps() {
     let mut page = Page::open(&files, ThemeName::SlateDark, ParagraphStyle::WebSerialBlock);
     let mut times: Vec<Duration> = Vec::new();
     let mut most_scenes = 0;
-    let mut most_shaped = 0;
 
     for direction in [-STEP, STEP] {
         let mut moved_since_edge = 0;
         loop {
             let before = look(&page);
-            page.view
-                .update(&mut page.cx, |window, _| window.reset_prose_totals());
+            let started = Instant::now();
             step(&mut page, direction);
-            let totals = page
-                .view
-                .read_with(&page.cx, |window, _| window.prose().totals().clone());
-            times.push(totals.slowest);
+            times.push(started.elapsed());
             let after = look(&page);
 
-            // Only the scenes just laid out may have changed their height.
+            // Only the scenes within reach may have changed their height.
             for (slot, (was, now)) in before.heights.iter().zip(&after.heights).enumerate() {
                 if (was - now).abs() > 0.001 {
                     assert!(
-                        after.materialized.contains(&slot),
+                        after.reach.contains(&slot),
                         "scene {slot} changed height without being laid out"
                     );
                 }
             }
-            // A frame lays out only what is within reach of the window.
+            // What is on the screen is within reach of the window.
             assert!(
-                after.materialized == after.reach || after.materialized.start >= after.reach.start,
+                after.shown.start >= after.reach.start && after.shown.end <= after.reach.end,
                 "{:?} against {:?}",
-                after.materialized,
+                after.shown,
                 after.reach
             );
-            most_scenes = most_scenes.max(totals.most_scenes_in_a_frame);
-            most_shaped = most_shaped.max(totals.most_blocks_in_a_frame);
+            most_scenes = most_scenes.max(after.reach.len());
             assert!(
                 after.cached <= after.in_reach_blocks,
                 "{} layouts kept for {} blocks in reach",
@@ -158,9 +154,8 @@ fn a_big_folder_is_laid_out_a_few_scenes_at_a_time_and_nothing_jumps() {
     times.sort();
     let at = |fraction: f64| times[((times.len() - 1) as f64 * fraction) as usize];
     println!(
-        "{} steps; layout of the slowest frame in a step: worst {:?}, 99th percentile {:?}, \
-         median {:?}; most scenes ready in one frame {most_scenes}; most blocks shaped in one \
-         frame {most_shaped}",
+        "{} steps; one scroll step with its frames: worst {:?}, 99th percentile {:?}, \
+         median {:?}; most scenes in reach at once {most_scenes}",
         times.len(),
         times[times.len() - 1],
         at(0.99),

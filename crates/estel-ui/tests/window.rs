@@ -75,7 +75,9 @@ async fn the_window_holds_the_scenes_of_the_folder_it_was_given(cx: &mut TestApp
     let (session, skipped) = WorkspaceSession::open_folder(folder.path()).expect("a folder");
     assert!(skipped.is_empty());
     let (_, view) = open(cx, ThemeName::SlateDark, session).await;
-    let held = view.read_with(cx, |window, _| window.session().store().ids().len());
+    let held = view.read_with(cx, |window, cx| {
+        window.session().read(cx).store().ids().len()
+    });
     assert_eq!(held, 2);
 }
 
@@ -134,7 +136,7 @@ async fn the_chords_of_the_driver_build_do_nothing_in_the_program_people_use(
     cx.simulate_keystrokes(handle, DRIVER_CHORDS);
 
     assert_eq!(running_theme(cx), ThemeName::SlateDark);
-    let style = view.read_with(cx, |window, _| window.prose().style());
+    let style = view.read_with(cx, |window, cx| window.prose().read(cx).style());
     assert_eq!(style, ParagraphStyle::WebSerialBlock);
     assert_eq!(folder_files(folder.path()), before);
 }
@@ -150,7 +152,8 @@ async fn the_chords_of_the_driver_build_choose_the_theme_and_save(cx: &mut TestA
         .update(|cx| open_main_window(cx, ThemeName::SlateDark, session))
         .await
         .expect("the main window opens");
-    let style = |cx: &TestAppContext| view.read_with(cx, |window, _| window.prose().style());
+    let style =
+        |cx: &TestAppContext| view.read_with(cx, |window, cx| window.prose().read(cx).style());
     cx.simulate_keystrokes(handle, "ctrl-shift-f6");
     assert_eq!(style(cx), ParagraphStyle::BookIndent);
     cx.simulate_keystrokes(handle, "ctrl-shift-f5");

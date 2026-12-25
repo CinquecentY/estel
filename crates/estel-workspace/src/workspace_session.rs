@@ -1,4 +1,5 @@
-//! The scenes of one opened folder, as the window holds them.
+//! The scenes of one opened folder, as the window holds them. How they are
+//! laid out on a page belongs to the view that shows them, not to the folder.
 
 use std::path::{Path, PathBuf};
 
@@ -7,13 +8,11 @@ use estel_io::fs::{new_temp_folder, write_atomic};
 use estel_io::text::normalize;
 
 use crate::document_store::{DocId, DocumentStore, SkippedFile, StoreError};
-use crate::multibuffer::MultibufferState;
 
-/// The documents of a folder and the page they make together.
+/// The documents of a folder.
 #[derive(Debug, Default)]
 pub struct WorkspaceSession {
     store: DocumentStore,
-    multibuffer: MultibufferState,
     folder: Option<PathBuf>,
 }
 
@@ -28,14 +27,9 @@ impl WorkspaceSession {
     pub fn open_folder(folder: &Path) -> Result<(Self, Vec<SkippedFile>), StoreError> {
         let mut store = DocumentStore::new();
         let opened = store.open_folder(folder)?;
-        let multibuffer = MultibufferState::new(opened.opened.iter().filter_map(|id| {
-            let doc = &store.get(*id)?.doc;
-            Some((*id, estimate_scene_height(doc)))
-        }));
         Ok((
             Self {
                 store,
-                multibuffer,
                 folder: Some(folder.to_path_buf()),
             },
             opened.skipped,
@@ -55,15 +49,6 @@ impl WorkspaceSession {
 
     pub fn store(&self) -> &DocumentStore {
         &self.store
-    }
-
-    pub fn multibuffer(&self) -> &MultibufferState {
-        &self.multibuffer
-    }
-
-    /// The page, for the view that measures scenes and scrolls it.
-    pub fn multibuffer_mut(&mut self) -> &mut MultibufferState {
-        &mut self.multibuffer
     }
 
     /// The name of the opened folder: its last path component. `None` for a
@@ -116,7 +101,7 @@ mod tests {
         }
         let (session, skipped) = WorkspaceSession::open_folder(folder.path()).unwrap();
         assert!(skipped.is_empty());
-        assert_eq!(session.multibuffer().slots().len(), 3);
+        assert_eq!(session.store().ids().len(), 3);
         assert_eq!(
             session.folder_name().as_deref(),
             folder.path().file_name().unwrap().to_str()

@@ -26,7 +26,7 @@ fn the_sample_opens_in_name_order_and_saves_to_the_same_bytes() {
     let before = read_all(&folder);
     assert_eq!(before.len(), 4);
     assert_eq!(session.store().ids().len(), 4);
-    assert_eq!(session.multibuffer().slots().len(), 4);
+    assert_eq!(session.store().ids().len(), 4);
     let names: Vec<_> = before.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(
         names,

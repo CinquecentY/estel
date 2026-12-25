@@ -57,8 +57,8 @@ fn body_advance(page: &mut Page) -> f32 {
 }
 
 fn scroll_top(page: &Page) -> f64 {
-    page.view.read_with(&page.cx, |window, _| {
-        window.session().multibuffer().scroll_top()
+    page.view.read_with(&page.cx, |window, cx| {
+        window.prose().read(cx).page().scroll_top()
     })
 }
 
@@ -206,13 +206,21 @@ fn the_wheel_moves_the_page_by_what_it_turned_and_stops_at_the_ends() {
 }
 
 #[test]
-fn a_frame_shapes_only_what_the_cache_does_not_hold() {
+fn a_frame_at_the_same_place_keeps_what_it_held_and_draws_the_same() {
     let mut page = open(&three_scenes());
+    let kept = |page: &Page| {
+        page.view.read_with(&page.cx, |window, cx| {
+            window.prose().read(cx).cached_blocks()
+        })
+    };
+    let (before, rows) = (kept(&page), page.rows());
     page.frame();
-    let shaped = page.view.read_with(&page.cx, |window, _| {
-        window.prose().last_work().blocks_shaped
-    });
-    assert_eq!(shaped, 0, "nothing changed, so nothing is shaped again");
+    assert_eq!(
+        kept(&page),
+        before,
+        "nothing changed, so nothing is added or dropped"
+    );
+    assert_eq!(page.rows(), rows);
 }
 
 #[test]
@@ -222,17 +230,13 @@ fn another_theme_is_shaped_again_and_keeps_the_rows() {
     let handle = page.handle;
     page.cx
         .dispatch_action(handle, SetTheme(ThemeName::WarmLight));
-    let (shaped, kept) = page.view.read_with(&page.cx, |window, _| {
-        (
-            window.prose().last_work().blocks_shaped,
-            window.prose().cached_blocks(),
-        )
+    let kept = page.view.read_with(&page.cx, |window, cx| {
+        window.prose().read(cx).cached_blocks()
     });
     assert_eq!(
-        shaped, 4,
-        "every block is shaped again: a colour is part of a layout"
+        kept, 4,
+        "every block is laid out again, for a colour is part of a layout, and the old ones are not kept"
     );
-    assert_eq!(kept, 4, "the old layouts are not kept");
     assert_eq!(page.rows(), before);
 }
 
@@ -282,8 +286,8 @@ fn a_resize_keeps_the_place_the_writer_was_reading() {
     let mut page = open(&tall_scenes(4));
     wheel(&mut page, -3_000.0);
     let anchor = |page: &Page| {
-        page.view.read_with(&page.cx, |window, _| {
-            window.session().multibuffer().anchor()
+        page.view.read_with(&page.cx, |window, cx| {
+            window.prose().read(cx).page().anchor()
         })
     };
     let (slot, distance) = anchor(&page).expect("an anchor");
@@ -317,7 +321,7 @@ fn the_focus_ring_follows_the_tab_key_and_goes_with_a_click() {
     let rows = page.rows();
     let ring = |page: &Page| {
         page.view
-            .read_with(&page.cx, |window, _| window.prose().ring())
+            .read_with(&page.cx, |window, cx| window.prose().read(cx).ring())
     };
     let focused =
         |page: &mut Page| page.with_window(|window, _| window.find("prose-editor").focused());
@@ -503,9 +507,10 @@ fn a_page_of_every_kind_of_block_shows_all_its_words() {
         ],
         "the list markers are drawn beside the rows, so they are not among the words"
     );
-    let kinds = page.view.read_with(&page.cx, |window, _| {
+    let kinds = page.view.read_with(&page.cx, |window, cx| {
         window
             .prose()
+            .read(cx)
             .rows()
             .iter()
             .map(|row| row.kind)

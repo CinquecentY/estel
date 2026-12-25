@@ -96,15 +96,15 @@ impl Page {
     /// The text of the rows of the last frame, one row to a line.
     pub fn rows_text(&self) -> String {
         self.view
-            .read_with(&self.cx, |window, _| window.prose().rows_text())
+            .read_with(&self.cx, |window, cx| window.prose().read(cx).rows_text())
     }
 
     /// The top and left of every row of the last frame, with its text.
     pub fn rows(&self) -> Vec<(f32, f32, f32, String)> {
-        self.view.read_with(&self.cx, |window, _| {
-            let text = window.prose().rows_text();
-            window
-                .prose()
+        self.view.read_with(&self.cx, |window, cx| {
+            let prose = window.prose().read(cx);
+            let text = prose.rows_text();
+            prose
                 .rows()
                 .iter()
                 .zip(text.split('\n'))

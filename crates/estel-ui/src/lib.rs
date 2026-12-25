@@ -13,7 +13,7 @@ use std::borrow::Cow;
 use estel_workspace::WorkspaceSession;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Context, Entity, FocusHandle, InteractiveElement,
-    IntoElement, ParentElement, QuitMode, Render, ScrollDelta, Styled, Subscription, Task, TaskExt,
+    IntoElement, ParentElement, QuitMode, Render, Styled, Subscription, Task, TaskExt,
     TitlebarOptions, Window, WindowOptions, div,
 };
 use prose::typography::ParagraphStyle;
@@ -31,44 +31,36 @@ pub const UI_FONT: &str = "Inter";
 
 /// The main window: the scenes of the folder as one page of prose. A folder
 /// without scenes shows the theme's background and nothing else.
+///
+/// The session and the page are entities of their own. The session holds the
+/// documents and is only read while drawing; the page holds what is true of
+/// one view of them (where it is scrolled to, what it measured).
 pub struct MainWindow {
-    session: WorkspaceSession,
-    prose: ProseView,
+    session: Entity<WorkspaceSession>,
+    prose: Entity<ProseView>,
     focus: FocusHandle,
     _keys: Subscription,
 }
 
 impl MainWindow {
-    pub fn session(&self) -> &WorkspaceSession {
+    /// The documents of the folder the window shows.
+    pub fn session(&self) -> &Entity<WorkspaceSession> {
         &self.session
     }
 
     /// The page: what it drew last and how it is set.
-    pub fn prose(&self) -> &ProseView {
+    pub fn prose(&self) -> &Entity<ProseView> {
         &self.prose
     }
 
-    /// Starts counting what the frames have to do from nothing.
-    pub fn reset_prose_totals(&mut self) {
-        self.prose.reset_totals();
-    }
-
-    fn has_page(&self) -> bool {
-        !self.session.multibuffer().slots().is_empty()
-    }
-
-    fn scroll_prose(&mut self, delta: ScrollDelta) {
-        self.prose.scroll(&mut self.session, delta);
-    }
-
-    fn hide_prose_ring(&mut self) {
-        self.prose.hide_ring();
+    fn has_page(&self, cx: &App) -> bool {
+        !self.session.read(cx).store().ids().is_empty()
     }
 }
 
 impl Render for MainWindow {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let has_page = self.has_page();
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let has_page = self.has_page(cx);
         let token = if has_page {
             Token::BgCanvas
         } else {
@@ -83,11 +75,13 @@ impl Render for MainWindow {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, action: &SetParagraphStyle, _, cx| {
-                this.prose.set_style(action.0);
-                cx.notify();
+                this.prose.update(cx, |prose, cx| {
+                    prose.set_style(action.0);
+                    cx.notify();
+                });
             }))
-            .on_action(cx.listener(|this, _: &SaveAll, _, _| {
-                for (_, error) in this.session.save_all() {
+            .on_action(cx.listener(|this, _: &SaveAll, _, cx| {
+                for (_, error) in this.session.read(cx).save_all() {
                     eprintln!("estel: {error}");
                 }
             }))
@@ -95,7 +89,7 @@ impl Render for MainWindow {
             .font_family(UI_FONT)
             .bg(background);
         if has_page {
-            root = root.child(self.prose.render(&mut self.session, window, cx));
+            root = root.child(self.prose.clone());
         }
         root
     }
@@ -129,24 +123,31 @@ pub fn open_main_window_styled(
         },
         cx,
         move |window, cx| {
+            let session = cx.new(|_| session);
+            let prose = cx.new(|cx| ProseView::new(cx, session.clone(), style));
             let view = cx.new(|cx| MainWindow {
                 session,
-                prose: ProseView::new(cx, style),
+                prose,
                 focus: cx.focus_handle(),
                 // Tab and Shift+Tab are taken by the window before a view sees
                 // them, so the ring is asked for by watching the keys instead.
                 _keys: cx.observe_keystrokes(|this: &mut MainWindow, event, window, cx| {
-                    if event.keystroke.key == "tab" && this.prose.focus_handle().is_focused(window)
-                    {
-                        this.prose.show_ring();
-                        cx.notify();
+                    if event.keystroke.key != "tab" {
+                        return;
                     }
+                    let page = this.prose.clone();
+                    page.update(cx, |prose, cx| {
+                        if prose.focus_handle().is_focused(window) {
+                            prose.show_ring();
+                            cx.notify();
+                        }
+                    });
                 }),
             });
             let focus = {
                 let window_view = view.read(cx);
-                if window_view.has_page() {
-                    window_view.prose.focus_handle().clone()
+                if window_view.has_page(cx) {
+                    window_view.prose.read(cx).focus_handle().clone()
                 } else {
                     window_view.focus.clone()
                 }
