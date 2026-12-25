@@ -1195,3 +1195,64 @@ fn a_wrapped_right_to_left_paragraph_is_filled_and_carried_where_its_ink_is() {
     }
     cases.finish("a_wrapped_right_to_left_paragraph_is_filled_and_carried_where_its_ink_is");
 }
+
+#[test]
+fn the_caret_at_the_end_of_a_mixed_row_that_ends_in_spaces_is_after_them() {
+    let space = f32::from(body_line(&text_system(), " ").width());
+    let phrase = format!(
+        "The lantern road was quiet {}and the river ran past the old bridge ",
+        hebrew(1)
+    );
+    let markdown = format!("{}\n", phrase.repeat(6));
+    let (frame, layouts) = marked(&[(&markdown, 40.0)], ThemeName::SlateDark, None, None);
+    let layout = &layouts[0];
+    let mut cases = Cases::new();
+    let mut tried = 0;
+    for (index, row) in layout.rows.iter().enumerate() {
+        let shown = row.text.trim_end_matches(' ');
+        let spaces = row.text.len() - shown.len();
+        let ends_in_english = shown
+            .chars()
+            .last()
+            .is_some_and(|c| c.is_ascii_alphabetic());
+        if row.pieces.len() < 2 || spaces == 0 || !ends_in_english || index + 1 == layout.rows.len()
+        {
+            continue;
+        }
+        tried += 1;
+        let geometry = frame.rows()[index].clone();
+        cases.assert(
+            || format!("row {index} {:?}", row.text),
+            || {
+                // The caret at the start of the next row, taken upstream, is
+                // drawn at the end of this one.
+                let next = layout.rows[index + 1].range.start;
+                let upstream = estel_ui::prose::nav::Pos {
+                    upstream: true,
+                    ..pos(0, 0, next)
+                };
+                let (frame, _) = marked(
+                    &[(&markdown, 40.0)],
+                    ThemeName::SlateDark,
+                    None,
+                    Some(upstream),
+                );
+                let bars = caret_bars(&frame);
+                assert_eq!(bars.len(), 1, "one caret: {bars:?}");
+                let want = geometry.x + geometry.width + spaces as f32 * space;
+                assert!(
+                    (bars[0] - want).abs() < 0.1,
+                    "the caret is at {}, after the {spaces} space(s) it is at {want}",
+                    bars[0]
+                );
+            },
+        );
+    }
+    cases.assert(String::new, || {
+        assert!(
+            tried >= 2,
+            "{tried} rows of a mixed line end in English and spaces"
+        );
+    });
+    cases.finish("the_caret_at_the_end_of_a_mixed_row_that_ends_in_spaces_is_after_them");
+}
