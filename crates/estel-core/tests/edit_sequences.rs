@@ -18,13 +18,46 @@
 //! 7. a closing line the writer adds to an edited raw block that would
 //!    otherwise take the blocks after it into itself;
 //! 8. two lists with only an empty block between them, which read back as one
-//!    list, an ordered one numbered on.
+//!    list, an ordered one numbered on;
+//! 9. an empty list item that Markdown cannot write, the first item of a
+//!    nested level, which is dropped like any empty block; the items nested
+//!    under it read back one level up, as the list rule allows, and no other
+//!    item changes its depth;
+//! 10. list items directly next to list-shaped source text (nothing but empty
+//!    blocks between them) may read back as part of that source text, and two
+//!    list-shaped source blocks with only a blank line between them read back
+//!    as one. Only a run of such blocks, never a heading, paragraph, quote,
+//!    scene break or other source text, and what is in the run keeps all its
+//!    characters in order, with nothing added but list markers and escapes.
+//!
+//! Whatever is excused, `save, reload, save` writes the same bytes twice.
+//!
+//! The run prints how many documents used each of the entries 6 to 10.
 //!
 //! The generator is deterministic; a failure prints the seed and the document
 //! so it can be repeated.
 
+use std::cell::Cell;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use estel_core::edit::{self, Change, Cursor, Edit, Point, Selection};
 use estel_core::{Block, BlockKind, MarkFlags, SceneDoc, grapheme_starts};
+
+/// How many documents needed each of the entries 6 to 10.
+static NEEDED: [AtomicUsize; 5] = [const { AtomicUsize::new(0) }; 5];
+
+thread_local! {
+    /// The entries the document in hand needed, 6 to 10.
+    static USED: Cell<[bool; 5]> = const { Cell::new([false; 5]) };
+}
+
+fn used(entry: usize) {
+    USED.with(|used| {
+        let mut all = used.get();
+        all[entry - 6] = true;
+        used.set(all);
+    });
+}
 
 const SEEDS: [u64; 6] = [1, 2, 3, 5, 8, 13];
 const DOCUMENTS_PER_SEED: usize = 120;
@@ -499,6 +532,15 @@ fn same(wanted: &Shape, have: &Shape) -> bool {
             })
 }
 
+/// Whether a mark of `wanted` is not in `have`: difference 6 was needed.
+fn lost_a_mark(wanted: &Shape, have: &Shape) -> bool {
+    wanted
+        .marks
+        .iter()
+        .zip(&have.marks)
+        .any(|((_, flags, _), (_, got, _))| flags & !got != 0)
+}
+
 fn is_empty(block: &Block) -> bool {
     block.kind() != BlockKind::SceneDivider
         && !matches!(block.kind(), BlockKind::ListItem { .. })
@@ -566,16 +608,21 @@ fn with_closing_line(source: &str) -> String {
 /// Whether the last of the shapes is a list item or the source of a list: the
 /// reader keeps a list that comes straight after a list as source text.
 fn after_a_list(shapes: &[Shape]) -> bool {
-    match shapes.last() {
-        Some(Shape {
+    shapes.last().is_some_and(list_shaped)
+}
+
+/// Whether a shape is a list item or source text that starts as a list.
+fn list_shaped(shape: &Shape) -> bool {
+    match shape {
+        Shape {
             kind: BlockKind::ListItem { .. },
             ..
-        }) => true,
-        Some(Shape {
+        } => true,
+        Shape {
             kind: BlockKind::RawPassthrough,
             lines,
             ..
-        }) => lines.first().is_some_and(|line| {
+        } => lines.first().is_some_and(|line| {
             let line = line.trim_start_matches(' ');
             let digits = line.chars().take_while(char::is_ascii_digit).count();
             let rest = &line[digits..];
@@ -600,10 +647,20 @@ fn after_a_list(shapes: &[Shape]) -> bool {
 /// that have only an empty block between them as one.
 fn expected(blocks: &[Block]) -> Vec<Shape> {
     let mut flat: Vec<Shape> = Vec::new();
+    // Whether an empty block that is not written stands after the last item.
+    let mut gap = false;
     for block in blocks {
         if is_empty(block) {
+            gap = flat
+                .last()
+                .is_some_and(|last| matches!(last.kind, BlockKind::ListItem { .. }));
             continue;
         }
+        if matches!(block.kind(), BlockKind::ListItem { .. }) && gap {
+            // Difference 8: two lists with an empty block between them.
+            used(8);
+        }
+        gap = false;
         if block.kind() != BlockKind::RawPassthrough {
             flat.push(shape(block));
             continue;
@@ -612,6 +669,9 @@ fn expected(blocks: &[Block]) -> Vec<Shape> {
         if block.rev() != 0 {
             // Difference 4 and 7.
             let closed = with_closing_line(source);
+            if closed != source {
+                used(7);
+            }
             flat.extend(read_as(&closed).iter().map(shape));
         } else if after_a_list(&flat) {
             // A list straight after a list is kept as it is, source text.
@@ -625,7 +685,8 @@ fn expected(blocks: &[Block]) -> Vec<Shape> {
     let mut previous: Option<u8> = None;
     let mut ordered_at: Vec<Option<bool>> = Vec::new();
     let mut number_at: Vec<Option<u64>> = Vec::new();
-    for shape in &mut flat {
+    let mut kept: Vec<Shape> = Vec::new();
+    for mut shape in flat {
         if let BlockKind::ListItem {
             ordered,
             index,
@@ -633,6 +694,13 @@ fn expected(blocks: &[Block]) -> Vec<Shape> {
         } = shape.kind
         {
             let depth = depth.min(previous.map_or(0, |above| above + 1)).min(2);
+            if depth > 0 && previous == Some(depth - 1) && shape.lines.is_empty() {
+                // Difference 9: nothing can write an empty item as the first
+                // of a nested level, so it is not written; what was nested
+                // under it is one level up by the clamp above.
+                used(9);
+                continue;
+            }
             let level = usize::from(depth);
             ordered_at.truncate(level + 1);
             number_at.truncate(level + 1);
@@ -658,14 +726,14 @@ fn expected(blocks: &[Block]) -> Vec<Shape> {
             ordered_at.clear();
             number_at.clear();
         }
+        kept.push(shape);
     }
-    flat
+    kept
 }
 
-/// Whether `reloaded` is what `blocks` reads back as, block for block.
-fn reads_back(blocks: &[Block], reloaded: &[Block]) -> Result<(), String> {
-    let wanted = expected(blocks);
-    let got: Vec<Shape> = reloaded.iter().map(shape).collect();
+/// Whether each of `wanted` is the one of `got` at its place, and nothing
+/// more is in `got`.
+fn same_blocks(wanted: &[Shape], got: &[Shape]) -> Result<(), String> {
     for (number, want) in wanted.iter().enumerate() {
         match got.get(number) {
             Some(have) if same(want, have) => {}
@@ -682,6 +750,88 @@ fn reads_back(blocks: &[Block], reloaded: &[Block]) -> Result<(), String> {
             got.len() - wanted.len(),
             &got[wanted.len()..]
         ));
+    }
+    Ok(())
+}
+
+/// The shapes cut into runs of list items and list-shaped source text, and
+/// runs of everything else, in turn.
+fn runs(shapes: &[Shape]) -> Vec<(bool, &[Shape])> {
+    let mut runs = Vec::new();
+    let mut start = 0;
+    while start < shapes.len() {
+        let kind = list_shaped(&shapes[start]);
+        let length = shapes[start..]
+            .iter()
+            .take_while(|shape| list_shaped(shape) == kind)
+            .count();
+        runs.push((kind, &shapes[start..start + length]));
+        start += length;
+    }
+    runs
+}
+
+/// Whether `got` has every non-blank character of `wanted` in order and, but
+/// for those, only the characters a list is written with (difference 10).
+fn only_list_marks_added(wanted: &[Shape], got: &[Shape]) -> bool {
+    let chars = |shapes: &[Shape]| -> Vec<char> {
+        shapes
+            .iter()
+            .flat_map(|shape| shape.lines.iter().flat_map(|line| line.chars()))
+            .filter(|ch| !ch.is_whitespace())
+            .collect()
+    };
+    let (wanted, got) = (chars(wanted), chars(got));
+    let mut next = wanted.iter().peekable();
+    for ch in got {
+        if next.peek() == Some(&&ch) {
+            next.next();
+        } else if !(ch.is_ascii_digit() || "-+*.)\\_~".contains(ch)) {
+            return false;
+        }
+    }
+    next.peek().is_none()
+}
+
+/// Whether `reloaded` is what `blocks` reads back as, block for block, but for
+/// the differences of the closed list.
+fn reads_back(blocks: &[Block], reloaded: &[Block]) -> Result<(), String> {
+    let wanted = expected(blocks);
+    let got: Vec<Shape> = reloaded.iter().map(shape).collect();
+    let exact = same_blocks(&wanted, &got);
+    let mut loose = false;
+    if let Err(why) = exact {
+        // Difference 10 covers a run of list items and list-shaped source
+        // text that stand next to each other, and nothing else.
+        let (cut_wanted, cut_got) = (runs(&wanted), runs(&got));
+        if cut_wanted.len() != cut_got.len() {
+            return Err(why);
+        }
+        for ((is_list, want), (other, have)) in cut_wanted.into_iter().zip(cut_got) {
+            if is_list != other {
+                return Err(why);
+            }
+            if same_blocks(want, have).is_ok() {
+                continue;
+            }
+            let raw = want
+                .iter()
+                .any(|shape| shape.kind == BlockKind::RawPassthrough);
+            if is_list && want.len() > 1 && raw && only_list_marks_added(want, have) {
+                loose = true;
+            } else {
+                return Err(why);
+            }
+        }
+    }
+    if loose {
+        used(10);
+    } else if wanted
+        .iter()
+        .zip(&got)
+        .any(|(want, have)| lost_a_mark(want, have))
+    {
+        used(6);
     }
     Ok(())
 }
@@ -750,6 +900,19 @@ fn check_normal_form(blocks: &[Block]) -> Result<(), String> {
 }
 
 fn run(rng: &mut Rng) -> Result<(), String> {
+    USED.with(|used| used.set([false; 5]));
+    let outcome = generated_document(rng);
+    if outcome.is_ok() {
+        USED.with(|used| {
+            for (count, used) in NEEDED.iter().zip(used.get()) {
+                count.fetch_add(usize::from(used), Ordering::Relaxed);
+            }
+        });
+    }
+    outcome
+}
+
+fn generated_document(rng: &mut Rng) -> Result<(), String> {
     let source = document(rng);
     // A generated file that is not a scene file (a first line of dashes with no
     // end) is not a case.
@@ -849,6 +1012,16 @@ fn random_edit_sequences_write_and_read_back_as_the_same_words() {
             }
         }
     }
+    let needed: Vec<usize> = NEEDED.iter().map(|n| n.load(Ordering::Relaxed)).collect();
+    println!(
+        "{} documents; needing difference 6: {}, 7: {}, 8: {}, 9: {}, 10: {}",
+        SEEDS.len() * DOCUMENTS_PER_SEED,
+        needed[0],
+        needed[1],
+        needed[2],
+        needed[3],
+        needed[4]
+    );
     assert!(
         failures.is_empty(),
         "{} failures:\n{}",
