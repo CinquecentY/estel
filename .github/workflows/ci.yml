@@ -138,3 +138,18 @@ jobs:
           GPUI_KIT_DRIVER=stdin timeout 120 xvfb-run -a target/debug/estel \
             < "$RUNNER_TEMP/start-and-close.txt" | tee "$RUNNER_TEMP/replies.txt"
           grep -q '"windows":\[{' "$RUNNER_TEMP/replies.txt"
+
+      # Types a word into a scene of a throwaway folder, saves with the
+      # keyboard and checks that the word reached the file.
+      - name: Type and save a scene (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cargo build -p estel-ui --features driver --locked
+          mkdir "$RUNNER_TEMP/typed"
+          printf 'First paragraph.\n' > "$RUNNER_TEMP/typed/a.md"
+          printf 'wait 2000\nwindows\ntype Zephyrword\nkey ctrl-s\nwait 500\nquit\n' > "$RUNNER_TEMP/type-and-save.txt"
+          GPUI_KIT_DRIVER=stdin timeout 120 xvfb-run -a target/debug/estel "$RUNNER_TEMP/typed" \
+            < "$RUNNER_TEMP/type-and-save.txt" | tee "$RUNNER_TEMP/typed-replies.txt"
+          grep -q '"windows":\[{' "$RUNNER_TEMP/typed-replies.txt"
+          grep -q '"characters":' "$RUNNER_TEMP/typed-replies.txt"
+          grep -q 'Zephyrword' "$RUNNER_TEMP/typed/a.md"
