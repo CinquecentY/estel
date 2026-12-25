@@ -472,8 +472,8 @@ fn is_silent(c: char) -> bool {
 /// Where the text of a piece is drawn from and the lines through it.
 struct Ink {
     shift: f32,
-    /// Where the glyphs end, when the line cannot say.
-    width: Option<f32>,
+    /// Where the glyphs end, in the coordinates of the piece's line.
+    width: f32,
     strikes: Vec<Range<f32>>,
 }
 
@@ -534,7 +534,7 @@ fn settle(
             range,
             x,
             shift,
-            width: width.unwrap_or_else(|| f32::from(line.width())),
+            width,
             strikes,
             line: Rc::new(line),
         }
@@ -615,10 +615,13 @@ fn pieces_of(
             .filter(|&place| range.contains(&drawn.glyphs[place].0))
             .collect();
         // Spaces that hang off the piece's end take room there like any
-        // glyph, so the glyphs of every byte of the piece end it.
+        // glyph, so the glyphs of every byte of the piece end it. A piece
+        // that holds none (a mark whose glyph the shaper put with the
+        // character before it, or spaces and nothing else) draws nothing: it
+        // is empty at its own place.
         let width = match (within.first(), drawn.places(range.start, range.end).last()) {
-            (Some(&first), Some(&last)) => Some(drawn.ink(last, first, shift).end),
-            _ => None,
+            (Some(&first), Some(&last)) => drawn.ink(last, first, shift).end,
+            _ => shift,
         };
         Ink {
             shift,
@@ -865,7 +868,7 @@ pub fn rows_of(
                 // control that is drawn ahead of it) is moved onto it.
                 None => settle(&piece, from..end, 0.0, source, false, &|line, range| Ink {
                     shift: leftmost(line, usize::MAX).min(0.0),
-                    width: None,
+                    width: f32::from(line.width()),
                     strikes: strikes_in_order(line, range.start, struck),
                 }),
             };

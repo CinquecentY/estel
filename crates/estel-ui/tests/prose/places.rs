@@ -7,9 +7,9 @@
 use std::ops::Range;
 
 use estel_ui::prose::geometry::{GlyphPoints, RowPoints};
-use estel_ui::prose::wrap::{Cut, rows_of};
+use estel_ui::prose::wrap::{Cut, rows_of, text_to_shape};
 
-use super::common::Cases;
+use super::common::{Cases, hand_made};
 use super::orders::{is_silent, model_with};
 
 const SAME: f32 = 0.05;
@@ -21,12 +21,15 @@ const HEBREW: &str = "\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5e2}\u{5d5}\u{5dc}\u{5dd} 
 const MORE_HEBREW: &str = "\u{5d0}\u{5e8}\u{5d5}\u{5da} \u{5d1}\u{5e2}\u{5d1}\u{5e8}\u{5d9}\u{5ea} \u{5d1}\u{5e8}\u{5d5}\u{5e8} ";
 const ARABIC: &str =
     "\u{627}\u{644}\u{633}\u{644}\u{627}\u{645} \u{639}\u{644}\u{64a}\u{643}\u{645} ";
+/// A mark that takes no room and that the text system puts into the glyph of
+/// the character before it, so that it has no glyph of its own.
+const MARK: char = '\u{5b0}';
 const ENGLISH: &str = "English words go on and on and on in a long line of text here ";
 
 /// Characters differ in width, so a sum of widths does not come out right by
 /// chance.
 fn width_of(c: char) -> f32 {
-    if is_silent(c) {
+    if is_silent(c) || c == MARK {
         0.0
     } else if c == ' ' {
         4.0
@@ -97,6 +100,8 @@ struct Seen {
     two_fills_over_a_change: usize,
     /// Rows with struck right-to-left text.
     struck_right_to_left_rows: usize,
+    /// Pieces of a row that hold no glyph.
+    pieces_without_a_glyph: usize,
 }
 
 impl Seen {
@@ -106,6 +111,7 @@ impl Seen {
         self.inside_one_right_to_left_run += other.inside_one_right_to_left_run;
         self.two_fills_over_a_change += other.two_fills_over_a_change;
         self.struck_right_to_left_rows += other.struck_right_to_left_rows;
+        self.pieces_without_a_glyph += other.pieces_without_a_glyph;
     }
 }
 
@@ -132,7 +138,27 @@ fn struck_in(stretches: &[(&str, bool)]) -> Vec<Range<usize>> {
 }
 
 fn check(stretches: &[(&str, bool)], paragraph_rtl: bool, limit: f32) -> Result<Seen, String> {
-    let model = model_with(stretches, paragraph_rtl, &|_, c| width_of(c));
+    let mut model = model_with(stretches, paragraph_rtl, &|_, c| width_of(c));
+    let marks: Vec<usize> = model
+        .text
+        .char_indices()
+        .filter(|&(_, c)| c == MARK)
+        .map(|(at, _)| at)
+        .collect();
+    if !marks.is_empty() {
+        let (text, total) = (text_to_shape(&model.text).into_owned(), model.text.len());
+        for (_, line) in &mut model.lists {
+            let glyphs: Vec<(usize, f32)> = line
+                .runs
+                .iter()
+                .flat_map(|run| run.glyphs.iter())
+                .map(|glyph| (glyph.index, f32::from(glyph.position.x)))
+                .filter(|(index, _)| !marks.contains(index))
+                .collect();
+            assert_eq!(text.len(), total);
+            *line = hand_made(&text, f32::from(line.width()), &glyphs);
+        }
+    }
     let text = &model.text;
     let mut direction = vec![false; text.len()];
     let mut at = 0;
@@ -164,9 +190,15 @@ fn check(stretches: &[(&str, bool)], paragraph_rtl: bool, limit: f32) -> Result<
                 let c = text[byte..].chars().next().expect("a character");
                 let width = width_of(c);
                 if !is_silent(c) {
+                    // A mark belongs to the character before it, which it
+                    // makes one grapheme with.
+                    let marks = text[byte + c.len_utf8()..]
+                        .chars()
+                        .take_while(|&c| c == MARK)
+                        .count();
                     glyphs.push(Glyph {
                         byte,
-                        len: c.len_utf8(),
+                        len: c.len_utf8() + marks * MARK.len_utf8(),
                         rtl: direction[byte],
                         left: pen,
                         width,
@@ -183,6 +215,44 @@ fn check(stretches: &[(&str, bool)], paragraph_rtl: bool, limit: f32) -> Result<
             if glyphs.iter().any(|glyph| glyph.rtl) {
                 seen.rows_with_right_to_left += 1;
                 rtl_rows += 1;
+            }
+            for piece in &row.pieces {
+                let glyphs: Vec<(usize, f32)> = piece
+                    .line
+                    .runs
+                    .iter()
+                    .flat_map(|run| run.glyphs.iter())
+                    .map(|glyph| (glyph.index, f32::from(glyph.position.x)))
+                    .collect();
+                // The glyphs of spaces hang off the end of the row and take
+                // no room in a piece.
+                let inked: Vec<f32> = glyphs
+                    .iter()
+                    .filter(|(index, _)| {
+                        text[piece.range.start + index..].starts_with(|c| c != ' ')
+                    })
+                    .map(|&(_, x)| x)
+                    .collect();
+                let place = format!(
+                    "{name}, paragraph rtl {paragraph_rtl}, limit {limit}, row {:?}: the piece {:?}",
+                    row.range, piece.range
+                );
+                // A piece ends where its glyphs end; one that holds no glyph
+                // draws nothing, and is empty at its own place.
+                if glyphs.is_empty() {
+                    seen.pieces_without_a_glyph += 1;
+                    if (piece.width - piece.shift).abs() > SAME {
+                        wrong.push(format!(
+                            "{place} holds no glyph and ends at {}, not at its place {}",
+                            piece.width, piece.shift
+                        ));
+                    }
+                } else if inked.iter().any(|x| *x > piece.width + SAME) {
+                    wrong.push(format!(
+                        "{place} ends at {}, before one of its glyphs {inked:?}",
+                        piece.width
+                    ));
+                }
             }
             let pieces: Vec<(Range<usize>, GlyphPoints)> = row
                 .pieces
@@ -510,4 +580,39 @@ fn places_hits_and_fills_are_right_beside_controls_that_draw_nothing() {
             vec![("\u{200e}\u{200f}", false), (ENGLISH, false)],
         ],
     );
+}
+
+#[test]
+fn places_hits_and_fills_are_right_beside_a_mark_that_has_no_glyph_of_its_own() {
+    let seen = run(
+        "places_hits_and_fills_are_right_beside_a_mark_that_has_no_glyph_of_its_own",
+        &[
+            vec![
+                ("  ", true),
+                ("  ", true),
+                ("  ", true),
+                ("\u{200f}\u{5b0}", true),
+            ],
+            vec![
+                ("  ", true),
+                ("  ", true),
+                ("\u{200f}", true),
+                ("\u{200f}\u{5b0}", true),
+            ],
+            vec![
+                ("\u{5b0}", true),
+                ("\u{5b0}", true),
+                ("\u{5b0}", true),
+                ("e\u{200e}", false),
+            ],
+            vec![
+                ("ab ", false),
+                ("\u{5d0}\u{5d1} ", true),
+                ("\u{200f}\u{5b0}", true),
+                ("\u{5d2}\u{5b0}\u{5d3} ", true),
+                ("cd ", false),
+            ],
+        ],
+    );
+    assert!(seen.pieces_without_a_glyph > 0, "no piece without a glyph");
 }
