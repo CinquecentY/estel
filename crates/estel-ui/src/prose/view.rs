@@ -259,7 +259,8 @@ impl ProseView {
 
     /// Makes the page notice when it gains or loses the keyboard focus and
     /// when the window is activated or deactivated: the caret blinks only
-    /// while it has both, and a drag ends when the focus goes.
+    /// while it has both, and a drag ends when the focus goes (a window that
+    /// is deactivated loses the focus too, so that ends it as well).
     pub fn attach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focus = self.focus.clone();
         self._subscriptions
@@ -270,8 +271,7 @@ impl ProseView {
                 cx.notify();
             }));
         self._subscriptions
-            .push(cx.observe_window_activation(window, |this, _, cx| {
-                this.end_drag();
+            .push(cx.observe_window_activation(window, |_, _, cx| {
                 cx.notify();
             }));
     }

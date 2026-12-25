@@ -5,7 +5,8 @@ use estel_ui::prose::geometry::RowPoints;
 use estel_ui::prose::place::Affinity;
 use gpui_kit::test::{ClickOptions, TestWindowExt};
 use gpui_kit::{
-    InputEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, point, px,
+    InputEvent, Modifiers, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
+    MouseUpEvent, VisualTestContext, point, px,
 };
 
 use super::caret::{Ends, ends, head, key, open, scenes};
@@ -511,4 +512,63 @@ fn a_drag_held_at_the_top_edge_scrolls_up() {
     tick(&mut page, 30);
     assert!(scroll_top(&page) < top);
     up(&mut page, (at.0, -100.0), 1);
+}
+
+/// Holds a drag at the bottom edge of a long page until it is scrolling on
+/// its own.
+fn scrolling_drag() -> Page {
+    let mut page = open(&long_page());
+    activate(&mut page);
+    let start = point_of(&page, 0, 0, 3);
+    down(&mut page, start, 1);
+    moved(&mut page, (start.0, 1200.0));
+    let before = scroll_top(&page);
+    tick(&mut page, 10);
+    assert!(
+        scroll_top(&page) > before,
+        "the drag scrolls the page on its own"
+    );
+    page
+}
+
+/// After `stop`, the clock runs on and the page does not move again.
+fn assert_scrolling_ended(mut page: Page, stop: impl FnOnce(&mut Page)) {
+    stop(&mut page);
+    page.frame();
+    let (top, selection) = (scroll_top(&page), ends(&page));
+    tick(&mut page, 40);
+    assert_eq!(scroll_top(&page), top, "the page went on scrolling");
+    assert_eq!(ends(&page), selection, "the selection went on growing");
+}
+
+#[test]
+fn the_pointer_leaving_the_window_ends_the_scrolling_of_a_drag() {
+    assert_scrolling_ended(scrolling_drag(), |page| {
+        let position = at_window(page, (500.0, 1200.0));
+        page.with_window(|window, cx| {
+            window.dispatch_event(
+                MouseExitEvent {
+                    position,
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: plain(),
+                }
+                .to_platform_input(),
+                cx,
+            );
+        });
+    });
+}
+
+#[test]
+fn losing_the_focus_ends_the_scrolling_of_a_drag() {
+    assert_scrolling_ended(scrolling_drag(), |page| {
+        page.with_window(|window, cx| window.blur(cx));
+    });
+}
+
+#[test]
+fn the_window_going_inactive_ends_the_scrolling_of_a_drag() {
+    assert_scrolling_ended(scrolling_drag(), |page| {
+        VisualTestContext::from_window(page.handle, &page.cx).deactivate_window();
+    });
 }
