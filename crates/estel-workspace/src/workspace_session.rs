@@ -14,6 +14,7 @@ use crate::multibuffer::MultibufferState;
 pub struct WorkspaceSession {
     store: DocumentStore,
     multibuffer: MultibufferState,
+    folder: Option<PathBuf>,
 }
 
 impl WorkspaceSession {
@@ -31,7 +32,14 @@ impl WorkspaceSession {
             let doc = &store.get(*id)?.doc;
             Some((*id, estimate_scene_height(doc)))
         }));
-        Ok((Self { store, multibuffer }, opened.skipped))
+        Ok((
+            Self {
+                store,
+                multibuffer,
+                folder: Some(folder.to_path_buf()),
+            },
+            opened.skipped,
+        ))
     }
 
     /// Copies the bundled sample scenes into a new folder under the system's
@@ -51,6 +59,19 @@ impl WorkspaceSession {
 
     pub fn multibuffer(&self) -> &MultibufferState {
         &self.multibuffer
+    }
+
+    /// The page, for the view that measures scenes and scrolls it.
+    pub fn multibuffer_mut(&mut self) -> &mut MultibufferState {
+        &mut self.multibuffer
+    }
+
+    /// The name of the opened folder: its last path component. `None` for a
+    /// session with nothing open.
+    pub fn folder_name(&self) -> Option<String> {
+        let folder = self.folder.as_ref()?;
+        let name = folder.file_name().unwrap_or(folder.as_os_str());
+        Some(name.to_string_lossy().into_owned())
     }
 
     /// Writes every open document to its file. Returns the ones that failed.
@@ -84,8 +105,24 @@ pub fn estimate_scene_height(doc: &SceneDoc) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::estimate_scene_height;
+    use super::{WorkspaceSession, estimate_scene_height};
     use estel_core::SceneDoc;
+
+    #[test]
+    fn a_session_of_three_files_has_three_scenes_and_the_folders_name() {
+        let folder = tempfile::tempdir().unwrap();
+        for name in ["a.md", "b.md", "c.md"] {
+            std::fs::write(folder.path().join(name), "Text.\n").unwrap();
+        }
+        let (session, skipped) = WorkspaceSession::open_folder(folder.path()).unwrap();
+        assert!(skipped.is_empty());
+        assert_eq!(session.multibuffer().slots().len(), 3);
+        assert_eq!(
+            session.folder_name().as_deref(),
+            folder.path().file_name().unwrap().to_str()
+        );
+        assert_eq!(WorkspaceSession::empty().folder_name(), None);
+    }
 
     #[test]
     fn a_longer_scene_is_estimated_taller() {

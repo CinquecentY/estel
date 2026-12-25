@@ -23,6 +23,9 @@ pub struct MultibufferState {
     heights: HeightMap,
     scroll_top: f64,
     viewport_height: f64,
+    /// Empty space above the first scene and below the last one.
+    padding_top: f64,
+    padding_bottom: f64,
 }
 
 impl MultibufferState {
@@ -45,20 +48,56 @@ impl MultibufferState {
             heights: HeightMap::new(heights),
             scroll_top: 0.0,
             viewport_height: 0.0,
+            padding_top: 0.0,
+            padding_bottom: 0.0,
         }
+    }
+
+    /// Puts empty space above the first scene and below the last one. Scene
+    /// positions and the scroll range count it, so the page can be scrolled
+    /// until the space after the last scene shows.
+    pub fn set_padding(&mut self, top: f64, bottom: f64) {
+        self.padding_top = top.max(0.0);
+        self.padding_bottom = bottom.max(0.0);
+        self.scroll_top = self.clamp(self.scroll_top);
+    }
+
+    /// Sets every scene back to the height it is estimated at and marks it as
+    /// not measured, for when the width changed and every measurement is
+    /// stale. `estimates` has one height per scene, in page order. The scroll
+    /// position stays inside the new page; the caller restores what the writer
+    /// was looking at.
+    pub fn reset_to_estimates(&mut self, estimates: impl IntoIterator<Item = f64>) {
+        let heights = HeightMap::new(estimates);
+        assert_eq!(
+            heights.len(),
+            self.slots.len(),
+            "one estimate for every scene"
+        );
+        self.heights = heights;
+        for slot in &mut self.slots {
+            slot.measured = false;
+        }
+        self.scroll_top = self.clamp(self.scroll_top);
     }
 
     pub fn slots(&self) -> &[SceneSlot] {
         &self.slots
     }
 
+    /// The height of the whole page, padding included.
     pub fn total_height(&self) -> f64 {
-        self.heights.total()
+        self.padding_top + self.heights.total() + self.padding_bottom
     }
 
     /// The distance from the top of the page to the top of `slot`.
     pub fn offset(&self, slot: usize) -> f64 {
-        self.heights.offset(slot)
+        self.padding_top + self.heights.offset(slot)
+    }
+
+    /// The height of `slot`, estimated or measured.
+    pub fn height(&self, slot: usize) -> f64 {
+        self.heights.height(slot)
     }
 
     pub fn scroll_top(&self) -> f64 {
@@ -72,7 +111,7 @@ impl MultibufferState {
     }
 
     fn clamp(&self, scroll_top: f64) -> f64 {
-        let furthest = (self.heights.total() - self.viewport_height).max(0.0);
+        let furthest = (self.total_height() - self.viewport_height).max(0.0);
         scroll_top.clamp(0.0, furthest)
     }
 
@@ -91,6 +130,11 @@ impl MultibufferState {
 
     /// The scenes that touch the vertical span from `top` to `bottom`.
     fn slots_between(&self, top: f64, bottom: f64) -> Range<usize> {
+        // The heights start below the top padding.
+        let (top, bottom) = (top - self.padding_top, bottom - self.padding_top);
+        if bottom <= 0.0 {
+            return 0..0;
+        }
         let Some(first) = self.heights.slot_at(top.max(0.0)) else {
             return 0..0;
         };
@@ -112,7 +156,9 @@ impl MultibufferState {
     /// change above the first visible scene moves the position by the same
     /// amount; a change in or below it does not move it.
     pub fn set_measured_height(&mut self, slot: usize, height: f64) -> f64 {
-        let first_visible = self.heights.slot_at(self.scroll_top);
+        let first_visible = self
+            .heights
+            .slot_at((self.scroll_top - self.padding_top).max(0.0));
         let before = self.heights.height(slot);
         self.heights.set_height(slot, height);
         self.slots[slot].measured = true;
@@ -216,5 +262,88 @@ mod tests {
         assert_eq!(page.visible_range(), 0..0);
         assert_eq!(page.materialize_range(), 0..0);
         assert_eq!(page.total_height(), 0.0);
+    }
+
+    #[test]
+    fn padding_moves_every_scene_down_and_makes_the_page_taller() {
+        let mut page = page();
+        page.set_padding(40.0, 40.0);
+        assert_eq!(page.total_height(), 5080.0);
+        assert_eq!(page.offset(0), 40.0);
+        assert_eq!(page.offset(3), 1540.0);
+        assert_eq!(page.height(3), 500.0);
+    }
+
+    #[test]
+    fn with_padding_the_page_scrolls_until_the_space_after_the_last_scene_shows() {
+        let mut page = page();
+        page.set_padding(40.0, 40.0);
+        page.set_viewport(99_999.0, 600.0);
+        assert_eq!(page.scroll_top(), 5080.0 - 600.0);
+        page.set_viewport(-50.0, 600.0);
+        assert_eq!(page.scroll_top(), 0.0);
+    }
+
+    #[test]
+    fn with_padding_the_ranges_are_found_below_the_top_space() {
+        let mut page = page();
+        page.set_padding(40.0, 40.0);
+        page.set_viewport(0.0, 600.0);
+        // Scene 0 spans 40 to 540, scene 1 540 to 1040: both touch 0 to 600.
+        assert_eq!(page.visible_range(), 0..2);
+        // The first scene starts 40 px down, so 540 is still in it.
+        page.set_viewport(0.0, 500.0);
+        assert_eq!(page.visible_range(), 0..1);
+        page.set_viewport(540.0, 100.0);
+        assert_eq!(page.visible_range(), 1..2);
+        // Scene 9 spans 4540 to 5040; the last 40 px are padding.
+        page.set_viewport(99_999.0, 600.0);
+        assert_eq!(page.visible_range(), 8..10);
+        assert_eq!(page.materialize_range(), 7..10);
+    }
+
+    #[test]
+    fn a_viewport_that_only_shows_the_top_space_shows_no_scene() {
+        let mut page = page();
+        page.set_padding(40.0, 40.0);
+        page.set_viewport(0.0, 30.0);
+        assert_eq!(page.visible_range(), 0..0);
+    }
+
+    #[test]
+    fn with_padding_a_measurement_above_the_viewport_still_keeps_what_is_seen() {
+        let mut page = page();
+        page.set_padding(40.0, 40.0);
+        page.set_viewport(2140.0, 600.0);
+        let seen = page.offset(4) - page.scroll_top();
+        let scroll = page.set_measured_height(1, 650.0);
+        assert_eq!(page.offset(4) - scroll, seen);
+        // A change inside the first visible scene leaves the position.
+        let first = page.visible_range().start;
+        let scroll_before = page.scroll_top();
+        assert_eq!(page.set_measured_height(first, 700.0), scroll_before);
+    }
+
+    #[test]
+    fn resetting_goes_back_to_the_estimates_and_forgets_every_measurement() {
+        let mut page = page();
+        page.set_padding(40.0, 40.0);
+        page.set_viewport(2140.0, 600.0);
+        page.set_measured_height(1, 650.0);
+        page.set_measured_height(4, 100.0);
+        assert!(page.slots()[1].measured && page.slots()[4].measured);
+        page.reset_to_estimates(std::iter::repeat_n(100.0, 10));
+        assert!(page.slots().iter().all(|slot| !slot.measured));
+        assert_eq!(page.total_height(), 1080.0);
+        assert_eq!(page.height(1), 100.0);
+        // The old position is past the shorter page, so it is brought back.
+        assert_eq!(page.scroll_top(), 1080.0 - 600.0);
+    }
+
+    #[test]
+    #[should_panic(expected = "one estimate for every scene")]
+    fn resetting_needs_an_estimate_for_every_scene() {
+        let mut page = page();
+        page.reset_to_estimates([300.0]);
     }
 }
