@@ -111,23 +111,6 @@ jobs:
           path: estel-windows-x64
           if-no-files-found: error
 
-      # A tar file keeps the executable bit, which an artifact upload does not.
-      - name: Collect the Linux download
-        if: runner.os == 'Linux'
-        run: |
-          mkdir estel-linux-x64
-          cp target/release/estel LICENSE crates/estel-assets/fonts/OFL-*.txt estel-linux-x64/
-          chmod +x estel-linux-x64/estel
-          tar -czf estel-linux-x64.tar.gz estel-linux-x64
-
-      - name: Upload Linux download
-        if: runner.os == 'Linux'
-        uses: actions/upload-artifact@v7
-        with:
-          name: estel-linux-x64
-          path: estel-linux-x64.tar.gz
-          if-no-files-found: error
-
       # The release program has no driver. This builds the same commit with it,
       # starts it on a virtual display, reads the window list and closes it.
       - name: Start and close the program (Linux)
@@ -153,3 +136,20 @@ jobs:
           grep -q '"windows":\[{' "$RUNNER_TEMP/typed-replies.txt"
           grep -q '"characters":' "$RUNNER_TEMP/typed-replies.txt"
           grep -q 'Zephyrword' "$RUNNER_TEMP/typed/a.md"
+
+      # A tar file keeps the executable bit, which an artifact upload does not.
+      - name: Collect the Linux download
+        if: runner.os == 'Linux'
+        run: |
+          mkdir estel-linux-x64
+          cp target/release/estel LICENSE crates/estel-assets/fonts/OFL-*.txt estel-linux-x64/
+          chmod +x estel-linux-x64/estel
+          tar -czf estel-linux-x64.tar.gz estel-linux-x64
+
+      - name: Upload Linux download
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v7
+        with:
+          name: estel-linux-x64
+          path: estel-linux-x64.tar.gz
+          if-no-files-found: error
