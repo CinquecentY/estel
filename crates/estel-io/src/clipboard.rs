@@ -1,10 +1,12 @@
-//! Putting text on the system clipboard.
+//! Putting text on the system clipboard and reading it back.
 //!
-//! The program writes through the small [`Clipboard`] trait, so what it puts
-//! on the clipboard can grow (a second flavour of the same selection) without
-//! the code that asks for a copy changing. [`SystemClipboard`] is the real
+//! The program writes and reads through the small [`Clipboard`] trait, so what
+//! it puts on the clipboard can grow (a second flavour of the same selection)
+//! without the code that asks for a copy changing. [`SystemClipboard`] is the real
 //! one. [`MemoryClipboard`] keeps what it was given in memory, for tests that
 //! must never touch the clipboard of the machine they run on.
+
+pub mod cf_html;
 
 use std::sync::Mutex;
 
@@ -36,11 +38,31 @@ pub enum ClipboardError {
     Write(String),
 }
 
+/// What a clipboard holds for a paste: the plain text, and the HTML flavour
+/// already cut out of the bytes the other program wrote. A flavour that is not
+/// there, or cannot be read, is none; that is not an error.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ClipboardRead {
+    /// The plain text.
+    pub text: Option<String>,
+    /// The copied part of the HTML flavour.
+    pub html: Option<String>,
+}
+
 /// Somewhere to put copied content.
 pub trait Clipboard {
     /// Replaces what the clipboard holds with `content`.
     fn write(&self, content: &ClipboardContent) -> Result<(), ClipboardError>;
+
+    /// What the clipboard holds now.
+    fn read(&self) -> Result<ClipboardRead, ClipboardError>;
 }
+
+/// The name under which programs put HTML on the clipboard.
+#[cfg(windows)]
+const HTML_FLAVOUR: &str = "HTML Format";
+#[cfg(not(windows))]
+const HTML_FLAVOUR: &str = "text/html";
 
 /// The clipboard of the operating system.
 pub struct SystemClipboard {
@@ -64,12 +86,24 @@ impl Clipboard for SystemClipboard {
             .set_text(content.text.clone())
             .map_err(|error| ClipboardError::Write(error.to_string()))
     }
+
+    fn read(&self) -> Result<ClipboardRead, ClipboardError> {
+        Ok(ClipboardRead {
+            text: self.context.get_text().ok(),
+            html: self
+                .context
+                .get_buffer(HTML_FLAVOUR)
+                .ok()
+                .and_then(|bytes| cf_html::fragment(&bytes)),
+        })
+    }
 }
 
 /// A clipboard that holds what it was last given in memory.
 #[derive(Debug, Default)]
 pub struct MemoryClipboard {
     last: Mutex<Option<ClipboardContent>>,
+    readable: Mutex<Option<ClipboardRead>>,
 }
 
 impl MemoryClipboard {
@@ -86,6 +120,16 @@ impl MemoryClipboard {
     }
 }
 
+impl MemoryClipboard {
+    /// Sets what the next read returns, as if another program had copied it.
+    pub fn set_read(&self, read: ClipboardRead) {
+        *self
+            .readable
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(read);
+    }
+}
+
 impl Clipboard for MemoryClipboard {
     fn write(&self, content: &ClipboardContent) -> Result<(), ClipboardError> {
         *self
@@ -93,5 +137,18 @@ impl Clipboard for MemoryClipboard {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(content.clone());
         Ok(())
+    }
+
+    /// What [`MemoryClipboard::set_read`] set, else the text written last.
+    fn read(&self) -> Result<ClipboardRead, ClipboardError> {
+        let set = self
+            .readable
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        Ok(set.unwrap_or_else(|| ClipboardRead {
+            text: self.last().map(|content| content.text),
+            html: None,
+        }))
     }
 }
