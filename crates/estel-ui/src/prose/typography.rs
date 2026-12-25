@@ -86,6 +86,7 @@ typography! {
     h1_size: 24.0,
     h2_size: 20.0,
     h3_size: 17.5,
+    strike_width: 1.0,
     // Quotes
     quote_size: 16.0,
     quote_line: 1.70,
@@ -351,6 +352,7 @@ mod tests {
                 "paragraph_gap_web_em" => copy.paragraph_gap_web_em += 0.05,
                 "paragraph_gap_book_em" => copy.paragraph_gap_book_em += 0.05,
                 "book_indent_em" => copy.book_indent_em += 0.5,
+                "strike_width" => copy.strike_width += 1.0,
                 "heading_weight" => copy.heading_weight += 100.0,
                 "heading_line" => copy.heading_line += 0.05,
                 "heading_above_em" => copy.heading_above_em += 0.1,

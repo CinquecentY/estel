@@ -89,7 +89,11 @@ pub struct BlockLayout {
     pub rule: bool,
 }
 
-pub(super) fn hsla(theme: &Theme, token: Token) -> Hsla {
+/// How GPUI names a colour it paints.
+pub(super) type Paint = Hsla;
+
+/// The colour the theme gives a token, as GPUI paints it.
+pub(super) fn token_colour(theme: &Theme, token: Token) -> Paint {
     Hsla::from(theme.color(token).rgba())
 }
 
@@ -102,6 +106,7 @@ pub(super) struct Face {
     pub(super) italic: bool,
     pub(super) line_height: f32,
     pub(super) color: Hsla,
+    pub(super) strike_width: f32,
 }
 
 impl Face {
@@ -128,7 +133,7 @@ impl Face {
             strikethrough: flags
                 .contains(MarkFlags::STRIKE)
                 .then(|| StrikethroughStyle {
-                    thickness: px(1.0),
+                    thickness: px(self.strike_width),
                     color: Some(self.color),
                 }),
         }
@@ -283,7 +288,8 @@ fn body_face(ctx: &LayoutContext) -> Face {
         weight: t.body_weight,
         italic: false,
         line_height: t.body_line_height(),
-        color: hsla(ctx.theme, Token::TextPrimary),
+        color: token_colour(ctx.theme, Token::TextPrimary),
+        strike_width: ctx.typography.strike_width,
     }
 }
 
@@ -315,7 +321,8 @@ pub fn layout_block(block: &Block, ctx: &LayoutContext) -> BlockLayout {
                 weight: t.heading_weight,
                 italic: false,
                 line_height: t.heading_line_height(level),
-                color: hsla(ctx.theme, Token::TextPrimary),
+                color: token_colour(ctx.theme, Token::TextPrimary),
+                strike_width: ctx.typography.strike_width,
             };
             let column = Column {
                 x: 0.0,
@@ -338,7 +345,8 @@ pub fn layout_block(block: &Block, ctx: &LayoutContext) -> BlockLayout {
                 weight: t.body_weight,
                 italic: true,
                 line_height: t.quote_line_height(),
-                color: hsla(ctx.theme, Token::TextPrimary),
+                color: token_colour(ctx.theme, Token::TextPrimary),
+                strike_width: ctx.typography.strike_width,
             };
             let x = t.quote_text_x();
             let column = Column {
@@ -394,7 +402,8 @@ pub fn layout_block(block: &Block, ctx: &LayoutContext) -> BlockLayout {
                 weight: 400.0,
                 italic: false,
                 line_height: t.raw_line_height(),
-                color: hsla(ctx.theme, Token::TextPrimary),
+                color: token_colour(ctx.theme, Token::TextPrimary),
+                strike_width: ctx.typography.strike_width,
             };
             let column = Column {
                 x: 0.0,

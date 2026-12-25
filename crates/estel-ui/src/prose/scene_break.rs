@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use gpui_kit::WindowTextSystem;
 
-use super::layout::{BlockLayout, Face, LayoutContext, RowKind, VisualRow, finish, hsla};
+use super::layout::{BlockLayout, Face, LayoutContext, RowKind, VisualRow, finish, token_colour};
 use crate::theme::Token;
 
 /// What is drawn.
@@ -17,7 +17,8 @@ const MARK: &str = "* * *";
 
 pub(super) fn layout(ctx: &LayoutContext, body: &Face, gap: f32) -> BlockLayout {
     let face = Face {
-        color: hsla(ctx.theme, Token::TextMuted),
+        color: token_colour(ctx.theme, Token::TextMuted),
+        strike_width: ctx.typography.strike_width,
         ..*body
     };
     let line = shape(ctx.text, &face);

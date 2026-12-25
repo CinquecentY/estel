@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use gpui_kit::{Font, FontWeight, ShapedLine, SharedString, TextRun, font, px};
 
-use super::layout::{BlockLayout, LayoutContext, RowKind, TITLE_FONT, hsla};
+use super::layout::{BlockLayout, LayoutContext, RowKind, TITLE_FONT, token_colour};
 use crate::theme::Token;
 
 /// A block of the scene and where it starts.
@@ -58,7 +58,7 @@ fn shape_title(ctx: &LayoutContext, text: &str) -> ShapedLine {
     let run = TextRun {
         len: text.len(),
         font: title_font(ctx),
-        color: hsla(ctx.theme, Token::TextSecondary),
+        color: token_colour(ctx.theme, Token::TextSecondary),
         background_color: None,
         underline: None,
         strikethrough: None,

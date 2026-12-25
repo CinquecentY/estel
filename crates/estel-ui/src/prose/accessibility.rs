@@ -1,0 +1,115 @@
+//! What assistive technology reads from the page: one text run for each
+//! visible row, under the editor's own node.
+//!
+//! The editor's node holds the label and the whole visible text as its value.
+//! The runs give a screen reader the text row by row, with the length of each
+//! character and where each word starts, as the toolkit's own multi-line editor
+//! does.
+
+use gpui_kit::{A11ySubtreeBuilder, accesskit};
+
+use super::frame::FrameRows;
+
+/// A run holds at most this many characters: AccessKit's lists are of bytes.
+const RUN_CHARACTERS: usize = u8::MAX as usize;
+
+/// One row as a screen reader gets it.
+pub struct A11yRow {
+    /// The row's text, followed by its line end unless it is the last row.
+    text: String,
+    /// The row's box in physical pixels, from the window's top-left corner.
+    bounds: accesskit::Rect,
+}
+
+/// The rows of a frame as runs. `scale` is the window's display scale and
+/// `origin` is where the pane's top-left corner is in the window, in logical
+/// pixels.
+pub fn rows_for(frame: &FrameRows, scale: f32, origin: (f32, f32)) -> Vec<A11yRow> {
+    let last = frame.rows().len().saturating_sub(1);
+    frame
+        .rows()
+        .iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let mut text = frame.text(index).to_owned();
+            if index != last {
+                text.push('\n');
+            }
+            let (x, y) = (origin.0 + row.x, origin.1 + row.y);
+            A11yRow {
+                text,
+                bounds: accesskit::Rect {
+                    x0: f64::from(x * scale),
+                    y0: f64::from(y * scale),
+                    x1: f64::from((x + row.width) * scale),
+                    y1: f64::from((y + row.height) * scale),
+                },
+            }
+        })
+        .collect()
+}
+
+/// The lengths in bytes of the characters of `text` and the indexes of the
+/// characters that start a word. A character is a grapheme, as the caret
+/// moves over it; a word starts at the first character after whitespace.
+/// This only tells a screen reader where to stop when it reads word by word,
+/// so it follows the toolkit's own convention instead of the stricter blank
+/// rule that applies to what the writer typed. `None` when a character is too
+/// long to describe.
+fn characters(text: &str) -> Option<(Vec<u8>, Vec<usize>)> {
+    let mut starts = vec![0];
+    starts.extend(estel_core::grapheme_starts(text));
+    starts.push(text.len());
+    let mut lengths = Vec::with_capacity(starts.len());
+    let mut words = Vec::new();
+    let mut was_space = true;
+    for (index, pair) in starts.windows(2).enumerate() {
+        let grapheme = &text[pair[0]..pair[1]];
+        lengths.push(u8::try_from(grapheme.len()).ok()?);
+        let is_space = grapheme.chars().all(char::is_whitespace);
+        if was_space && !is_space {
+            words.push(index);
+        }
+        was_space = is_space;
+    }
+    Some((lengths, words))
+}
+
+/// Pushes one run for each row (more than one for a row of more than 255
+/// characters). A row whose characters cannot be described adds nothing and
+/// the others still do; the editor's value holds all the text either way.
+pub fn push_runs(rows: &[A11yRow], builder: &mut A11ySubtreeBuilder) {
+    for (row_index, row) in rows.iter().enumerate() {
+        let Some((lengths, words)) = characters(&row.text) else {
+            continue;
+        };
+        let chunks: Vec<&[u8]> = lengths.chunks(RUN_CHARACTERS).collect();
+        let ids: Vec<_> = (0..chunks.len())
+            .map(|chunk| builder.synthetic_node_id(("row", row_index, chunk)))
+            .collect();
+        let mut byte = 0;
+        for (chunk_index, chunk) in chunks.iter().enumerate() {
+            let bytes: usize = chunk.iter().map(|length| usize::from(*length)).sum();
+            let first = chunk_index * RUN_CHARACTERS;
+            let word_starts: Vec<u8> = words
+                .iter()
+                .filter(|word| (first..first + chunk.len()).contains(word))
+                .filter_map(|word| u8::try_from(word - first).ok())
+                .collect();
+            let mut node = accesskit::Node::new(accesskit::Role::TextRun);
+            node.set_text_direction(accesskit::TextDirection::LeftToRight);
+            node.set_value(&row.text[byte..byte + bytes]);
+            node.set_character_lengths(chunk.to_vec());
+            node.set_word_starts(word_starts);
+            node.set_bounds(row.bounds);
+            if chunk_index + 1 < chunks.len() {
+                node.set_next_on_line(ids[chunk_index + 1]);
+            }
+            if chunk_index > 0 {
+                node.set_previous_on_line(ids[chunk_index - 1]);
+            }
+            builder.push_child(ids[chunk_index], node);
+            byte += bytes;
+        }
+    }
+}

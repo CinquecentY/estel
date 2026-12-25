@@ -1,0 +1,420 @@
+//! The page in a window: where its rows are, what the editor node says about
+//! them, how the wheel moves it and when the focus ring is asked for.
+
+use estel_ui::prose::typography::{ParagraphStyle, Typography};
+use estel_ui::theme::ThemeName;
+use estel_ui::{SetParagraphStyle, SetTheme};
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{AppContext, Role, ScrollDelta, TestAppContext, VisualTestContext, font, point, px};
+
+use super::page::Page;
+
+const T: Typography = Typography::STANDARD;
+
+/// The width of the window the headless platform opens, in logical pixels,
+/// at its scale factor of 2.
+const WINDOW_WIDTH: f32 = 1536.0;
+const WINDOW_HEIGHT: f32 = 1080.0;
+
+fn three_scenes() -> Vec<(String, String)> {
+    vec![
+        (
+            "a.md".into(),
+            "# Opening\n\nThe first scene begins here.\n".into(),
+        ),
+        ("b.md".into(), "The second scene follows it.\n".into()),
+        ("c.md".into(), "And the third scene ends the page.\n".into()),
+    ]
+}
+
+/// Scenes with enough paragraphs to be much taller than the window.
+fn tall_scenes(count: usize) -> Vec<(String, String)> {
+    (0..count)
+        .map(|scene| {
+            let mut text = String::new();
+            for paragraph in 0..40 {
+                text.push_str(&format!(
+                    "Scene {scene} paragraph {paragraph} has words enough to fill a few rows of \
+                     the column when it is set at the size of the body text on this page.\n\n"
+                ));
+            }
+            (format!("s{scene:02}.md"), text)
+        })
+        .collect()
+}
+
+fn open(files: &[(String, String)]) -> Page {
+    Page::open(files, ThemeName::SlateDark, ParagraphStyle::WebSerialBlock)
+}
+
+fn body_advance(page: &mut Page) -> f32 {
+    page.with_window(|window, _| {
+        let text = window.text_system();
+        text.ch_advance(text.resolve_font(&font("Merriweather")), px(T.body_size))
+            .map(f32::from)
+            .expect("the body font has an advance")
+    })
+}
+
+fn scroll_top(page: &Page) -> f64 {
+    page.view.read_with(&page.cx, |window, _| {
+        window.session().multibuffer().scroll_top()
+    })
+}
+
+fn wheel(page: &mut Page, y: f32) {
+    page.with_window(|window, cx| {
+        window.scroll(
+            "prose-editor",
+            ScrollDelta::Pixels(point(px(0.0), px(y))),
+            cx,
+        );
+    });
+}
+
+#[test]
+fn the_rows_of_the_scenes_come_in_the_order_of_the_scenes() {
+    let page = open(&three_scenes());
+    assert_eq!(
+        page.rows_text(),
+        "Opening\nThe first scene begins here.\nb\nThe second scene follows it.\n\
+         c\nAnd the third scene ends the page."
+    );
+}
+
+#[test]
+fn the_column_is_sixty_six_characters_wide_and_centred_under_the_padding() {
+    let mut page = open(&three_scenes());
+    let advance = body_advance(&mut page);
+    let left = (WINDOW_WIDTH - T.column_chars * advance) / 2.0;
+    let rows = page.rows();
+    assert!(
+        (rows[0].0 - left).abs() < 0.01,
+        "{} against {left}",
+        rows[0].0
+    );
+    assert_eq!(
+        rows[0].1, T.pane_padding,
+        "the first row starts at the padding"
+    );
+}
+
+#[test]
+fn a_window_narrower_than_the_column_keeps_the_padding_at_both_sides() {
+    let mut page = open(&three_scenes());
+    page.resize(400.0, 600.0);
+    let rows = page.rows();
+    assert!(rows.iter().all(|row| row.0 == T.pane_padding), "{rows:?}");
+}
+
+#[test]
+fn the_editor_node_names_the_folder_and_holds_the_visible_rows() {
+    let mut page = open(&three_scenes());
+    let folder = page
+        .folder
+        .path()
+        .file_name()
+        .expect("a folder name")
+        .to_string_lossy()
+        .into_owned();
+    let rows = page.rows_text();
+    page.with_window(|window, _| {
+        let editor = window.find("prose-editor");
+        assert_eq!(editor.role(), Some(Role::MultilineTextInput));
+        assert_eq!(editor.label(), Some(folder.as_str()));
+        assert_eq!(editor.value(), Some(rows.as_str()));
+        assert!(editor.visible());
+        let bounds = editor.bounds();
+        assert_eq!(f32::from(bounds.size.width), WINDOW_WIDTH);
+        assert_eq!(f32::from(bounds.size.height), WINDOW_HEIGHT);
+        assert_eq!(f32::from(bounds.origin.x), 0.0);
+        assert_eq!(f32::from(bounds.origin.y), 0.0);
+    });
+}
+
+#[test]
+fn the_text_the_test_support_sees_is_the_value_of_the_node() {
+    let mut page = open(&three_scenes());
+    let rows = page.rows_text();
+    page.with_window(|window, _| {
+        let texts: Vec<String> = gpui_kit::base::test_support::texts(window)
+            .iter()
+            .map(|text| text.text().to_string())
+            .collect();
+        assert_eq!(texts, std::slice::from_ref(&rows));
+    });
+}
+
+#[test]
+fn a_screen_reader_finds_one_run_for_every_visible_row() {
+    let mut page = open(&three_scenes());
+    VisualTestContext::from_window(page.handle, &page.cx).simulate_accessibility_activation();
+    let tree = page.with_window(|window, _| window.debug_a11y_tree_json().unwrap_or_default());
+    let runs: Vec<&str> = tree
+        .split("\"role\": \"TextRun\"")
+        .skip(1)
+        .map(|node| {
+            let value = node.split("\"value\": \"").nth(1).expect("a value");
+            value.split('"').next().expect("a closing quote")
+        })
+        .collect();
+    let rows = page.rows();
+    assert_eq!(runs.len(), rows.len(), "one run to a row");
+    for (run, row) in runs.iter().zip(&rows) {
+        assert_eq!(run.trim_end_matches("\\n"), row.3);
+    }
+}
+
+#[test]
+fn the_wheel_moves_the_page_by_what_it_turned_and_stops_at_the_ends() {
+    let mut page = open(&tall_scenes(3));
+    assert_eq!(scroll_top(&page), 0.0);
+    wheel(&mut page, -120.0);
+    assert_eq!(
+        scroll_top(&page),
+        120.0,
+        "a wheel turned down moves the page down"
+    );
+    wheel(&mut page, 50.0);
+    assert_eq!(scroll_top(&page), 70.0);
+    wheel(&mut page, 500.0);
+    assert_eq!(scroll_top(&page), 0.0, "the top stops it");
+    // Measuring the last scenes can move the end, so go there until it stays.
+    for _ in 0..8 {
+        wheel(&mut page, -1.0e7);
+    }
+    let end = scroll_top(&page);
+    wheel(&mut page, -120.0);
+    assert_eq!(scroll_top(&page), end, "the bottom stops it");
+    let last = page.rows().last().cloned().expect("a last row");
+    assert!(
+        last.1 + last.2 <= WINDOW_HEIGHT - T.pane_padding + 0.5,
+        "the last row ends above the bottom padding: {last:?}"
+    );
+}
+
+#[test]
+fn a_frame_shapes_only_what_the_cache_does_not_hold() {
+    let mut page = open(&three_scenes());
+    page.frame();
+    let shaped = page.view.read_with(&page.cx, |window, _| {
+        window.prose().last_work().blocks_shaped
+    });
+    assert_eq!(shaped, 0, "nothing changed, so nothing is shaped again");
+}
+
+#[test]
+fn another_theme_is_shaped_again_and_keeps_the_rows() {
+    let mut page = open(&three_scenes());
+    let before = page.rows();
+    let handle = page.handle;
+    page.cx
+        .dispatch_action(handle, SetTheme(ThemeName::WarmLight));
+    let (shaped, kept) = page.view.read_with(&page.cx, |window, _| {
+        (
+            window.prose().last_work().blocks_shaped,
+            window.prose().cached_blocks(),
+        )
+    });
+    assert_eq!(
+        shaped, 4,
+        "every block is shaped again: a colour is part of a layout"
+    );
+    assert_eq!(kept, 4, "the old layouts are not kept");
+    assert_eq!(page.rows(), before);
+}
+
+#[test]
+fn the_book_indent_indents_each_paragraph_and_closes_the_gap() {
+    let files = vec![(
+        "a.md".to_owned(),
+        "First paragraph.\n\nSecond paragraph.\n".to_owned(),
+    )];
+    let mut web = Page::open(&files, ThemeName::SlateDark, ParagraphStyle::WebSerialBlock);
+    let mut book = Page::open(&files, ThemeName::SlateDark, ParagraphStyle::BookIndent);
+    let web_rows = web.rows();
+    let book_rows = book.rows();
+    assert_eq!(web_rows[0].0, web_rows[1].0, "no indent in the web style");
+    assert!((book_rows[0].0 - web_rows[0].0 - T.book_indent()).abs() < 0.01);
+    assert!((book_rows[1].0 - web_rows[0].0 - T.book_indent()).abs() < 0.01);
+    let gap = |rows: &[(f32, f32, f32, String)]| rows[1].1 - (rows[0].1 + rows[0].2);
+    assert!((gap(&web_rows) - T.paragraph_gap(ParagraphStyle::WebSerialBlock)).abs() < 0.01);
+    assert!((gap(&book_rows) - T.paragraph_gap(ParagraphStyle::BookIndent)).abs() < 0.01);
+    web.frame();
+    book.frame();
+}
+
+#[test]
+fn the_style_action_changes_the_rows_and_back() {
+    let files = vec![(
+        "a.md".to_owned(),
+        "First paragraph.\n\nSecond paragraph.\n".to_owned(),
+    )];
+    let mut page = open(&files);
+    let web = page.rows();
+    let handle = page.handle;
+    page.cx
+        .dispatch_action(handle, SetParagraphStyle(ParagraphStyle::BookIndent));
+    page.frame();
+    let book = page.rows();
+    assert_ne!(web, book);
+    assert!(book[0].0 > web[0].0);
+    page.cx
+        .dispatch_action(handle, SetParagraphStyle(ParagraphStyle::WebSerialBlock));
+    page.frame();
+    assert_eq!(page.rows(), web);
+}
+
+#[test]
+fn a_resize_keeps_the_place_the_writer_was_reading() {
+    let mut page = open(&tall_scenes(4));
+    wheel(&mut page, -3_000.0);
+    let anchor = |page: &Page| {
+        page.view.read_with(&page.cx, |window, _| {
+            window.session().multibuffer().anchor()
+        })
+    };
+    let (slot, distance) = anchor(&page).expect("an anchor");
+    page.resize(900.0, 700.0);
+    let after = page.rows();
+    page.frame();
+    assert_eq!(
+        page.rows(),
+        after,
+        "the frame after a resize is the one the resize drew"
+    );
+    let (kept_slot, kept) = anchor(&page).expect("an anchor");
+    assert_eq!(kept_slot, slot);
+    assert!(
+        (kept - distance).abs() < 0.5,
+        "the distance into the scene was {distance} and is {kept}"
+    );
+}
+
+#[test]
+fn hovering_the_page_moves_nothing() {
+    let mut page = open(&three_scenes());
+    let before = page.rows();
+    page.with_window(|window, cx| window.hover("prose-editor", cx));
+    assert_eq!(page.rows(), before);
+}
+
+#[test]
+fn the_focus_ring_follows_the_tab_key_and_goes_with_a_click() {
+    let mut page = open(&three_scenes());
+    let rows = page.rows();
+    let ring = |page: &Page| {
+        page.view
+            .read_with(&page.cx, |window, _| window.prose().ring())
+    };
+    let focused =
+        |page: &mut Page| page.with_window(|window, _| window.find("prose-editor").focused());
+    assert!(!ring(&page), "a start has no ring");
+    assert_eq!(
+        focused(&mut page),
+        Some(true),
+        "the page holds the focus at the start"
+    );
+
+    page.with_window(|window, cx| window.press("a", cx));
+    assert!(!ring(&page), "another key asks for none");
+    wheel(&mut page, -50.0);
+    assert!(!ring(&page), "the wheel asks for none");
+
+    page.with_window(|window, cx| window.press("tab", cx));
+    assert!(ring(&page), "Tab asks for the ring");
+    assert_eq!(
+        focused(&mut page),
+        Some(true),
+        "and the page keeps the focus"
+    );
+    page.with_window(|window, cx| window.press("shift-tab", cx));
+    assert!(ring(&page), "Shift+Tab asks for it as well");
+    wheel(&mut page, -50.0);
+    assert!(ring(&page), "the wheel leaves it");
+
+    page.with_window(|window, cx| window.click("prose-editor", cx));
+    assert!(!ring(&page), "a pointer press takes it away");
+    wheel(&mut page, 50.0);
+    assert_eq!(page.rows(), rows, "the ring never moves a row");
+}
+
+#[test]
+fn a_folder_without_scenes_has_no_page() {
+    let folder = tempfile::tempdir().expect("a temporary folder");
+    let (session, _) =
+        estel_workspace::WorkspaceSession::open_folder(folder.path()).expect("a folder");
+    let mut page = Page::with_session(
+        folder,
+        session,
+        ThemeName::SlateDark,
+        ParagraphStyle::WebSerialBlock,
+    );
+    page.with_window(|window, _| assert!(window.try_find("prose-editor").is_none()));
+    assert!(page.rows().is_empty());
+}
+
+#[test]
+fn the_page_has_no_motion_and_no_spacing_of_its_own() {
+    let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = vec![here.join("lib.rs")];
+    let mut folders = vec![here.join("prose")];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).expect("a folder") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                files.push(path);
+            }
+        }
+    }
+    for file in files {
+        let text = std::fs::read_to_string(&file).expect("a source file");
+        for word in [
+            "Animation",
+            "with_animation",
+            "Transition",
+            "request_animation_frame",
+            "cx.spawn",
+            "Timer",
+        ] {
+            assert!(!text.contains(word), "{word} in {}", file.display());
+        }
+        if !file.ends_with("typography.rs") {
+            for (number, line) in text.lines().enumerate() {
+                let mut rest = line;
+                while let Some(at) = rest.find("px(") {
+                    let after = &rest[at + 3..];
+                    let literal = after.starts_with(|c: char| c.is_ascii_digit())
+                        && !after.starts_with("0.0)")
+                        && !after.starts_with("0)");
+                    assert!(
+                        !literal,
+                        "{}:{}: a size written in place: {line}",
+                        file.display(),
+                        number + 1
+                    );
+                    rest = after;
+                }
+            }
+        }
+    }
+}
+
+#[gpui_kit::test]
+async fn the_driver_free_window_still_works_with_the_test_platform(cx: &mut TestAppContext) {
+    // The plain test platform has no text system; a window with a page in it
+    // must still open and take a frame.
+    let folder = tempfile::tempdir().expect("a temporary folder");
+    std::fs::write(folder.path().join("a.md"), "Words.\n").expect("a file");
+    let (session, _) =
+        estel_workspace::WorkspaceSession::open_folder(folder.path()).expect("a folder");
+    cx.update(estel_ui::prepare_app);
+    let (handle, _) = cx
+        .update(|cx| estel_ui::open_main_window(cx, ThemeName::SlateDark, session))
+        .await
+        .expect("the main window opens");
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .expect("a frame");
+}

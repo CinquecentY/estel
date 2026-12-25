@@ -13,11 +13,13 @@ use std::borrow::Cow;
 use estel_workspace::WorkspaceSession;
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Context, Entity, FocusHandle, InteractiveElement,
-    IntoElement, QuitMode, Render, Styled, Task, TaskExt, TitlebarOptions, Window, WindowOptions,
-    div,
+    IntoElement, ParentElement, QuitMode, Render, ScrollDelta, Styled, Subscription, Task, TaskExt,
+    TitlebarOptions, Window, WindowOptions, div,
 };
+use prose::typography::ParagraphStyle;
+use prose::view::ProseView;
 
-pub use actions::{SaveAll, SetTheme};
+pub use actions::{SaveAll, SetParagraphStyle, SetTheme};
 pub use options::Options;
 use theme::{ActiveTheme, Theme, ThemeName, Token};
 
@@ -27,27 +29,56 @@ pub const WINDOW_TITLE: &str = "Estel";
 /// The family all interface text is set in.
 pub const UI_FONT: &str = "Inter";
 
-/// The main window. It shows the theme's background and nothing else yet; the
-/// scenes it holds are not drawn.
+/// The main window: the scenes of the folder as one page of prose. A folder
+/// without scenes shows the theme's background and nothing else.
 pub struct MainWindow {
     session: WorkspaceSession,
+    prose: ProseView,
     focus: FocusHandle,
+    _keys: Subscription,
 }
 
 impl MainWindow {
     pub fn session(&self) -> &WorkspaceSession {
         &self.session
     }
+
+    /// The page: what it drew last and how it is set.
+    pub fn prose(&self) -> &ProseView {
+        &self.prose
+    }
+
+    fn has_page(&self) -> bool {
+        !self.session.multibuffer().slots().is_empty()
+    }
+
+    fn scroll_prose(&mut self, delta: ScrollDelta) {
+        self.prose.scroll(&mut self.session, delta);
+    }
+
+    fn hide_prose_ring(&mut self) {
+        self.prose.hide_ring();
+    }
 }
 
 impl Render for MainWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let background = cx.global::<ActiveTheme>().0.color(Token::BgApp).rgba();
-        div()
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let has_page = self.has_page();
+        let token = if has_page {
+            Token::BgCanvas
+        } else {
+            Token::BgApp
+        };
+        let background = cx.global::<ActiveTheme>().0.color(token).rgba();
+        let mut root = div()
             .key_context("EstelWindow")
             .track_focus(&self.focus)
             .on_action(cx.listener(|_, action: &SetTheme, _, cx| {
                 cx.set_global(ActiveTheme(Theme::new(action.0)));
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, action: &SetParagraphStyle, _, cx| {
+                this.prose.set_style(action.0);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &SaveAll, _, _| {
@@ -57,14 +88,29 @@ impl Render for MainWindow {
             }))
             .size_full()
             .font_family(UI_FONT)
-            .bg(background)
+            .bg(background);
+        if has_page {
+            root = root.child(self.prose.render(&mut self.session, window, cx));
+        }
+        root
     }
 }
 
-/// Opens the main window in `theme`, holding `session`.
+/// Opens the main window in `theme` and the Web-Serial Block paragraph style,
+/// holding `session`.
 pub fn open_main_window(
     cx: &mut App,
     theme: ThemeName,
+    session: WorkspaceSession,
+) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<MainWindow>)>> {
+    open_main_window_styled(cx, theme, ParagraphStyle::default(), session)
+}
+
+/// Opens the main window in `theme` and `style`, holding `session`.
+pub fn open_main_window_styled(
+    cx: &mut App,
+    theme: ThemeName,
+    style: ParagraphStyle,
     session: WorkspaceSession,
 ) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<MainWindow>)>> {
     cx.set_global(ActiveTheme(Theme::new(theme)));
@@ -77,12 +123,29 @@ pub fn open_main_window(
             ..Default::default()
         },
         cx,
-        |window, cx| {
+        move |window, cx| {
             let view = cx.new(|cx| MainWindow {
                 session,
+                prose: ProseView::new(cx, style),
                 focus: cx.focus_handle(),
+                // Tab and Shift+Tab are taken by the window before a view sees
+                // them, so the ring is asked for by watching the keys instead.
+                _keys: cx.observe_keystrokes(|this: &mut MainWindow, event, window, cx| {
+                    if event.keystroke.key == "tab" && this.prose.focus_handle().is_focused(window)
+                    {
+                        this.prose.show_ring();
+                        cx.notify();
+                    }
+                }),
             });
-            let focus = view.read(cx).focus.clone();
+            let focus = {
+                let window_view = view.read(cx);
+                if window_view.has_page() {
+                    window_view.prose.focus_handle().clone()
+                } else {
+                    window_view.focus.clone()
+                }
+            };
             window.focus(&focus, cx);
             view
         },
@@ -100,7 +163,7 @@ pub fn install_fonts(cx: &App) {
         .expect("the bundled fonts are valid TrueType files");
 }
 
-/// Keys for the theme and save actions. Only a build for the verification
+/// Keys for the theme, paragraph style and save actions. Only a build for the verification
 /// driver has them; the program people use binds nothing.
 #[cfg(feature = "driver")]
 fn bind_driver_chords(cx: &mut App) {
@@ -110,6 +173,16 @@ fn bind_driver_chords(cx: &mut App) {
         KeyBinding::new("ctrl-shift-f2", SetTheme(ThemeName::WarmLight), None),
         KeyBinding::new("ctrl-shift-f3", SetTheme(ThemeName::SepiaDark), None),
         KeyBinding::new("ctrl-shift-f4", SaveAll, None),
+        KeyBinding::new(
+            "ctrl-shift-f5",
+            SetParagraphStyle(ParagraphStyle::WebSerialBlock),
+            None,
+        ),
+        KeyBinding::new(
+            "ctrl-shift-f6",
+            SetParagraphStyle(ParagraphStyle::BookIndent),
+            None,
+        ),
     ]);
 }
 
@@ -155,6 +228,7 @@ pub fn run() {
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
             prepare_app(cx);
-            open_main_window(cx, options.theme, session).detach_and_log_err(cx);
+            open_main_window_styled(cx, options.theme, options.paragraph_style, session)
+                .detach_and_log_err(cx);
         });
 }

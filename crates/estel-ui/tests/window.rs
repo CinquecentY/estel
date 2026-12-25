@@ -1,3 +1,4 @@
+use estel_ui::prose::typography::ParagraphStyle;
 use estel_ui::theme::{ActiveTheme, ThemeName};
 use estel_ui::{MainWindow, Options, SaveAll, SetTheme, open_main_window, prepare_app};
 use estel_workspace::WorkspaceSession;
@@ -93,7 +94,8 @@ async fn the_save_action_writes_every_open_scene_through_the_save_path(cx: &mut 
 }
 
 #[cfg(not(feature = "driver"))]
-const THEME_AND_SAVE_CHORDS: &str = "ctrl-shift-f1 ctrl-shift-f2 ctrl-shift-f3 ctrl-shift-f4";
+const DRIVER_CHORDS: &str =
+    "ctrl-shift-f1 ctrl-shift-f2 ctrl-shift-f3 ctrl-shift-f4 ctrl-shift-f5 ctrl-shift-f6";
 
 /// The scenes of a folder as `(name, bytes)`, in name order.
 #[cfg(not(feature = "driver"))]
@@ -125,13 +127,15 @@ async fn the_chords_of_the_driver_build_do_nothing_in_the_program_people_use(
     let (session, _) = WorkspaceSession::open_folder(folder.path()).expect("a folder");
 
     cx.update(prepare_app);
-    let (handle, _) = cx
+    let (handle, view) = cx
         .update(|cx| open_main_window(cx, ThemeName::SlateDark, session))
         .await
         .expect("the main window opens");
-    cx.simulate_keystrokes(handle, THEME_AND_SAVE_CHORDS);
+    cx.simulate_keystrokes(handle, DRIVER_CHORDS);
 
     assert_eq!(running_theme(cx), ThemeName::SlateDark);
+    let style = view.read_with(cx, |window, _| window.prose().style());
+    assert_eq!(style, ParagraphStyle::WebSerialBlock);
     assert_eq!(folder_files(folder.path()), before);
 }
 
@@ -142,10 +146,15 @@ async fn the_chords_of_the_driver_build_choose_the_theme_and_save(cx: &mut TestA
     let (session, _) = WorkspaceSession::open_folder(folder.path()).expect("a folder");
 
     cx.update(prepare_app);
-    let (handle, _) = cx
+    let (handle, view) = cx
         .update(|cx| open_main_window(cx, ThemeName::SlateDark, session))
         .await
         .expect("the main window opens");
+    let style = |cx: &TestAppContext| view.read_with(cx, |window, _| window.prose().style());
+    cx.simulate_keystrokes(handle, "ctrl-shift-f6");
+    assert_eq!(style(cx), ParagraphStyle::BookIndent);
+    cx.simulate_keystrokes(handle, "ctrl-shift-f5");
+    assert_eq!(style(cx), ParagraphStyle::WebSerialBlock);
     cx.simulate_keystrokes(handle, "ctrl-shift-f2");
     assert_eq!(running_theme(cx), ThemeName::WarmLight);
     cx.simulate_keystrokes(handle, "ctrl-shift-f3");

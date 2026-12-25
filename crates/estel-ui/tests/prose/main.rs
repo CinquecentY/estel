@@ -5,4 +5,6 @@ mod common;
 mod flow;
 mod frame;
 mod layout;
+mod page;
+mod window;
 mod wrap;

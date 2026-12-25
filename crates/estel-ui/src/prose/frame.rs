@@ -7,7 +7,7 @@ use std::rc::Rc;
 use gpui_kit::{Hsla, ShapedLine, SharedString};
 
 use super::flow::SceneLayout;
-use super::layout::{LayoutContext, RowKind, hsla};
+use super::layout::{LayoutContext, RowKind, token_colour};
 use crate::theme::Token;
 
 /// One row of the last frame, in pane coordinates: logical pixels from the
@@ -112,7 +112,7 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
         if let Some(divider) = &scene.divider
             && self.shows(top, divider.height)
         {
-            let line = hsla(self.ctx.theme, Token::BorderSubtle);
+            let line = token_colour(self.ctx.theme, Token::BorderSubtle);
             let width = self.ctx.column;
             for y in [top, top + divider.height - t.divider_line_width] {
                 self.frame.items.push(PaintItem::Rect {
@@ -155,7 +155,7 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
                     y: block_top,
                     width: t.quote_rule_width,
                     height: block.content_height,
-                    color: hsla(self.ctx.theme, Token::BorderStrong),
+                    color: token_colour(self.ctx.theme, Token::BorderStrong),
                 });
             }
             for (row_index, row) in block.rows.iter().enumerate() {
