@@ -81,13 +81,53 @@ pub struct FolderOpen {
     pub skipped: Vec<SkippedFile>,
 }
 
-#[derive(Debug, Default)]
+/// How a document was written to its file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Saved {
+    pub path: PathBuf,
+    /// How many times more than once the text was written to get the text a
+    /// second save writes.
+    pub rounds: usize,
+    /// Whether the text got there. When it did not, the file holds the text of
+    /// the last round: nothing is lost, but a second save may write other
+    /// blank lines.
+    pub settled: bool,
+}
+
+impl Saved {
+    /// What to tell about the save, when there is something to tell.
+    pub fn note(&self) -> Option<String> {
+        (!self.settled).then(|| {
+            format!(
+                "estel: the text of {} did not settle after {} rounds of writing; saved as the last round wrote it",
+                self.path.display(),
+                self.rounds
+            )
+        })
+    }
+}
+
+#[derive(Debug)]
 pub struct DocumentStore {
     docs: HashMap<DocId, OpenDoc>,
     by_file: HashMap<PathBuf, DocId>,
     /// The order the documents were opened in.
     order: Vec<DocId>,
     next_id: u64,
+    /// How many rounds of writing a save goes through at most.
+    most_rounds: usize,
+}
+
+impl Default for DocumentStore {
+    fn default() -> Self {
+        Self {
+            docs: HashMap::new(),
+            by_file: HashMap::new(),
+            order: Vec::new(),
+            next_id: 0,
+            most_rounds: SceneDoc::MOST_ROUNDS,
+        }
+    }
 }
 
 impl DocumentStore {
@@ -174,27 +214,29 @@ impl DocumentStore {
 
     /// Writes one document to its file in one atomic step.
     /// The scene counts as saved only after the write succeeded.
-    pub fn save(&mut self, id: DocId) -> Result<(), StoreError> {
+    pub fn save(&mut self, id: DocId) -> Result<Saved, StoreError> {
         let open = self.docs.get_mut(&id).ok_or(StoreError::NotOpen(id))?;
         let written = open
             .doc
-            .to_markdown_report()
+            .to_markdown_report_within(self.most_rounds)
             .map_err(|source| StoreError::Unwritable {
                 path: open.path.clone(),
                 source,
             })?;
-        if !written.settled {
-            // The text is still saved, as the last round wrote it: nothing is
-            // lost, but a second save may write other blank lines.
-            eprintln!(
-                "estel: the text of {} did not settle after {} rounds of writing; saved as the last round wrote it",
-                open.path.display(),
-                written.rounds
-            );
-        }
         write_atomic(&open.path, &written.text)?;
         open.saved_version = open.version;
-        Ok(())
+        Ok(Saved {
+            path: open.path.clone(),
+            rounds: written.rounds,
+            settled: written.settled,
+        })
+    }
+
+    /// Says on standard error what a save has to tell.
+    fn tell(saved: &Saved) {
+        if let Some(note) = saved.note() {
+            eprintln!("{note}");
+        }
     }
 
     /// Saves every document and returns the ones that failed, each with its
@@ -202,8 +244,18 @@ impl DocumentStore {
     pub fn save_all(&mut self) -> Vec<(DocId, StoreError)> {
         let ids = self.order.clone();
         ids.into_iter()
-            .filter_map(|id| self.save(id).err().map(|error| (id, error)))
+            .filter_map(|id| self.save_and_tell(id))
             .collect()
+    }
+
+    fn save_and_tell(&mut self, id: DocId) -> Option<(DocId, StoreError)> {
+        match self.save(id) {
+            Ok(saved) => {
+                Self::tell(&saved);
+                None
+            }
+            Err(error) => Some((id, error)),
+        }
     }
 
     /// Saves the documents that changed since they were last written, and only
@@ -218,7 +270,7 @@ impl DocumentStore {
             .collect();
         dirty
             .into_iter()
-            .filter_map(|id| self.save(id).err().map(|error| (id, error)))
+            .filter_map(|id| self.save_and_tell(id))
             .collect()
     }
 }
@@ -364,6 +416,46 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             "---\nid: a\n---\n\nText.\n"
+        );
+    }
+
+    #[test]
+    fn a_save_that_did_not_settle_says_so_with_the_file() {
+        use estel_core::{Block, BlockId, BlockKind};
+        let folder = tempfile::tempdir().unwrap();
+        let path = scene(folder.path(), "a.md", "Text.\n");
+        let mut store = DocumentStore::new();
+        let id = store.open(&path).unwrap();
+        // Source text that is read as other blocks than the ones written, and
+        // so needs two rounds of writing.
+        store.docs.get_mut(&id).unwrap().doc.blocks = vec![Block::created(
+            BlockId(1),
+            BlockKind::RawPassthrough,
+            "[r]: http://x\n    code\na".to_owned(),
+            Vec::new(),
+        )];
+        let settled = store.save(id).unwrap();
+        assert!(settled.settled);
+        assert_eq!(settled.rounds, 2);
+        assert!(settled.note().is_none());
+        let written = std::fs::read_to_string(&path).unwrap();
+
+        store.most_rounds = 1;
+        let unsettled = store.save(id).unwrap();
+        assert!(!unsettled.settled);
+        assert_eq!(unsettled.rounds, 1);
+        let note = unsettled
+            .note()
+            .expect("a save that did not settle says so");
+        assert!(note.contains("a.md"), "{note}");
+        assert!(note.contains("did not settle"), "{note}");
+        // The text of the last round is saved all the same, and no character
+        // of it is gone.
+        let kept = std::fs::read_to_string(&path).unwrap();
+        assert_ne!(kept, written);
+        assert_eq!(
+            kept.split_whitespace().collect::<Vec<_>>(),
+            written.split_whitespace().collect::<Vec<_>>()
         );
     }
 
