@@ -459,6 +459,29 @@ fn two_scene_breaks_next_to_each_other_read_back_as_two() {
 }
 
 #[test]
+fn a_quote_straight_after_a_delimiter_opens_or_closes_by_what_is_before_the_delimiters() {
+    // At the start of the block and after a space it opens.
+    assert_eq!(typed("*\""), "*\u{201C}");
+    assert_eq!(typed("**\""), "**\u{201C}");
+    assert_eq!(typed("~~'"), "~~\u{2018}");
+    assert_eq!(typed("_\""), "_\u{201C}");
+    assert_eq!(typed("a *\""), "a *\u{201C}");
+    assert_eq!(typed("a ~~\""), "a ~~\u{201C}");
+    // After a letter it closes, and a single quote is an apostrophe.
+    assert_eq!(typed("a*\""), "a*\u{201D}");
+    assert_eq!(typed("a**\""), "a**\u{201D}");
+    assert_eq!(typed("a_'"), "a_\u{2019}");
+    assert_eq!(typed("a~~'"), "a~~\u{2019}");
+    // After an opening bracket or quote it opens.
+    assert_eq!(typed("(*\""), "(*\u{201C}");
+    // With Smart Typography off nothing changes.
+    let mut page = Page::empty();
+    page.smart = false;
+    page.type_str("*\"");
+    assert_eq!(page.text(), "*\"");
+}
+
+#[test]
 fn a_new_block_made_by_a_conversion_never_takes_the_id_of_a_block_further_down() {
     // The empty first paragraph and the code block after it are all the
     // conversion looks at; the paragraph below them is not, and its id is the

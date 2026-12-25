@@ -241,6 +241,9 @@ fn plan(block: &Block, caret: usize, c: char, typing: &Typing) -> Option<Plan> {
     let before = &text[..start];
     match c {
         '"' | '\'' if typing.smart => {
+            // A quote straight after a run of `*`, `_` or `~` is read by
+            // what stands before that run.
+            let before = before.trim_end_matches(['*', '_', '~']);
             let opening = opens_quote(before);
             let (with, conversion) = match (c, opening) {
                 ('"', true) => ("\u{201C}", Conversion::OpeningQuote),
