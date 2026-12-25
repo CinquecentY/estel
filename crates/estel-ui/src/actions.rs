@@ -1,5 +1,6 @@
-//! Things the program can be told to do that have no key and no button.
-//! Tests send them to a window; a driver build also binds keys for them.
+//! Things the program can be told to do. The caret actions have keys the
+//! program binds; the others have no key and no button. Tests send any of
+//! them to a window, and a driver build also binds keys for the others.
 
 use crate::prose::nav::Step;
 use crate::prose::typography::ParagraphStyle;

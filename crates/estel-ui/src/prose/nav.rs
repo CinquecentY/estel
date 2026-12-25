@@ -89,17 +89,6 @@ pub enum Step {
     SceneOrPageEnd,
 }
 
-impl Step {
-    /// Whether the step goes up or down the page and so keeps the column the
-    /// caret was in.
-    pub fn is_vertical(self) -> bool {
-        matches!(
-            self,
-            Self::RowUp | Self::RowDown | Self::PageUp | Self::PageDown
-        )
-    }
-}
-
 /// What a key did.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Moved {

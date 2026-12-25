@@ -125,14 +125,6 @@ impl<'a> LivePage<'a> {
         }
     }
 
-    pub fn session(&self) -> &WorkspaceSession {
-        self.session
-    }
-
-    pub fn slots(&self) -> &[SceneSlot] {
-        self.slots
-    }
-
     /// The scene laid out.
     pub fn scene(&self, scene: usize) -> Rc<SceneLayout> {
         if let Some(found) = self.scenes.borrow().get(&scene) {

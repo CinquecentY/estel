@@ -730,3 +730,19 @@ fn a_selection_that_starts_or_ends_on_an_empty_block_holds_only_the_rest() {
     assert_eq!(copied(&page, at(2, 0, 0), at(2, 1, 4)), "last");
     assert_eq!(copied(&page, at(1, 2, 4), at(2, 0, 0)), "line two");
 }
+
+#[test]
+fn page_keys_through_a_short_row_keep_the_column_and_bring_it_back() {
+    let page = rows(&[&["abcdefghijklmnop", "hi", "abcdefghijklmnop"]], 20);
+    let from = caret(at(0, 0, 8));
+    // A page that is one row high: each press lands on the next row.
+    let down = apply(&page, from, None, Step::PageDown, false, ROW).expect("down");
+    assert_eq!(down.selection, caret(at(0, 1, 2)), "the short row's end");
+    assert_eq!(down.goal_x, Some(8.0 * CHAR), "the column is kept");
+    let again = apply(&page, down.selection, down.goal_x, Step::PageDown, false, ROW).expect("down");
+    assert_eq!(again.selection, caret(at(0, 2, 8)), "the column came back");
+    let up = apply(&page, again.selection, again.goal_x, Step::PageUp, false, ROW).expect("up");
+    assert_eq!(up.selection, caret(at(0, 1, 2)));
+    let back = apply(&page, up.selection, up.goal_x, Step::PageUp, false, ROW).expect("up");
+    assert_eq!(back.selection, caret(at(0, 0, 8)), "and up to where it began");
+}
