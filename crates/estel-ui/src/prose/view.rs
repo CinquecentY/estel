@@ -4,7 +4,10 @@
 
 use std::collections::HashMap;
 
-use estel_workspace::{MultibufferState, SceneSlot, WorkspaceSession, estimate_scene_height};
+use estel_core::{Block, BlockId, BlockKind, MarkFlags};
+use estel_workspace::{
+    MultibufferState, SceneSlot, SessionEvent, WorkspaceSession, estimate_scene_height,
+};
 use gpui_kit::base::AutoScroll;
 use gpui_kit::{
     Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render, Role,
@@ -25,7 +28,11 @@ use super::paint::{ProseCanvasElement, Ring};
 use super::place::Selection;
 use super::typography::{ParagraphStyle, Typography};
 use crate::theme::{ActiveTheme, Theme, Token};
-use crate::{CopySelection, MoveCaret, SelectAll};
+use crate::{
+    CopySelection, CutSelection, DeleteBackward, DeleteForward, DeleteWordBackward,
+    DeleteWordForward, IndentItem, InsertNewline, InsertSoftBreak, MoveCaret, OutdentItem, Redo,
+    SelectAll, ToggleBold, ToggleItalic, ToggleStrike, Undo,
+};
 
 /// How far a column or a height may move before it counts as changed, in
 /// logical pixels. Layout is in floating point and the same text lays out to
@@ -132,9 +139,18 @@ pub(super) fn lay_out_scene(
 ) -> Option<SceneLayout> {
     let doc = slots.get(slot)?.doc;
     let open = session.store().get(doc)?;
-    let blocks = open
-        .doc
-        .blocks
+    // A scene with no block is shown as one empty paragraph.
+    let empty = [Block::new(
+        BlockId::VIRTUAL,
+        BlockKind::Paragraph,
+        String::new(),
+    )];
+    let shown: &[Block] = if open.doc.blocks.is_empty() {
+        &empty
+    } else {
+        &open.doc.blocks
+    };
+    let blocks = shown
         .iter()
         .map(|block| {
             let key = LayoutKey {
@@ -235,6 +251,9 @@ impl ProseView {
             selection: first_place(session.read(cx), page.slots()).map(Selection::caret),
             ..Caret::default()
         };
+        let watch = cx.subscribe(&session, |this, _, event: &SessionEvent, cx| {
+            this.on_session_event(event, cx);
+        });
         Self {
             session,
             page,
@@ -253,7 +272,7 @@ impl ProseView {
             column: 0.0,
             pane: (0.0, 0.0),
             text: None,
-            _subscriptions: Vec::new(),
+            _subscriptions: vec![watch],
         }
     }
 
@@ -630,5 +649,65 @@ impl Render for ProseView {
                     this.copy_selection(cx);
                 }),
             )
+            .on_action(
+                cx.listener(|this: &mut ProseView, _: &CutSelection, _, cx| {
+                    this.cut_selection(cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this: &mut ProseView, _: &InsertNewline, _, cx| {
+                    this.insert_newline(cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this: &mut ProseView, _: &InsertSoftBreak, _, cx| {
+                    this.insert_soft_break(cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this: &mut ProseView, _: &DeleteBackward, _, cx| {
+                    this.delete_backward(cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this: &mut ProseView, _: &DeleteForward, _, cx| {
+                    this.delete_forward(cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this: &mut ProseView, _: &DeleteWordBackward, _, cx| {
+                    this.delete_word_backward(cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this: &mut ProseView, _: &DeleteWordForward, _, cx| {
+                    this.delete_word_forward(cx);
+                }),
+            )
+            .on_action(cx.listener(|this: &mut ProseView, _: &IndentItem, _, cx| {
+                this.indent_item(cx);
+            }))
+            .on_action(cx.listener(|this: &mut ProseView, _: &OutdentItem, _, cx| {
+                this.outdent_item(cx);
+            }))
+            .on_action(cx.listener(|this: &mut ProseView, _: &ToggleBold, _, cx| {
+                this.toggle_format(MarkFlags::BOLD, cx);
+            }))
+            .on_action(
+                cx.listener(|this: &mut ProseView, _: &ToggleItalic, _, cx| {
+                    this.toggle_format(MarkFlags::ITALIC, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this: &mut ProseView, _: &ToggleStrike, _, cx| {
+                    this.toggle_format(MarkFlags::STRIKE, cx);
+                }),
+            )
+            .on_action(cx.listener(|this: &mut ProseView, _: &Undo, _, cx| {
+                this.undo(cx);
+            }))
+            .on_action(cx.listener(|this: &mut ProseView, _: &Redo, _, cx| {
+                this.redo(cx);
+            }))
     }
 }

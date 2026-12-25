@@ -6,9 +6,9 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
-use estel_core::{BlockKind, grapheme_before};
+use estel_core::{BlockId, BlockKind, MarkFlags, grapheme_before};
 use estel_io::clipboard::ClipboardContent;
-use estel_workspace::{MultibufferState, SceneSlot, WorkspaceSession};
+use estel_workspace::{DocId, MultibufferState, SceneSlot, WorkspaceSession};
 use gpui_kit::{App, Context};
 
 use super::cache::LayoutCache;
@@ -40,16 +40,39 @@ pub struct Caret {
     pub base: Option<Selection<Pos>>,
     /// Whether a drag is going on.
     pub dragging: bool,
+    /// A format that was toggled with no selection: the next text typed at the
+    /// place it was toggled at carries it. Any caret move, click or edit
+    /// elsewhere ends it.
+    pub pending: Option<Pending>,
+}
+
+/// A format toggled at a caret, waiting for text.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pending {
+    pub place: Place,
+    pub flags: MarkFlags,
+}
+
+/// The id and text of block `index` of a scene. A scene with no block has one
+/// empty paragraph for the page's purposes, with the reserved id; it is never
+/// stored, and the first thing typed in it makes a real block.
+fn block_at(session: &WorkspaceSession, doc: DocId, index: usize) -> Option<(BlockId, &str)> {
+    let blocks = &session.store().get(doc)?.doc.blocks;
+    match blocks.get(index) {
+        Some(block) => Some((block.id, block.text())),
+        None if blocks.is_empty() && index == 0 => Some((BlockId::VIRTUAL, "")),
+        None => None,
+    }
 }
 
 /// The place that `pos` names in the scene documents, if the scene and block
 /// exist.
 pub fn place_of(session: &WorkspaceSession, slots: &[SceneSlot], pos: Pos) -> Option<Place> {
     let doc = slots.get(pos.scene)?.doc;
-    let block = session.store().get(doc)?.doc.blocks.get(pos.block)?;
+    let (block, _) = block_at(session, doc, pos.block)?;
     Some(Place {
         doc,
-        block: block.id,
+        block,
         byte: pos.byte,
         affinity: if pos.upstream {
             Affinity::Upstream
@@ -65,8 +88,12 @@ pub fn place_of(session: &WorkspaceSession, slots: &[SceneSlot], pos: Pos) -> Op
 pub fn pos_of(session: &WorkspaceSession, slots: &[SceneSlot], place: &Place) -> Option<Pos> {
     let scene = slots.iter().position(|slot| slot.doc == place.doc)?;
     let blocks = &session.store().get(place.doc)?.doc.blocks;
-    let block = blocks.iter().position(|block| block.id == place.block)?;
-    let text = blocks[block].text();
+    let block = if blocks.is_empty() && place.block == BlockId::VIRTUAL {
+        0
+    } else {
+        blocks.iter().position(|block| block.id == place.block)?
+    };
+    let text = block_at(session, place.doc, block)?.1;
     let mut byte = place.byte.min(text.len());
     if byte < text.len()
         && (!text.is_char_boundary(byte) || grapheme_before(text, byte + 1) != byte)
@@ -82,16 +109,9 @@ pub fn pos_of(session: &WorkspaceSession, slots: &[SceneSlot], place: &Place) ->
 }
 
 /// The first place of the page: the start of the first block of the first
-/// scene that has one.
+/// scene. A scene with no block has its one empty paragraph to put it in.
 pub fn first_place(session: &WorkspaceSession, slots: &[SceneSlot]) -> Option<Place> {
-    (0..slots.len())
-        .find(|&scene| {
-            session
-                .store()
-                .get(slots[scene].doc)
-                .is_some_and(|open| !open.doc.blocks.is_empty())
-        })
-        .and_then(|scene| place_of(session, slots, Pos::at(scene, 0, 0)))
+    place_of(session, slots, Pos::at(0, 0, 0))
 }
 
 /// The page as the rules of movement see it, from the scenes laid out for the
@@ -177,7 +197,7 @@ impl Page for LivePage<'_> {
         self.session
             .store()
             .get(self.slots[scene].doc)
-            .map_or(0, |open| open.doc.blocks.len())
+            .map_or(0, |open| open.doc.blocks.len().max(1))
     }
 
     fn text(&self, scene: usize, block: usize) -> &str {
@@ -325,6 +345,7 @@ impl ProseView {
         };
         self.caret.selection = Some(selection);
         self.caret.goal_x = goal;
+        self.caret_moved(cx);
         if travelled != 0.0 {
             // A page key moves the page as far as the caret went, so the
             // caret stays where it was on the screen.
@@ -336,14 +357,19 @@ impl ProseView {
 
     /// Scrolls the page, if it has to be, so that the row of the caret has
     /// the margin of one body line between it and the edge of the pane.
-    fn show_head(&mut self, cx: &App) {
-        let Some(selection) = self.caret.selection else {
-            return;
-        };
+    pub(super) fn show_head(&mut self, cx: &App) {
+        if let Some(selection) = self.caret.selection {
+            self.show_place(&selection.head, cx);
+        }
+    }
+
+    /// Scrolls the page, if it has to be, so that the row of `place` has the
+    /// margin of one body line between it and the edge of the pane.
+    pub(super) fn show_place(&mut self, place: &Place, cx: &App) {
         let pane_height = f64::from(self.pane.1);
         let target = self
             .with_page(cx, |live, page| {
-                let head = live.pos_of(&selection.head)?;
+                let head = live.pos_of(place)?;
                 let rows = live.rows(head.scene, head.block);
                 let row = nav::row_of(&rows, head.byte, head.upstream);
                 let reach = Reach {
@@ -388,6 +414,7 @@ impl ProseView {
         if let Some(all) = made {
             self.caret.selection = Some(all);
             self.caret.goal_x = None;
+            self.caret_moved(cx);
             cx.notify();
         }
     }

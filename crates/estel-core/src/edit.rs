@@ -21,6 +21,16 @@ pub use structure::{
 };
 pub use text::{sanitize, splice};
 
+/// The marks that text typed at `byte` of `block` carries: those of the
+/// character before it, none at the start. A raw block and a scene break have
+/// none.
+pub fn flags_before(block: &Block, byte: usize) -> crate::scene::MarkFlags {
+    if is_raw(block) || block.kind() == BlockKind::SceneDivider {
+        return crate::scene::MarkFlags::NONE;
+    }
+    marks::flags_before(block.marks(), byte)
+}
+
 /// A place in a scene: a block by its index and a byte of its text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Point {

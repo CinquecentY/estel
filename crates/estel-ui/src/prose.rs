@@ -6,6 +6,7 @@ pub mod blink;
 pub mod cache;
 pub mod caret;
 pub mod copy;
+pub mod edit;
 pub mod flow;
 pub mod frame;
 pub mod geometry;

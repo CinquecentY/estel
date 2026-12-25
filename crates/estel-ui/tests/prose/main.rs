@@ -5,6 +5,7 @@ mod blink;
 mod caret;
 mod clipboard;
 mod common;
+mod edit;
 mod flow;
 mod frame;
 mod generated;

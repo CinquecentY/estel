@@ -25,4 +25,25 @@ pub struct MoveCaret {
     pub extend: bool,
 }
 
-gpui_kit::actions!(estel, [SaveAll, SelectAll, CopySelection]);
+gpui_kit::actions!(
+    estel,
+    [
+        SaveAll,
+        SelectAll,
+        CopySelection,
+        CutSelection,
+        InsertNewline,
+        InsertSoftBreak,
+        DeleteBackward,
+        DeleteForward,
+        DeleteWordBackward,
+        DeleteWordForward,
+        IndentItem,
+        OutdentItem,
+        ToggleBold,
+        ToggleItalic,
+        ToggleStrike,
+        Undo,
+        Redo,
+    ]
+);

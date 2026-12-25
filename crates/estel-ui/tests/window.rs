@@ -1,7 +1,8 @@
+use estel_core::edit::{Point, Selection, splice};
 use estel_ui::prose::typography::ParagraphStyle;
 use estel_ui::theme::{ActiveTheme, ThemeName};
 use estel_ui::{MainWindow, Options, SaveAll, SetTheme, open_main_window, prepare_app};
-use estel_workspace::WorkspaceSession;
+use estel_workspace::{DocSelection, Intent, Stamp, WorkspaceSession};
 use gpui_kit::test::{TestQueryExt, TestWindowExt};
 use gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext};
 
@@ -82,17 +83,63 @@ async fn the_window_holds_the_scenes_of_the_folder_it_was_given(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
-async fn the_save_action_writes_every_open_scene_through_the_save_path(cx: &mut TestAppContext) {
-    let folder = throwaway_folder(&[("a.md", "---\r\nid: a\r\n---\r\nOne __bold__ word.\r\n")]);
+async fn the_save_action_writes_nothing_when_nothing_changed(cx: &mut TestAppContext) {
+    let original = "---\r\nid: a\r\n---\r\nOne __bold__ word.\r\n";
+    let folder = throwaway_folder(&[("a.md", original)]);
     let (session, _) = WorkspaceSession::open_folder(folder.path()).expect("a folder");
     let (handle, _) = open(cx, ThemeName::SlateDark, session).await;
     cx.dispatch_action(handle, SaveAll);
     let saved = std::fs::read_to_string(folder.path().join("a.md")).expect("the file");
-    assert_eq!(saved, "---\nid: a\n---\n\nOne __bold__ word.\n");
+    assert_eq!(saved, original);
+}
+
+#[gpui_kit::test]
+async fn the_save_action_writes_a_changed_scene_through_the_save_path(cx: &mut TestAppContext) {
+    let folder = throwaway_folder(&[
+        ("a.md", "---\r\nid: a\r\n---\r\nOne __bold__ word.\r\n"),
+        ("b.md", "Untouched.\r\n"),
+    ]);
+    let (session, _) = WorkspaceSession::open_folder(folder.path()).expect("a folder");
+    let (handle, view) = open(cx, ThemeName::SlateDark, session).await;
+    let (doc, edit) = view.read_with(cx, |window, cx| {
+        let session = window.session().read(cx);
+        let doc = session.store().ids()[0];
+        let blocks = &session.store().get(doc).expect("a scene").doc.blocks;
+        let end = Point {
+            index: 0,
+            byte: blocks[0].text().len(),
+        };
+        (
+            doc,
+            splice(blocks, Selection::caret(end), "!", None).expect("an edit"),
+        )
+    });
+    view.update(cx, |window, cx| {
+        window.session().update(cx, |session, cx| {
+            let before = DocSelection {
+                doc,
+                anchor: edit.head,
+                head: edit.head,
+            };
+            let stamp = Stamp {
+                origin: None,
+                now: std::time::Instant::now(),
+            };
+            session
+                .apply_edit(doc, edit, Intent::Atomic, before, stamp, cx)
+                .expect("the edit applies");
+        });
+    });
+    cx.dispatch_action(handle, SaveAll);
+    let saved = std::fs::read_to_string(folder.path().join("a.md")).expect("the file");
+    assert_eq!(saved, "---\nid: a\n---\n\nOne **bold** word.!\n");
+    // The other scene was not changed and is not written.
+    let other = std::fs::read(folder.path().join("b.md")).expect("the file");
+    assert_eq!(other, b"Untouched.\r\n");
     let leftovers: Vec<_> = std::fs::read_dir(folder.path())
         .expect("the folder")
         .collect();
-    assert_eq!(leftovers.len(), 1);
+    assert_eq!(leftovers.len(), 2);
 }
 
 #[cfg(not(feature = "driver"))]

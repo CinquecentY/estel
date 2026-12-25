@@ -22,7 +22,11 @@ use prose::nav::Step;
 use prose::typography::ParagraphStyle;
 use prose::view::ProseView;
 
-pub use actions::{CopySelection, MoveCaret, SaveAll, SelectAll, SetParagraphStyle, SetTheme};
+pub use actions::{
+    CopySelection, CutSelection, DeleteBackward, DeleteForward, DeleteWordBackward,
+    DeleteWordForward, IndentItem, InsertNewline, InsertSoftBreak, MoveCaret, OutdentItem, Redo,
+    SaveAll, SelectAll, SetParagraphStyle, SetTheme, ToggleBold, ToggleItalic, ToggleStrike, Undo,
+};
 pub use options::Options;
 use theme::{ActiveTheme, Theme, ThemeName, Token};
 
@@ -42,6 +46,7 @@ impl Global for ClipboardGlobal {}
 
 /// The key context of the page, in which the caret keys are bound.
 const EDITOR_CONTEXT: &str = "ProseEditor";
+const WINDOW_CONTEXT: &str = "EstelWindow";
 
 /// The caret keys: each of the steps with its key, with and without Shift,
 /// and the keys for select-all and copy. Nothing is bound for Escape, Tab,
@@ -88,6 +93,33 @@ fn bind_caret_keys(cx: &mut App) {
     cx.bind_keys(bindings);
 }
 
+/// The editing keys, and the key that saves. The page's own keys are in the
+/// context of the editor; saving is in the window's, so it works wherever the
+/// focus is in the window.
+fn bind_edit_keys(cx: &mut App) {
+    fn editor(key: &'static str, action: impl gpui_kit::Action) -> KeyBinding {
+        KeyBinding::new(key, action, Some(EDITOR_CONTEXT))
+    }
+    cx.bind_keys([
+        editor("enter", InsertNewline),
+        editor("shift-enter", InsertSoftBreak),
+        editor("backspace", DeleteBackward),
+        editor("delete", DeleteForward),
+        editor("ctrl-backspace", DeleteWordBackward),
+        editor("ctrl-delete", DeleteWordForward),
+        editor("tab", IndentItem),
+        editor("shift-tab", OutdentItem),
+        editor("ctrl-b", ToggleBold),
+        editor("ctrl-i", ToggleItalic),
+        editor("ctrl-shift-x", ToggleStrike),
+        editor("ctrl-x", CutSelection),
+        editor("ctrl-z", Undo),
+        editor("ctrl-y", Redo),
+        editor("ctrl-shift-z", Redo),
+        KeyBinding::new("ctrl-s", SaveAll, Some(WINDOW_CONTEXT)),
+    ]);
+}
+
 /// The main window: the scenes of the folder as one page of prose. A folder
 /// without scenes shows the theme's background and nothing else.
 ///
@@ -127,7 +159,7 @@ impl Render for MainWindow {
         };
         let background = cx.global::<ActiveTheme>().0.color(token).rgba();
         let mut root = div()
-            .key_context("EstelWindow")
+            .key_context(WINDOW_CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(|_, action: &SetTheme, _, cx| {
                 cx.set_global(ActiveTheme(Theme::new(action.0)));
@@ -258,6 +290,7 @@ pub fn prepare_app(cx: &mut App) {
     gpui_kit::init(cx);
     install_fonts(cx);
     bind_caret_keys(cx);
+    bind_edit_keys(cx);
     #[cfg(feature = "driver")]
     bind_driver_chords(cx);
 }

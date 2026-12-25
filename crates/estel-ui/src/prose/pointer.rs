@@ -203,6 +203,7 @@ impl ProseView {
                 self.caret.granularity = granularity;
                 self.caret.dragging = true;
                 self.caret.goal_x = None;
+                self.caret_moved(cx);
             }
         }
         cx.notify();
@@ -235,6 +236,7 @@ impl ProseView {
         if let Some(selection) = made.flatten() {
             self.caret.selection = Some(selection);
             self.caret.goal_x = None;
+            self.caret_moved(cx);
         }
     }
 
