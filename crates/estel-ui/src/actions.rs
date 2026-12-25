@@ -32,6 +32,8 @@ gpui_kit::actions!(
         SelectAll,
         CopySelection,
         CutSelection,
+        Paste,
+        PasteAsPlainText,
         InsertNewline,
         InsertSoftBreak,
         DeleteBackward,

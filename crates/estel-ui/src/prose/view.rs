@@ -30,8 +30,8 @@ use super::typography::{ParagraphStyle, Typography};
 use crate::theme::{ActiveTheme, Theme, Token};
 use crate::{
     CopySelection, CutSelection, DeleteBackward, DeleteForward, DeleteWordBackward,
-    DeleteWordForward, IndentItem, InsertNewline, InsertSoftBreak, MoveCaret, OutdentItem, Redo,
-    SelectAll, ToggleBold, ToggleItalic, ToggleStrike, Undo,
+    DeleteWordForward, IndentItem, InsertNewline, InsertSoftBreak, MoveCaret, OutdentItem, Paste,
+    PasteAsPlainText, Redo, SelectAll, ToggleBold, ToggleItalic, ToggleStrike, Undo,
 };
 
 /// How far a column or a height may move before it counts as changed, in
@@ -718,6 +718,14 @@ impl Render for ProseView {
             .on_action(
                 cx.listener(|this: &mut ProseView, _: &CutSelection, _, cx| {
                     this.cut_selection(cx);
+                }),
+            )
+            .on_action(cx.listener(|this: &mut ProseView, _: &Paste, _, cx| {
+                this.paste(cx);
+            }))
+            .on_action(
+                cx.listener(|this: &mut ProseView, _: &PasteAsPlainText, _, cx| {
+                    this.paste_as_plain_text(cx);
                 }),
             )
             .on_action(

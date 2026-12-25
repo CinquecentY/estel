@@ -14,6 +14,7 @@ pub mod ime;
 pub mod layout;
 pub mod nav;
 pub mod paint;
+mod paste;
 pub mod place;
 pub mod pointer;
 mod scene_break;

@@ -24,8 +24,9 @@ use prose::view::ProseView;
 
 pub use actions::{
     CopySelection, CutSelection, DeleteBackward, DeleteForward, DeleteWordBackward,
-    DeleteWordForward, IndentItem, InsertNewline, InsertSoftBreak, MoveCaret, OutdentItem, Redo,
-    SaveAll, SelectAll, SetParagraphStyle, SetTheme, ToggleBold, ToggleItalic, ToggleStrike, Undo,
+    DeleteWordForward, IndentItem, InsertNewline, InsertSoftBreak, MoveCaret, OutdentItem, Paste,
+    PasteAsPlainText, Redo, SaveAll, SelectAll, SetParagraphStyle, SetTheme, ToggleBold,
+    ToggleItalic, ToggleStrike, Undo,
 };
 pub use options::Options;
 use theme::{ActiveTheme, Theme, ThemeName, Token};
@@ -113,6 +114,8 @@ fn bind_edit_keys(cx: &mut App) {
         editor("ctrl-i", ToggleItalic),
         editor("ctrl-shift-x", ToggleStrike),
         editor("ctrl-x", CutSelection),
+        editor("ctrl-v", Paste),
+        editor("ctrl-shift-v", PasteAsPlainText),
         editor("ctrl-z", Undo),
         editor("ctrl-y", Redo),
         editor("ctrl-shift-z", Redo),

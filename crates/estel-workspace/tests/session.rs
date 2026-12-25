@@ -221,3 +221,73 @@ async fn with_nothing_to_undo_or_redo_nothing_changes(cx: &mut TestAppContext) {
         assert_eq!(s.store().get(doc).unwrap().version, 0);
     });
 }
+
+#[gpui_kit::test]
+async fn an_edit_that_turns_paragraphs_into_scene_breaks_is_one_step_that_joins_nothing(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, session) = folder(&[("a.md", "One.\n\nAAA\n\nTwo.\n\nBBB\n\nThree.\n")]);
+    let doc = session.store().ids()[0];
+    let session = cx.new(|_| session);
+    // Typing first, so there is a step the breaks could join.
+    type_at_end(&session, doc, "!", cx);
+    let kinds = |cx: &TestAppContext| {
+        session.read_with(cx, |session, _| {
+            session
+                .store()
+                .get(doc)
+                .unwrap()
+                .doc
+                .blocks
+                .iter()
+                .map(|b| b.kind())
+                .collect::<Vec<_>>()
+        })
+    };
+    let before = kinds(cx);
+    let steps =
+        |cx: &TestAppContext| session.read_with(cx, |s, _| s.history().transactions().len());
+    let counted = steps(cx);
+    session.update(cx, |session, cx| {
+        let blocks = session.store().get(doc).unwrap().doc.blocks.clone();
+        let breaks: Vec<usize> = blocks
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.text() == "AAA" || b.text() == "BBB")
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(breaks.len(), 2);
+        let edit = estel_core::edit::make_scene_breaks(&blocks, &breaks).expect("an edit");
+        let before = caret(doc, session, 0, 0);
+        let stamp = Stamp {
+            origin: None,
+            now: Instant::now(),
+        };
+        session
+            .apply_edit(doc, edit, Intent::Atomic, before, stamp, cx)
+            .expect("the edit applies");
+    });
+    assert_eq!(steps(cx), counted + 1);
+    let after = kinds(cx);
+    assert_eq!(
+        after
+            .iter()
+            .filter(|k| **k == estel_core::BlockKind::SceneDivider)
+            .count(),
+        before
+            .iter()
+            .filter(|k| **k == estel_core::BlockKind::SceneDivider)
+            .count()
+            + 2
+    );
+    session.update(cx, |s, cx| {
+        s.undo(&[doc], None, cx).expect("something to undo");
+    });
+    assert_eq!(kinds(cx), before, "one undo gives back both paragraphs");
+    assert_eq!(steps(cx), counted + 1, "the undone step is kept for redo");
+    session.update(cx, |s, cx| {
+        s.undo(&[doc], None, cx)
+            .expect("the typing is its own step");
+    });
+    assert_eq!(text_of(&session, doc, cx), "One.");
+}
