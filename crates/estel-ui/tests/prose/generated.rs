@@ -17,6 +17,7 @@ use estel_ui::theme::{Theme, ThemeName};
 use gpui_kit::{ShapedLine, WindowTextSystem};
 
 use super::common::{Lcg, body_line, describe, facts, listed_backwards, text_system};
+use super::orders::{check as check_by_hand, is_silent, model_with, stretches_of};
 
 /// A glyph or a line shorter than this is not told from none, in logical
 /// pixels.
@@ -395,9 +396,83 @@ fn pushes(line: &ShapedLine) -> Vec<f32> {
     by_byte
 }
 
+/// The rows of `line` against a line laid out by hand in a paragraph that runs
+/// right to left, in both the lists the text systems give, with the width of
+/// each character from `pushes` (rounded to a sixty-fourth of a pixel, so that
+/// sums and differences of them are exact), unstruck and struck in the middle.
+fn check_laid_out_by_hand(line: &str, pushes: &[f32], limit: f32) -> Result<(), String> {
+    let stretches = stretches_of(line);
+    let borrowed: Vec<(&str, bool)> = stretches
+        .iter()
+        .map(|(part, rtl)| (part.as_str(), *rtl))
+        .collect();
+    // What draws nothing takes no room on the line laid out by hand: the room
+    // the real shaper gives it is not the width of anything that is drawn.
+    let width = |at: usize, c: char| {
+        if is_silent(c) {
+            0.0
+        } else {
+            (pushes[at] * 64.0).round() / 64.0
+        }
+    };
+    // A line has no one layout by hand where the positions alone do not say
+    // which of two glyphs in one place the room belongs to: a letter that takes
+    // no room (a mark or a selector on its own, or the letter whose room a
+    // character that draws nothing took in the real list) shares its place
+    // with the glyph beside it.
+    let graphemes = grapheme_starts(line);
+    let drawing: Vec<(usize, char)> = line
+        .char_indices()
+        .filter(|&(at, c)| (at == 0 || graphemes.binary_search(&at).is_ok()) && !is_silent(c))
+        .collect();
+    // A line of one letter and characters that draw nothing is the same:
+    // with a glyph of such a character drawn to the right of the letter and
+    // listed first, the two text systems give one and the same list.
+    let ambiguous = drawing.len() < 2 || drawing.iter().any(|&(at, c)| width(at, c) < 0.05);
+    if ambiguous {
+        return Ok(());
+    }
+    let laid = model_with(&borrowed, true, &width);
+    // Struck text starts and ends between graphemes, as the writer's marks do.
+    let boundary = |from: usize| {
+        graphemes
+            .iter()
+            .copied()
+            .find(|&at| at >= from)
+            .or(Some(line.len()))
+    };
+    let struck: Vec<Range<usize>> = match (boundary(line.len() / 3), boundary(line.len() * 2 / 3)) {
+        (Some(from), Some(to)) if from < to => std::iter::once(from..to).collect(),
+        _ => Vec::new(),
+    };
+    for struck in [&[][..], &struck] {
+        for (name, list) in &laid.lists {
+            let outcome = catch_unwind(AssertUnwindSafe(|| {
+                check_by_hand(&laid, name, list, struck, limit);
+            }));
+            if let Err(payload) = outcome {
+                let message = payload
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| {
+                        payload
+                            .downcast_ref::<&str>()
+                            .map(|text| (*text).to_owned())
+                    })
+                    .unwrap_or_default();
+                return Err(format!(
+                    "laid out by hand, right to left paragraph: {message}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The rows of one line, cut from its whole shaped line, against the glyphs of
 /// that line: every row is as wide as its bytes push the pen (less the spaces
-/// that hang), and the rows together are as wide as the line. This holds for
+/// that hang), and the rows together are as wide as the line. Whoever calls
+/// this prints the places of the glyphs of the line when it fails. This holds for
 /// text drawn against the order of its bytes, which a piece cut from the line
 /// cannot show.
 fn check_cuts(system: &WindowTextSystem, line: &str, limit: f32) -> Result<(usize, bool), String> {
@@ -417,20 +492,40 @@ fn check_cuts(system: &WindowTextSystem, line: &str, limit: f32) -> Result<(usiz
             .collect()
     };
     let places = glyphs_of(&screen);
-    let rises = places
-        .windows(2)
-        .filter(|pair| pair[1].1 > pair[0].1 + 0.5)
-        .count();
-    let falls = places
-        .windows(2)
-        .filter(|pair| pair[1].1 < pair[0].1 - 0.5)
-        .count();
-    let shows_direction = rises >= 2 && rises > falls;
+    // A line has a direction where its first and its last letter (the start of
+    // a grapheme that draws something) are in different places.
+    let starts = grapheme_starts(line);
+    let silent = |c: char| {
+        matches!(
+            c,
+            '\u{61c}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{feff}'
+        )
+    };
+    let letters: Vec<&(usize, f32)> = places
+        .iter()
+        .filter(|(index, _)| {
+            (*index == 0 || starts.contains(index))
+                && line[*index..].chars().next().is_some_and(|c| !silent(c))
+        })
+        .collect();
+    let leftmost = |index: usize| {
+        letters
+            .iter()
+            .filter(|letter| letter.0 == index)
+            .map(|letter| letter.1)
+            .fold(f32::MAX, f32::min)
+    };
+    let shows_direction = match (letters.first(), letters.last()) {
+        (Some(first), Some(last)) => leftmost(first.0) < leftmost(last.0) - 0.5,
+        _ => false,
+    };
     if shows_direction && glyphs_of(&in_visual_order(&backwards)) != places {
-        return Err(format!(
-            "a list of glyphs read the other way round is not put back: {}",
-            facts(line)
-        ));
+        return Err("a list of glyphs read the other way round is not put back".to_owned());
     }
     let boundary = |from: usize| (from..=line.len()).find(|&at| line.is_char_boundary(at));
     let struck: Vec<Range<usize>> = match (boundary(line.len() / 3), boundary(line.len() * 2 / 3)) {
@@ -446,11 +541,14 @@ fn check_cuts(system: &WindowTextSystem, line: &str, limit: f32) -> Result<(usiz
         if describe(&rows) != describe(&other) {
             return Err(format!(
                 "the rows differ when the list of glyphs is read the other way round, struck \
-                 {struck:?}: {}",
-                facts(line)
+                 {struck:?}"
             ));
         }
     }
+    // The line laid out by hand as the text system of Linux lays out a
+    // paragraph that runs right to left, from the widths of its characters
+    // alone, whatever way the machine's own text system listed it.
+    check_laid_out_by_hand(line, &pushes(&screen), limit)?;
     let shaped = screen;
     let pushes = pushes(&shaped);
     let rows = rows_of(&listed, line, &[], limit, limit);
@@ -836,7 +934,7 @@ fn generated_text_always_wraps_into_rows_that_tile_fit_and_cut_at_graphemes() {
             );
             let layout = lay_out(&system, &theme, &block, style, column, &context);
             if let Err(wrong) = check(&layout, &text, style, kind, column) {
-                panic!("{context}: {wrong}");
+                panic!("{context}: {wrong}, {}", facts(&text));
             }
             // The same text again with bold and italic marks that start and end
             // exactly where the rows were cut.
@@ -846,7 +944,7 @@ fn generated_text_always_wraps_into_rows_that_tile_fit_and_cut_at_graphemes() {
                 let context = format!("{context}, marks {marks:?}");
                 let marked = lay_out(&system, &theme, &block, style, column, &context);
                 if let Err(wrong) = check(&marked, &text, style, kind, column) {
-                    panic!("{context}: {wrong}");
+                    panic!("{context}: {wrong}, {}", facts(&text));
                 }
                 marked_rows += marked.rows.len();
             } else {
@@ -857,13 +955,13 @@ fn generated_text_always_wraps_into_rows_that_tile_fit_and_cut_at_graphemes() {
                 let context = format!("{context}, marks {marks:?}");
                 let struck = lay_out(&system, &theme, &block, style, column, &context);
                 if let Err(wrong) = check(&struck, &text, style, kind, column) {
-                    panic!("{context}: {wrong}");
+                    panic!("{context}: {wrong}, {}", facts(&text));
                 }
                 // The source of a raw block is shown as it is: no mark applies.
                 if kind != BlockKind::RawPassthrough
                     && let Err(wrong) = check_strikes(&struck, &text, &marks)
                 {
-                    panic!("{context}: {wrong}");
+                    panic!("{context}: {wrong}, {}", facts(&text));
                 }
                 struck_rows += struck.rows.len();
             }
@@ -874,7 +972,10 @@ fn generated_text_always_wraps_into_rows_that_tile_fit_and_cut_at_graphemes() {
                         unordered_lines += usize::from(out_of_order);
                     }
                     Err(wrong) => {
-                        panic!("seed {seed}, document {n}: {wrong}; column {column}, line {line:?}")
+                        panic!(
+                            "seed {seed}, document {n}: {wrong}; column {column}, line {line:?}, {}",
+                            facts(line)
+                        )
                     }
                 }
             }
