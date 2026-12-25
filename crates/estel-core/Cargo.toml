@@ -10,3 +10,5 @@ estel-io = { path = "../estel-io" }
 pulldown-cmark = { version = "0.13", default-features = false }
 unicode-linebreak = "0.1"
 unicode-segmentation = "1"
+html5ever = "0.27"
+markup5ever_rcdom = "0.3"

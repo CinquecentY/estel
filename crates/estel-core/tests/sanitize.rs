@@ -1,0 +1,887 @@
+//! Clipboard HTML read into blocks: what stays, what goes, and that nothing
+//! hangs or overflows on the worst input a page can hold.
+
+use std::time::Instant;
+
+use estel_core::paste::{PasteSource, Tidy, blocks, sanitize_html};
+use estel_core::{Block, BlockKind, MarkFlags};
+use estel_io::clipboard::cf_html;
+
+/// A block as `kind:text`; a list item is `ul2` or `ol0`, with its depth and
+/// no number (the page numbers the items).
+fn kind(block: &Block) -> String {
+    match block.kind() {
+        BlockKind::Paragraph => "p".to_owned(),
+        BlockKind::Heading(level) => format!("h{level}"),
+        BlockKind::Blockquote => "q".to_owned(),
+        BlockKind::SceneDivider => "hr".to_owned(),
+        BlockKind::RawPassthrough => "raw".to_owned(),
+        BlockKind::ListItem { ordered, depth, .. } => {
+            format!("{}{depth}", if ordered { "ol" } else { "ul" })
+        }
+    }
+}
+
+/// The marked parts of a block: the text under each mark and its flags.
+fn marked(block: &Block) -> Vec<(String, String)> {
+    block
+        .marks()
+        .iter()
+        .map(|mark| {
+            let mut letters = String::new();
+            for (flag, letter) in [
+                (MarkFlags::BOLD, 'b'),
+                (MarkFlags::ITALIC, 'i'),
+                (MarkFlags::STRIKE, 's'),
+            ] {
+                if mark.flags.contains(flag) {
+                    letters.push(letter);
+                }
+            }
+            (block.text()[mark.range.clone()].to_owned(), letters)
+        })
+        .collect()
+}
+
+/// Each block as `kind:text`, with its marks as `[text flags]` after it.
+fn html(source: &str) -> Vec<String> {
+    sanitize_html(source)
+        .iter()
+        .map(|block| {
+            let marks: String = marked(block)
+                .iter()
+                .map(|(text, letters)| format!("[{text}|{letters}]"))
+                .collect();
+            format!("{}:{}{marks}", kind(block), block.text())
+        })
+        .collect()
+}
+
+fn plain(source: &str) -> Vec<String> {
+    sanitize_html(source)
+        .iter()
+        .map(|block| format!("{}:{}", kind(block), block.text()))
+        .collect()
+}
+
+fn fixture(name: &str) -> Vec<Block> {
+    let path = format!(
+        "{}/tests/fixtures/clipboard/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let bytes = std::fs::read(&path).expect("the fixture is in the repository");
+    let fragment = cf_html::fragment(&bytes).expect("the fixture has a fragment");
+    sanitize_html(&fragment)
+}
+
+fn shown(blocks: &[Block]) -> Vec<String> {
+    blocks
+        .iter()
+        .map(|block| format!("{}:{}", kind(block), block.text()))
+        .collect()
+}
+
+#[test]
+fn bold_italic_and_strikethrough_by_their_tags_and_their_stacking() {
+    assert_eq!(html("<p><b>x</b></p>"), ["p:x[x|b]"]);
+    assert_eq!(html("<p><strong>x</strong></p>"), ["p:x[x|b]"]);
+    assert_eq!(html("<p><i>x</i> <em>y</em></p>"), ["p:x y[x y|i]"]);
+    assert_eq!(
+        html("<p><s>a</s><strike>b</strike><del>c</del></p>"),
+        ["p:abc[abc|s]"]
+    );
+    assert_eq!(html("<p><b><i>x</i></b></p>"), ["p:x[x|bi]"]);
+    assert_eq!(html("<p><b><i><s>x</s></i></b></p>"), ["p:x[x|bis]"]);
+    assert_eq!(
+        html("<p>a<b>b<i>c</i>d</b>e</p>"),
+        ["p:abcde[b|b][c|bi][d|b]"]
+    );
+    assert_eq!(html("<p>a <b>b</b> c</p>"), ["p:a b c[b|b]"]);
+}
+
+#[test]
+fn a_space_between_marked_parts_takes_a_mark_only_when_both_sides_have_it() {
+    assert_eq!(html("<p><b>a <i>b</i></b></p>"), ["p:a b[a |b][b|bi]"]);
+    assert_eq!(html("<p><b>bold</b> next</p>"), ["p:bold next[bold|b]"]);
+    assert_eq!(html("<p><b>bold </b>next</p>"), ["p:bold next[bold|b]"]);
+    assert_eq!(html("<p><b>a</b> <b>b</b></p>"), ["p:a b[a b|b]"]);
+}
+
+#[test]
+fn a_heading_that_says_it_is_bold_is_not_marked_for_it() {
+    assert_eq!(
+        html("<h2 style=\"font-weight:700\">a <b>b</b></h2>"),
+        ["h2:a b[b|b]"]
+    );
+    assert_eq!(html("<h4 style=\"font-weight:700\">a</h4>"), ["p:a[a|b]"]);
+}
+
+#[test]
+fn headings_one_to_three_and_the_rest_are_paragraphs() {
+    assert_eq!(
+        plain("<h1>a</h1><h2>b</h2><h3>c</h3><h4>d</h4><h5>e</h5><h6>f</h6>"),
+        ["h1:a", "h2:b", "h3:c", "p:d", "p:e", "p:f"]
+    );
+    assert_eq!(html("<h2>a <b>b</b></h2>"), ["h2:a b[b|b]"]);
+}
+
+#[test]
+fn a_quote_is_a_quote_line_for_each_paragraph() {
+    assert_eq!(
+        plain("<blockquote><p>a</p><p>b</p></blockquote>"),
+        ["q:a", "q:b"]
+    );
+    assert_eq!(plain("<blockquote>a<br>b</blockquote>"), ["q:a\nb"]);
+    assert_eq!(plain("<blockquote>a</blockquote><p>b</p>"), ["q:a", "p:b"]);
+    assert_eq!(
+        html("<blockquote><p><b>a</b></p><p>b</p></blockquote>"),
+        ["q:a[a|b]", "q:b"]
+    );
+}
+
+#[test]
+fn a_mark_that_spans_paragraphs_is_closed_and_opened_again() {
+    assert_eq!(html("<b><p>a</p><p>b</p></b>"), ["p:a[a|b]", "p:b[b|b]"]);
+}
+
+#[test]
+fn lists_go_to_depth_two_and_deeper_items_stay_at_two() {
+    assert_eq!(
+        plain(
+            "<ul><li>a</li><li>b<ul><li>c<ul><li>d<ul><li>e<ul><li>f</li></ul></li></ul></li></ul></li></ul></li></ul>"
+        ),
+        ["ul0:a", "ul0:b", "ul1:c", "ul2:d", "ul2:e", "ul2:f"]
+    );
+    assert_eq!(
+        plain("<ul><li>a</li></ul><ol><li>b</li></ol>"),
+        ["ul0:a", "ol0:b"]
+    );
+    assert_eq!(
+        plain("<ol><li>a<ul><li>b</li></ul></li><li>c</li></ol>"),
+        ["ol0:a", "ul1:b", "ol0:c"]
+    );
+    assert_eq!(plain("<li>a</li>"), ["ul0:a"]);
+}
+
+#[test]
+fn a_list_start_and_value_are_ignored_and_the_items_are_numbered_from_one() {
+    let blocks = sanitize_html("<ol start=\"5\"><li value=\"9\">a</li><li>b</li></ol>");
+    let numbers: Vec<u64> = blocks
+        .iter()
+        .map(|block| match block.kind() {
+            BlockKind::ListItem { index, .. } => index,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(numbers, [1, 2]);
+}
+
+#[test]
+fn paragraphs_in_one_item_join_with_a_soft_break() {
+    assert_eq!(plain("<ul><li><p>a</p><p>b</p></li></ul>"), ["ul0:a\nb"]);
+    assert_eq!(
+        plain("<ul><li><div>a</div><div>b</div></li></ul>"),
+        ["ul0:a\nb"]
+    );
+    assert_eq!(plain("<ul><li>a<br>b</li></ul>"), ["ul0:a\nb"]);
+}
+
+#[test]
+fn a_list_in_a_quote_gives_items_and_a_quote_in_an_item_gives_the_text() {
+    assert_eq!(
+        plain("<blockquote><ul><li>a</li></ul></blockquote>"),
+        ["ul0:a"]
+    );
+    assert_eq!(
+        plain("<ul><li><blockquote>a</blockquote></li></ul>"),
+        ["ul0:a"]
+    );
+    assert_eq!(
+        plain("<blockquote><p>a</p><ul><li>b</li></ul><p>c</p></blockquote>"),
+        ["q:a", "ul0:b", "q:c"]
+    );
+}
+
+#[test]
+fn a_rule_is_a_scene_break_and_breaks_are_line_ends() {
+    assert_eq!(plain("<p>a</p><hr><p>b</p>"), ["p:a", "hr:", "p:b"]);
+    assert_eq!(plain("<p>a<hr>b</p>"), ["p:a", "hr:", "p:b"]);
+    assert_eq!(plain("<p>a<br>b</p>"), ["p:a\nb"]);
+    assert_eq!(plain("<p>a<br><br>b</p>"), ["p:a", "p:b"]);
+    assert_eq!(plain("<p>a<br><br><br>b</p>"), ["p:a", "p:b"]);
+    assert_eq!(plain("<p>a<br></p>"), ["p:a"]);
+    assert_eq!(plain("<p><br>a</p>"), ["p:a"]);
+    assert_eq!(plain("<h1>a<br>b</h1>"), ["h1:a b"]);
+    assert_eq!(plain("a<br>b"), ["p:a\nb"]);
+}
+
+#[test]
+fn divs_rows_and_text_between_blocks_end_blocks() {
+    assert_eq!(plain("<div>a</div><div>b</div>"), ["p:a", "p:b"]);
+    assert_eq!(plain("<div>a<div>b</div>c</div>"), ["p:a", "p:b", "p:c"]);
+    assert_eq!(plain("a<p>b</p>c"), ["p:a", "p:b", "p:c"]);
+    assert_eq!(
+        plain("<table><tr><td>a</td><td>b</td></tr><tr><td>c</td></tr></table>"),
+        ["p:a b", "p:c"]
+    );
+}
+
+#[test]
+fn every_other_tag_and_every_attribute_goes_and_the_text_stays() {
+    assert_eq!(plain("<p>a<script>alert(1)</script>b</p>"), ["p:ab"]);
+    assert_eq!(plain("<style>p { color: red }</style><p>x</p>"), ["p:x"]);
+    assert_eq!(plain("<title>T</title><p>x</p>"), ["p:x"]);
+    assert_eq!(plain("<head><title>T</title></head><p>x</p>"), ["p:x"]);
+    assert_eq!(plain("<noscript>hidden</noscript><p>x</p>"), ["p:x"]);
+    assert_eq!(plain("<p>a<!-- hidden -->b</p>"), ["p:ab"]);
+    assert_eq!(
+        plain("<p>a<!--[if gte mso 9]><xml>hidden</xml><![endif]-->b</p>"),
+        ["p:ab"]
+    );
+    assert_eq!(
+        plain("<p>a<![if !supportLists]>b<![endif]>c</p>"),
+        ["p:abc"]
+    );
+    assert_eq!(
+        plain("<p><font face=\"Arial\" color=\"red\" size=\"5\">x</font></p>"),
+        ["p:x"]
+    );
+    assert_eq!(
+        plain("<p><a href=\"https://example.com/\">link text</a> after</p>"),
+        ["p:link text after"]
+    );
+    assert_eq!(
+        plain("<p>a<img src=\"x.png\" alt=\"picture\">b</p>"),
+        ["p:ab"]
+    );
+    assert_eq!(plain("<pre>x  y</pre>"), ["p:x y"]);
+    assert_eq!(
+        plain("<p>a<code>b</code><u>c</u><sup>d</sup><mark>e</mark></p>"),
+        ["p:abcde"]
+    );
+    assert_eq!(
+        plain(
+            "<p class=\"c\" id=\"i\" data-x=\"1\" style=\"color:red;font-size:99px;text-align:center\">x</p>"
+        ),
+        ["p:x"]
+    );
+    assert_eq!(
+        html("<p><span style=\"color:red;background:#fff\"><b>x</b></span></p>"),
+        ["p:x[x|b]"]
+    );
+    assert_eq!(
+        plain("<p>a<o:p></o:p>b<svg><text>c</text></svg></p>"),
+        ["p:abc"]
+    );
+}
+
+#[test]
+fn entities_are_decoded_and_an_unknown_one_stays_as_it_is() {
+    assert_eq!(
+        plain("<p>a &amp; b &lt;c&gt; &quot;d&quot; &eacute;&#233;&#xE9; &#x1F44D;</p>"),
+        ["p:a & b <c> \"d\" \u{e9}\u{e9}\u{e9} \u{1f44d}"]
+    );
+    assert_eq!(plain("<p>&unknown; &amp</p>"), ["p:&unknown; &"]);
+    assert_eq!(plain("<p>a&nbsp;b</p>"), ["p:a\u{a0}b"]);
+}
+
+#[test]
+fn white_space_is_collapsed_as_a_browser_shows_it() {
+    assert_eq!(plain("<p>  a \n\t b  </p>"), ["p:a b"]);
+    assert_eq!(plain("<p>a <b> b</b> </p>"), ["p:a b"]);
+    assert_eq!(plain("<p>a</p>\n  <p>b</p>\n"), ["p:a", "p:b"]);
+    assert_eq!(plain("<p>a<br> b</p>"), ["p:a\nb"]);
+    assert_eq!(plain("<p>a\u{a0}\u{a0}b</p>"), ["p:a\u{a0}\u{a0}b"]);
+    assert_eq!(plain("<p>a&nbsp;</p>"), ["p:a"]);
+    assert_eq!(plain("<p>\u{3000}a</p>"), ["p:\u{3000}a"]);
+}
+
+#[test]
+fn a_paragraph_of_blanks_and_no_break_spaces_is_not_a_block() {
+    assert!(plain("<p>&nbsp;</p><p> &nbsp; </p><p><br></p><div> </div>").is_empty());
+    assert_eq!(plain("<p>&nbsp;</p><p>x</p><p>&nbsp;&nbsp;</p>"), ["p:x"]);
+    assert!(plain("<ul><li>&nbsp;</li></ul>").is_empty());
+    assert!(plain("").is_empty());
+    assert!(plain("   \n  ").is_empty());
+    assert!(plain("<p><b></b></p>").is_empty());
+}
+
+#[test]
+fn the_three_properties_are_read_on_any_element() {
+    assert_eq!(
+        html("<p><span style=\"font-weight:700\">x</span></p>"),
+        ["p:x[x|b]"]
+    );
+    assert_eq!(
+        html("<p><span style=\"font-weight:600\">x</span></p>"),
+        ["p:x[x|b]"]
+    );
+    assert_eq!(
+        html("<p><span style=\"font-weight:1000\">x</span></p>"),
+        ["p:x[x|b]"]
+    );
+    assert_eq!(
+        html("<p><span style=\"font-weight:599\">x</span></p>"),
+        ["p:x"]
+    );
+    assert_eq!(
+        html("<p><span style=\"font-weight:1\">x</span></p>"),
+        ["p:x"]
+    );
+    assert_eq!(
+        html("<p><span style=\"font-weight:bold\">x</span></p>"),
+        ["p:x[x|b]"]
+    );
+    assert_eq!(
+        html("<p><span style=\"font-weight:bolder\">x</span></p>"),
+        ["p:x[x|b]"]
+    );
+    assert_eq!(
+        html("<p><span style=\"font-weight:lighter\">x</span></p>"),
+        ["p:x"]
+    );
+    assert_eq!(
+        html("<p><span style=\"font-weight:normal\">x</span></p>"),
+        ["p:x"]
+    );
+    assert_eq!(
+        html("<p><span style=\"font-style:italic\">x</span></p>"),
+        ["p:x[x|i]"]
+    );
+    assert_eq!(
+        html("<p><span style=\"font-style:oblique\">x</span></p>"),
+        ["p:x[x|i]"]
+    );
+    assert_eq!(
+        html("<p><span style=\"font-style:oblique 10deg\">x</span></p>"),
+        ["p:x[x|i]"]
+    );
+    assert_eq!(
+        html("<p><span style=\"font-style:normal\">x</span></p>"),
+        ["p:x"]
+    );
+    assert_eq!(
+        html("<p><span style=\"text-decoration:line-through\">x</span></p>"),
+        ["p:x[x|s]"]
+    );
+    assert_eq!(
+        html("<p><span style=\"text-decoration: underline line-through\">x</span></p>"),
+        ["p:x[x|s]"]
+    );
+    assert_eq!(
+        html("<p><span style=\"text-decoration-line:line-through\">x</span></p>"),
+        ["p:x[x|s]"]
+    );
+    assert_eq!(
+        html("<p><span style=\"text-decoration:underline\">x</span></p>"),
+        ["p:x"]
+    );
+    assert_eq!(
+        html("<p><span style=\"text-decoration:none\">x</span></p>"),
+        ["p:x"]
+    );
+}
+
+#[test]
+fn the_grammar_ignores_case_white_space_and_important() {
+    assert_eq!(
+        html("<p><span style=\"FONT-WEIGHT : BOLD\">x</span></p>"),
+        ["p:x[x|b]"]
+    );
+    assert_eq!(
+        html("<p><span style=\"  font-weight:700 ! important ;;\">x</span></p>"),
+        ["p:x[x|b]"]
+    );
+    assert_eq!(
+        html("<p><span style=\"font-weight:700!IMPORTANT\">x</span></p>"),
+        ["p:x[x|b]"]
+    );
+    assert_eq!(
+        html("<p><span style=\"color:red;font-style:ITALIC\">x</span></p>"),
+        ["p:x[x|i]"]
+    );
+    assert_eq!(
+        html("<p><span style=\"font-weight:700;font-weight:400\">x</span></p>"),
+        ["p:x"]
+    );
+    assert_eq!(
+        html("<p><span style=\"font-weight:heavy\">x</span></p>"),
+        ["p:x"]
+    );
+    assert_eq!(
+        html("<p><span style=\"font-weight:\">x</span></p>"),
+        ["p:x"]
+    );
+    assert_eq!(html("<p><span style=\"nonsense\">x</span></p>"), ["p:x"]);
+    assert_eq!(
+        html("<p><span style=\"font-family:'a;b';font-weight:700\">x</span></p>"),
+        ["p:x[x|b]"]
+    );
+    // The shorthand is not read.
+    assert_eq!(
+        html("<p><span style=\"font: bold italic 12px Arial\">x</span></p>"),
+        ["p:x"]
+    );
+}
+
+#[test]
+fn a_style_takes_the_mark_off_a_tag_that_would_put_it_on() {
+    assert_eq!(
+        html("<p><b style=\"font-weight:normal\">x</b></p>"),
+        ["p:x"]
+    );
+    assert_eq!(html("<p><b style=\"font-weight:500\">x</b></p>"), ["p:x"]);
+    assert_eq!(
+        html("<p><strong style=\"font-weight:lighter\">x</strong></p>"),
+        ["p:x"]
+    );
+    assert_eq!(html("<p><i style=\"font-style:normal\">x</i></p>"), ["p:x"]);
+    assert_eq!(
+        html("<p><em style=\"font-style:normal\">x</em></p>"),
+        ["p:x"]
+    );
+    // A tag with a style that says nothing about the mark keeps it.
+    assert_eq!(html("<p><b style=\"color:red\">x</b></p>"), ["p:x[x|b]"]);
+    assert_eq!(
+        html("<p><b style=\"font-weight:heavy\">x</b></p>"),
+        ["p:x[x|b]"]
+    );
+    // A span does not take a mark off what its parent put on.
+    assert_eq!(
+        html("<p><b><span style=\"font-weight:normal\">x</span></b></p>"),
+        ["p:x[x|b]"]
+    );
+    // A wrapper that says normal over spans that say bold.
+    assert_eq!(
+        html(
+            "<b style=\"font-weight:normal\"><p><span style=\"font-weight:700\">a</span> b</p></b>"
+        ),
+        ["p:a b[a|b]"]
+    );
+}
+
+#[test]
+fn a_paragraph_with_a_list_level_is_a_list_item_and_its_fake_bullet_goes() {
+    let item = |bullet: &str, level: &str| {
+        format!(
+            "<p style=\"text-indent:-.25in;mso-list:l0 {level} lfo1\"><span style=\"mso-list:Ignore\">{bullet}<span>&nbsp;&nbsp;</span></span>x<o:p></o:p></p>"
+        )
+    };
+    for bullet in [
+        "\u{b7}", "o", "\u{a7}", "-", "\u{2013}", "", "1", "a", "\u{2022}",
+    ] {
+        assert_eq!(
+            plain(&item(bullet, "level1")),
+            ["ul0:x"],
+            "bullet {bullet:?}"
+        );
+    }
+    for bullet in ["1.", "12)", "a.", "B)", "iv.", "XII)", "aa."] {
+        assert_eq!(
+            plain(&item(bullet, "level1")),
+            ["ol0:x"],
+            "bullet {bullet:?}"
+        );
+    }
+    assert_eq!(plain(&item("\u{b7}", "level2")), ["ul1:x"]);
+    assert_eq!(plain(&item("\u{b7}", "level3")), ["ul2:x"]);
+    assert_eq!(plain(&item("\u{b7}", "level4")), ["ul2:x"]);
+    assert_eq!(plain(&item("\u{b7}", "level9")), ["ul2:x"]);
+    assert_eq!(plain(&item("\u{b7}", "LEVEL2")), ["ul1:x"]);
+    // No level, no list.
+    assert_eq!(plain("<p style=\"mso-list:none\">x</p>"), ["p:x"]);
+    assert_eq!(plain("<p style=\"mso-list:l0 lfo1\">x</p>"), ["p:x"]);
+    // A paragraph without a list ends it.
+    let text = format!(
+        "{}<p>between</p>{}",
+        item("\u{b7}", "level1"),
+        item("1.", "level1")
+    );
+    assert_eq!(plain(&text), ["ul0:x", "p:between", "ol0:x"]);
+    // The bullet is not part of the text, and neither are the blanks after it.
+    assert_eq!(html(&item("\u{b7}", "level1")), ["ul0:x"]);
+}
+
+#[test]
+fn broken_html_loses_no_word() {
+    assert_eq!(plain("<p><b>a<i>b"), ["p:ab"]);
+    assert_eq!(plain("<p>a < b</p>"), ["p:a < b"]);
+    assert_eq!(plain("a <3 b"), ["p:a <3 b"]);
+    assert_eq!(plain("<p>a</b></i></div>b</p>"), ["p:ab"]);
+    assert_eq!(plain("<p>a</p><!-- never closed words"), ["p:a"]);
+    assert_eq!(plain("<p>a<b"), ["p:a"]);
+    assert_eq!(plain("<p>a<b attr=\"never closed"), ["p:a"]);
+    assert_eq!(plain("</p></p>text"), ["p:text"]);
+    assert_eq!(plain("<b><p>a</b>b</p>"), ["p:ab"]);
+    assert_eq!(plain("<ul><li>a<li>b</ul>c"), ["ul0:a", "ul0:b", "p:c"]);
+    assert_eq!(plain("\u{0}a\u{0}"), ["p:a"]);
+    assert_eq!(plain("<p>a\u{fffd}b</p>"), ["p:a\u{fffd}b"]);
+    let long = "word ".repeat(200_000);
+    let blocks = sanitize_html(&format!("<p>{long}</p>"));
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks[0].text().split(' ').count(), 200_000);
+}
+
+#[test]
+fn nesting_ten_thousand_deep_and_a_hundred_thousand_tags_neither_panic_nor_overflow() {
+    for tag in ["div", "b", "blockquote", "span", "i"] {
+        let deep = format!(
+            "{}deep words{}",
+            format!("<{tag}>").repeat(10_000),
+            format!("</{tag}>").repeat(10_000)
+        );
+        let blocks = sanitize_html(&deep);
+        assert!(
+            blocks
+                .iter()
+                .any(|block| block.text().contains("deep words")),
+            "{tag}"
+        );
+    }
+    let lists = format!(
+        "{}items{}",
+        "<ul><li>".repeat(10_000),
+        "</li></ul>".repeat(10_000)
+    );
+    let blocks = sanitize_html(&lists);
+    assert!(blocks.iter().any(|block| block.text() == "items"));
+    for block in &blocks {
+        match block.kind() {
+            BlockKind::ListItem { depth, .. } => assert!(depth <= 2),
+            other => panic!("{other:?}"),
+        }
+    }
+    // Unclosed, a hundred thousand tags.
+    let open = format!("{}tail", "<div>".repeat(100_000));
+    assert!(
+        sanitize_html(&open)
+            .iter()
+            .any(|block| block.text() == "tail")
+    );
+    let many = "<p>x</p>".repeat(100_000 / 2);
+    assert_eq!(sanitize_html(&many).len(), 50_000);
+}
+
+#[test]
+fn a_page_that_never_closes_its_items_keeps_them_all() {
+    let items = format!("<ul>{}</ul>", "<li>x".repeat(20_000));
+    assert_eq!(sanitize_html(&items).len(), 20_000);
+    let rows = format!("<table>{}</table>", "<tr><td>a<td>b".repeat(20_000));
+    assert_eq!(sanitize_html(&rows).len(), 20_000);
+    let paragraphs = "<p>x".repeat(20_000);
+    assert_eq!(sanitize_html(&paragraphs).len(), 20_000);
+}
+
+#[test]
+fn a_page_far_deeper_than_the_parser_is_let_to_go_is_cut_and_keeps_its_text() {
+    let start = Instant::now();
+    let deep = format!(
+        "{}one two{}",
+        "<div><b>".repeat(100_000),
+        "</b></div>".repeat(100_000)
+    );
+    let blocks = sanitize_html(&deep);
+    assert!(blocks.iter().any(|block| block.text() == "one two"));
+    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+}
+
+#[test]
+fn a_cut_page_and_a_changed_page_never_panic() {
+    for name in [
+        "chromium.html",
+        "word.html",
+        "google-docs.html",
+        "libreoffice.html",
+    ] {
+        let path = format!(
+            "{}/tests/fixtures/clipboard/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let text = String::from_utf8(std::fs::read(path).unwrap()).unwrap();
+        let mut at = 0;
+        while at < text.len() {
+            if text.is_char_boundary(at) {
+                std::hint::black_box(sanitize_html(&text[..at]));
+            }
+            at += 11;
+        }
+        // Every byte in turn made a character that HTML treats as a mark.
+        for (index, _) in text.char_indices().step_by(37) {
+            for mark in ["<", ">", "\"", "'", "&", "/", "!", "-", "\u{0}", "\u{fffd}"] {
+                let mut changed = text.clone();
+                let end = index + changed[index..].chars().next().unwrap().len_utf8();
+                changed.replace_range(index..end, mark);
+                std::hint::black_box(sanitize_html(&changed));
+            }
+        }
+    }
+}
+
+#[test]
+fn the_time_is_linear_in_the_input() {
+    fn time(html: &str) -> f64 {
+        let start = Instant::now();
+        let blocks = sanitize_html(html);
+        std::hint::black_box(&blocks);
+        start.elapsed().as_secs_f64()
+    }
+    for piece in [
+        "<p>some <b>bold</b> and <i>italic</i> words</p>",
+        "<ul><li>a<ul><li>b</li></ul></li></ul>",
+        "<div><span style=\"font-weight:700\">x</span></div>",
+    ] {
+        let small = piece.repeat(20_000);
+        let big = piece.repeat(40_000);
+        // Warm up, then take the best of three of each.
+        time(&small);
+        let a = (0..3).map(|_| time(&small)).fold(f64::MAX, f64::min);
+        let b = (0..3).map(|_| time(&big)).fold(f64::MAX, f64::min);
+        assert!(
+            b < a * 4.0 + 0.05,
+            "twice the input took {b:.3}s against {a:.3}s for {piece}"
+        );
+    }
+}
+
+#[test]
+fn what_a_chromium_page_gives() {
+    let blocks = fixture("chromium.html");
+    assert_eq!(
+        shown(&blocks),
+        [
+            "h2:A short title",
+            "p:Plain words, strong words, slanted words and struck words with a linked phrase in it.",
+            "p:Second paragraph\nafter a break, semi bold and oblique.",
+            "ul0:First item",
+            "ul0:Second item",
+            "ul1:Nested item",
+            "ul1:Another nested",
+            "ul2:Deep item",
+            "ol0:Numbered one",
+            "ol0:Numbered two",
+            "q:A quoted line.",
+            "q:Another quoted line.",
+            "hr:",
+            "p:Last paragraph & entities <done> \u{e9}\u{e9}\u{1f44d}.",
+        ]
+    );
+    assert_eq!(
+        marked(&blocks[1]),
+        [
+            ("strong words".to_owned(), "b".to_owned()),
+            ("slanted words".to_owned(), "i".to_owned()),
+            ("struck words".to_owned(), "s".to_owned()),
+        ]
+    );
+    assert_eq!(
+        marked(&blocks[2]),
+        [
+            ("semi bold".to_owned(), "b".to_owned()),
+            ("oblique".to_owned(), "i".to_owned()),
+        ]
+    );
+    assert!(marked(&blocks[0]).is_empty());
+}
+
+#[test]
+fn what_a_firefox_page_gives() {
+    let blocks = fixture("firefox.html");
+    assert_eq!(
+        shown(&blocks),
+        [
+            "h1:Firefox page",
+            "p:One bold and italic word\non two lines.",
+            "ul0:alpha",
+            "ul0:beta",
+            "ol0:first",
+            "ol0:second",
+            "q:quoted",
+            "p:Fourth level",
+        ]
+    );
+    assert_eq!(
+        marked(&blocks[1]),
+        [
+            ("bold".to_owned(), "b".to_owned()),
+            ("italic".to_owned(), "i".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn what_google_docs_gives() {
+    let blocks = fixture("google-docs.html");
+    assert_eq!(
+        shown(&blocks),
+        [
+            "h1:Notes title",
+            "p:Some bold and italic and struck text.",
+            "ul0:Bullet one",
+            "ul1:Bullet nested",
+            "ul0:Bullet two",
+            "ol0:Step one",
+            "ol0:Step two",
+        ]
+    );
+    assert!(marked(&blocks[0]).is_empty());
+    assert_eq!(
+        marked(&blocks[1]),
+        [
+            ("bold".to_owned(), "b".to_owned()),
+            ("italic".to_owned(), "i".to_owned()),
+            ("struck".to_owned(), "s".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn what_word_gives() {
+    let blocks = fixture("word.html");
+    assert_eq!(
+        shown(&blocks),
+        [
+            "p:Word heading line",
+            "p:Plain text with italic and bold and struck words.",
+            "ul0:Bullet one",
+            "ul1:Bullet nested",
+            "ul0:Bullet two",
+            "p:A paragraph that ends the list.",
+            "ol0:Step one",
+            "ol1:Step one-a",
+            "ol0:Step two",
+        ]
+    );
+    assert_eq!(
+        marked(&blocks[0]),
+        [("Word heading line".to_owned(), "b".to_owned())]
+    );
+    assert_eq!(
+        marked(&blocks[1]),
+        [
+            ("italic".to_owned(), "i".to_owned()),
+            ("bold".to_owned(), "b".to_owned()),
+            ("struck".to_owned(), "s".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn what_libreoffice_gives() {
+    let blocks = fixture("libreoffice.html");
+    assert_eq!(
+        shown(&blocks),
+        [
+            "h1:Office title",
+            "p:Text with bold, italic and struck words.",
+            "ol0:Numbered one",
+            "ol0:Numbered two",
+            "q:Quoted text",
+            "ul0:Bullet",
+            "hr:",
+            "h3:Third level",
+        ]
+    );
+    assert_eq!(
+        marked(&blocks[1]),
+        [
+            ("bold".to_owned(), "b".to_owned()),
+            ("italic".to_owned(), "i".to_owned()),
+            ("struck".to_owned(), "s".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn no_visible_word_of_a_fixture_is_lost() {
+    for (name, words) in [
+        (
+            "chromium.html",
+            &[
+                "short", "title", "Plain", "linked", "phrase", "Second", "oblique", "Deep",
+                "Numbered", "quoted", "Last",
+            ][..],
+        ),
+        (
+            "firefox.html",
+            &["Firefox", "alpha", "beta", "quoted", "Fourth"][..],
+        ),
+        (
+            "google-docs.html",
+            &["Notes", "struck", "nested", "Step"][..],
+        ),
+        (
+            "word.html",
+            &[
+                "Word", "heading", "struck", "nested", "ends", "one-a", "two",
+            ][..],
+        ),
+        (
+            "libreoffice.html",
+            &["Office", "struck", "Numbered", "Quoted", "Bullet", "Third"][..],
+        ),
+    ] {
+        let text: String = fixture(name)
+            .iter()
+            .map(Block::text)
+            .collect::<Vec<_>>()
+            .join(" ");
+        for word in words {
+            assert!(text.contains(word), "{name} lost {word}");
+        }
+    }
+}
+
+#[test]
+fn nothing_the_page_hid_comes_out() {
+    for name in [
+        "chromium.html",
+        "firefox.html",
+        "google-docs.html",
+        "word.html",
+        "libreoffice.html",
+    ] {
+        let text: String = fixture(name)
+            .iter()
+            .map(Block::text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        for hidden in [
+            "alert",
+            "color",
+            "px",
+            "mso-",
+            "Symbol",
+            "supportLists",
+            "docs-internal",
+            "https://",
+            "font-",
+            "Liberation",
+            "o:p",
+            "<!--",
+            "never",
+        ] {
+            assert!(!text.contains(hidden), "{name} shows {hidden}");
+        }
+    }
+}
+
+#[test]
+fn pasted_rich_text_is_tidied_like_typed_text_and_not_when_it_is_off() {
+    let source = "<p>He said \"hi\" -- <b>'ok'</b></p>";
+    let on = blocks(PasteSource::Html(source), Tidy::On { before: None });
+    assert_eq!(
+        on[0].text(),
+        "He said \u{201C}hi\u{201D} \u{2014} \u{2018}ok\u{2019}"
+    );
+    assert_eq!(
+        marked(&on[0]),
+        [("\u{2018}ok\u{2019}".to_owned(), "b".to_owned())]
+    );
+    let off = blocks(PasteSource::Html(source), Tidy::Off);
+    assert_eq!(off[0].text(), "He said \"hi\" -- 'ok'");
+    let after = blocks(
+        PasteSource::Html("<p>\"x\"</p>"),
+        Tidy::On { before: Some('a') },
+    );
+    assert_eq!(after[0].text(), "\u{201D}x\u{201D}");
+}

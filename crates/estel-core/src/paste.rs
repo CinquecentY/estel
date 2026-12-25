@@ -4,6 +4,8 @@
 //!
 //! Where the blocks go is [`crate::edit::paste`].
 
+mod html;
+
 use std::ops::Range;
 
 use estel_io::text::is_blank;
@@ -12,11 +14,16 @@ use crate::edit::marks;
 use crate::markdown::load::verbatim_runs;
 use crate::scene::{Block, BlockId, BlockKind, Mark};
 
+pub use html::sanitize_html;
+
 /// What is pasted.
 #[derive(Debug, Clone, Copy)]
 pub enum PasteSource<'a> {
     /// Text and nothing else.
     Plain(&'a str),
+    /// The HTML of the clipboard, read for bold, italic, strikethrough,
+    /// headings, quotes, lists and scene breaks, and nothing else.
+    Html(&'a str),
 }
 
 /// Whether pasted text is tidied as typed text is: straight quotes become
@@ -34,8 +41,27 @@ pub enum Tidy {
 /// raw blocks with their exact text and are never tidied; the rest is
 /// paragraphs, one for each line that holds something.
 pub fn blocks(source: PasteSource, tidy: Tidy) -> Vec<Block> {
-    let PasteSource::Plain(text) = source;
-    plain_blocks(text, tidy)
+    match source {
+        PasteSource::Plain(text) => plain_blocks(text, tidy),
+        PasteSource::Html(html) => {
+            let mut blocks = sanitize_html(html);
+            if let Tidy::On { before } = tidy {
+                let mut first = true;
+                for block in &mut blocks {
+                    if matches!(
+                        block.kind(),
+                        BlockKind::SceneDivider | BlockKind::RawPassthrough
+                    ) {
+                        continue;
+                    }
+                    let context = if first { before } else { None };
+                    first = false;
+                    *block = tidy_block(block, context);
+                }
+            }
+            blocks
+        }
+    }
 }
 
 /// The text of a paste as it goes into a raw block: line ends are line feeds,
