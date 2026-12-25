@@ -6,6 +6,7 @@ mod caret;
 mod clipboard;
 mod common;
 mod edit;
+mod edited_text;
 mod flow;
 mod frame;
 mod generated;

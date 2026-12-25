@@ -55,11 +55,20 @@ struct Drawn {
 }
 
 fn open(markdown: &str, width: f32) -> Drawn {
+    open_at(markdown, width, None)
+}
+
+/// As [`open`], on a screen of the given scale factor.
+fn open_at(markdown: &str, width: f32, scale: Option<f32>) -> Drawn {
     let mut page = Page::open(
         &[("a.md".to_owned(), format!("{markdown}\n"))],
         ThemeName::SlateDark,
         ParagraphStyle::WebSerialBlock,
     );
+    if let Some(scale) = scale {
+        gpui_kit::VisualTestContext::from_window(page.handle, &page.cx)
+            .simulate_scale_factor_change(scale);
+    }
     page.resize(width, HEIGHT);
     let blocks = blocks_of(markdown);
     let struck = blocks[0]
@@ -458,5 +467,28 @@ fn the_line_through_right_to_left_text_is_as_high_and_as_thick_as_through_englis
                  against {expected}"
             );
         }
+    }
+}
+
+#[test]
+fn at_175_percent_the_line_is_one_device_pixel_thick_and_at_the_height_the_font_gives() {
+    let drawn = open_at(
+        "The lantern road was ~~quiet when she remembered the old mill~~ near the lake.",
+        1000.0,
+        Some(1.75),
+    );
+    assert_eq!(drawn.scale, 1.75);
+    assert!(!drawn.lines.is_empty());
+    let device = 1.0 / drawn.scale;
+    for line in &drawn.lines {
+        let (here, thick, expected) = place_in_row(&drawn, line);
+        assert!(
+            (thick - device).abs() < 0.001,
+            "{thick} logical pixels is not one device pixel at 175 %, as for the other thin lines"
+        );
+        assert!(
+            (here - expected).abs() <= device + 0.01,
+            "{here} below the top of its row against {expected}"
+        );
     }
 }

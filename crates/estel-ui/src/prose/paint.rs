@@ -61,11 +61,16 @@ fn paint_strike(
     let padding = (px(line_height) - line.ascent - line.descent) / 2.0;
     let y = origin.y + (line.ascent / 2.0 + (padding + line.ascent)) / 2.0;
     let (start, end) = (origin.x + px(strike.from), origin.x + px(strike.to));
+    // The toolkit rounds a stroke to the nearest device pixel, which makes a
+    // one pixel line two pixels thick at 175 %; every other thin line of the
+    // page is rounded down, so the strike is asked for in whole device pixels.
+    let scale = window.scale_factor();
+    let thickness = (strike.thickness * scale).floor().max(1.0) / scale;
     window.paint_strikethrough(
         point(start, y),
         end - start,
         &StrikethroughStyle {
-            thickness: px(strike.thickness),
+            thickness: px(thickness),
             color: Some(strike.color),
         },
     );

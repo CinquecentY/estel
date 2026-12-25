@@ -186,7 +186,7 @@ fn the_focus_ring_is_a_two_pixel_accent_frame_at_the_edge_of_the_pane() {
     }
 }
 
-const SCALES: [f32; 4] = [1.0, 1.25, 1.5, 2.0];
+const SCALES: [f32; 5] = [1.0, 1.25, 1.5, 1.75, 2.0];
 
 /// The device pixels a line of this logical width takes the way a browser
 /// draws a border: rounded down, at least one.
