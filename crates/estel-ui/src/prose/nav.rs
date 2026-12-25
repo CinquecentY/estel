@@ -440,7 +440,14 @@ pub fn apply(
             (here != row_ref(page, head)).then(|| land(page, here, x))
         }
     };
-    let target = target?;
+    // A key that cannot move the head (it is at the edge of the page) still
+    // gives up a selection when it is not extended: the caret stays where the
+    // head is.
+    let target = match target {
+        Some(target) => target,
+        None if !extend && !selection.is_empty() => head,
+        None => return None,
+    };
     let moved = Selection {
         anchor: if extend { selection.anchor } else { target },
         head: target,

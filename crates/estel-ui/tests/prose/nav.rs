@@ -192,6 +192,32 @@ fn a_scene_without_blocks_is_not_a_place() {
 }
 
 #[test]
+fn a_key_that_cannot_move_the_head_still_gives_up_a_selection_unless_it_is_extended() {
+    let page = story();
+    let last = page_end(&page).expect("a last place");
+    let selected = Selection {
+        anchor: at(0, 0, 2),
+        head: last,
+    };
+    for step in [
+        Step::WordEnd,
+        Step::ParagraphDown,
+        Step::RowDown,
+        Step::PageDown,
+        Step::SceneOrPageEnd,
+        Step::RowEnd,
+    ] {
+        let moved = apply(&page, selected, None, step, false, PAGE)
+            .unwrap_or_else(|| panic!("{step:?} left the selection"));
+        assert_eq!(moved.selection, Selection::caret(last), "{step:?}");
+        assert!(
+            apply(&page, selected, None, step, true, PAGE).is_none(),
+            "{step:?} extended"
+        );
+    }
+}
+
+#[test]
 fn nothing_changes_where_a_key_would_go_past_either_end_of_the_page() {
     let page = story();
     let first = caret(at(0, 0, 0));
