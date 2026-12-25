@@ -580,3 +580,39 @@ fn other_keys_move_no_row_and_no_scroll_position() {
     assert_eq!(page.rows(), rows);
     assert_eq!(scroll_top(&page), 0.0);
 }
+
+#[test]
+fn a_short_page_keeps_its_place_through_a_narrow_window_and_back() {
+    // A page only a little taller than the window: the estimates of the
+    // scenes that were not near the window are too short to hold the position
+    // until they are measured.
+    let scene = "Plain words with **bold words**, *italic words* and ~~struck words~~ in one \
+                 paragraph that is long enough to wrap onto a second row and a third row of the \
+                 column, so the cut between rows can be seen.\nA second line in the same \
+                 paragraph, after a forced break.\n\n\
+                 ## A second level heading\n\n### A third level heading\n\n\
+                 > A quotation set in italic, long enough to wrap onto a second row of the quote \
+                 when the column is a little narrow than it was.\n\n\
+                 - first bullet at the top level\n  - second bullet one level in\n\n\
+                 Between the lists.\n\n100. a numbered item\n101. the next numbered item\n\n\
+                 ---\n\n```\nfn main() {\n    let spaced = 1;\n}\n```\n\n\
+                 Setext heading\n--------------\n\nThe last paragraph of the scene.\n";
+    let files = vec![
+        ("a.md".to_owned(), scene.repeat(2)),
+        (
+            "b.md".to_owned(),
+            "Two paragraphs.\n\nThe second one.\n".to_owned(),
+        ),
+        ("c.md".to_owned(), "The third scene.\n".to_owned()),
+    ];
+    let mut page = open(&files);
+    wheel(&mut page, -700.0);
+    let before = page.rows();
+    let top = scroll_top(&page);
+    assert!(top > 100.0, "the page scrolled: {top}");
+    page.resize(560.0, 800.0);
+    assert_ne!(page.rows(), before, "the narrow column wraps differently");
+    page.resize(WINDOW_WIDTH, WINDOW_HEIGHT);
+    assert_eq!(scroll_top(&page), top);
+    assert_eq!(page.rows(), before);
+}

@@ -215,10 +215,14 @@ impl ProseView {
         let column_changed = self
             .last_column
             .is_some_and(|last| (last - column).abs() > 0.001);
-        if column_changed {
-            // Every measured height is stale. Go back to estimates, keep the
-            // scene and the distance into it, and measure again right here.
+        // What the writer is looking at when the column changes, as a scene
+        // and a distance into it, put back after every pass below: while
+        // heights are still estimates the page may be too short to hold the
+        // place, and the measured heights are what it can be set against.
+        let kept_place = if column_changed {
             let anchor = session.multibuffer().anchor();
+            // Every measured height is stale. Go back to estimates and
+            // measure again right here.
             let estimates: Vec<f64> = session
                 .multibuffer()
                 .slots()
@@ -230,11 +234,13 @@ impl ProseView {
                         .map_or(0.0, |open| estimate_scene_height(&open.doc))
                 })
                 .collect();
-            let page = session.multibuffer_mut();
-            page.reset_to_estimates(estimates);
-            if let Some((slot, distance)) = anchor {
-                page.restore_anchor(slot, distance);
-            }
+            session.multibuffer_mut().reset_to_estimates(estimates);
+            anchor
+        } else {
+            None
+        };
+        if let Some((slot, distance)) = kept_place {
+            session.multibuffer_mut().restore_anchor(slot, distance);
         }
         let scroll_top = session.multibuffer().scroll_top();
         session
@@ -260,6 +266,9 @@ impl ProseView {
                     page.set_measured_height(slot, height);
                 }
                 layouts.insert(slot, scene);
+            }
+            if let Some((slot, distance)) = kept_place {
+                session.multibuffer_mut().restore_anchor(slot, distance);
             }
             if session.multibuffer().materialize_range() == reach {
                 break;

@@ -4,8 +4,9 @@
 use std::panic::Location;
 
 use gpui_kit::{
-    App, Bounds, ContentMask, Element, ElementId, GlobalElementId, Hsla, InspectorElementId,
-    LayoutId, Pixels, Style, TextAlign, Window, fill, point, px, relative, size,
+    App, BorderStyle, Bounds, ContentMask, Element, ElementId, GlobalElementId, Hsla,
+    InspectorElementId, LayoutId, Pixels, Style, TextAlign, Window, fill, outline, point, px,
+    relative, size,
 };
 
 use super::frame::PaintItem;
@@ -107,26 +108,12 @@ impl Element for ProseCanvasElement {
                 }
             }
             if let Some(ring) = self.ring {
-                let thickness = px(ring.width);
-                let (width, height) = (bounds.size.width, bounds.size.height);
-                let side = height - thickness * 2.0;
-                for rect in [
-                    Bounds::new(bounds.origin, size(width, thickness)),
-                    Bounds::new(
-                        bounds.origin + point(px(0.0), height - thickness),
-                        size(width, thickness),
-                    ),
-                    Bounds::new(
-                        bounds.origin + point(px(0.0), thickness),
-                        size(thickness, side),
-                    ),
-                    Bounds::new(
-                        bounds.origin + point(width - thickness, thickness),
-                        size(thickness, side),
-                    ),
-                ] {
-                    window.paint_quad(fill(rect, ring.color));
-                }
+                // One quad with a border of equal width on every side, so
+                // the ring snaps to the same number of device pixels all
+                // round at any display scale.
+                let mut frame = outline(bounds, ring.color, BorderStyle::Solid);
+                frame.border_widths = px(ring.width).into();
+                window.paint_quad(frame);
             }
         });
     }
