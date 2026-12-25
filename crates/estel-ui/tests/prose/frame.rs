@@ -965,3 +965,233 @@ fn a_selection_that_starts_at_the_break_fills_it_and_one_that_ends_at_it_does_no
         "the mark is left out when the selection ends before it"
     );
 }
+
+/// What a frame draws for the caret: the left edge of each bar the width of
+/// the caret.
+fn caret_bars(frame: &FrameRows) -> Vec<f32> {
+    frame
+        .items()
+        .iter()
+        .filter_map(|item| match item {
+            PaintItem::Rect { x, width, .. } if *width == Typography::STANDARD.caret_width => {
+                Some(*x)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Where the glyphs of a row that start at bytes of `selected` are drawn, from
+/// the left of the pane. The glyphs are read whatever order the platform lists
+/// them in.
+fn glyph_starts_in(
+    layout: &estel_ui::prose::layout::BlockLayout,
+    frame: &FrameRows,
+    row: usize,
+    selected: &std::ops::Range<usize>,
+) -> (Vec<f32>, Vec<f32>) {
+    let geometry = &frame.rows()[row];
+    let (mut inside, mut outside) = (Vec::new(), Vec::new());
+    for piece in &layout.rows[row].pieces {
+        for glyph in piece.line.runs.iter().flat_map(|run| run.glyphs.iter()) {
+            let byte = piece.range.start + glyph.index;
+            let text = &layout.rows[row].text[byte - layout.rows[row].range.start..];
+            if text.starts_with(' ') {
+                continue;
+            }
+            let x = geometry.x + piece.x - piece.shift + f32::from(glyph.position.x);
+            if selected.contains(&byte) {
+                inside.push(x);
+            } else {
+                outside.push(x);
+            }
+        }
+    }
+    (inside, outside)
+}
+
+#[test]
+fn a_wrapped_right_to_left_paragraph_is_filled_and_carried_where_its_ink_is() {
+    let space = f32::from(body_line(&text_system(), " ").width());
+    let mut cases = Cases::new();
+    for (name, text) in [("Hebrew", hebrew(12)), ("Arabic", arabic(12))] {
+        let markdown = format!("{text}\n");
+        let select = |from: usize, to: usize| {
+            marked(
+                &[(&markdown, 40.0)],
+                ThemeName::SlateDark,
+                Some(Selection {
+                    anchor: pos(0, 0, from),
+                    head: pos(0, 0, to),
+                }),
+                None,
+            )
+        };
+        let (plain, layouts) = select(0, 0);
+        let rows = plain.rows().to_vec();
+        let layout = &layouts[0];
+        cases.assert(String::new, || {
+            assert!(rows.len() >= 3, "{name} wraps over three rows or more");
+        });
+        let end = rows.last().expect("a row").range.end;
+
+        // The whole paragraph selected: each row's fill is its inked extent.
+        let (frame, _) = select(0, end);
+        let found = fills(&frame);
+        for (index, row) in rows.iter().enumerate() {
+            cases.assert(
+                || format!("{name}, whole paragraph, row {index} of {}", rows.len()),
+                || {
+                    let ours: Vec<_> = found
+                        .iter()
+                        .filter(|fill| (fill.1 - row.y).abs() < 0.01)
+                        .collect();
+                    assert_eq!(ours.len(), 1, "one fill for the row: {found:?}");
+                    let (left, _, right, _) = *ours[0];
+                    let last = index + 1 == rows.len();
+                    let allowance = if last { 0.01 } else { space + 0.01 };
+                    assert!(
+                        (left - row.x).abs() < 0.01,
+                        "the fill starts at {left}, the row's ink at {}",
+                        row.x
+                    );
+                    assert!(
+                        right >= row.x + row.width - 0.01,
+                        "the fill ends at {right}, short of the ink's end {}",
+                        row.x + row.width
+                    );
+                    assert!(
+                        right <= row.x + row.width + allowance,
+                        "the fill ends at {right}, past the ink's end {}",
+                        row.x + row.width
+                    );
+                },
+            );
+        }
+
+        // The caret at the start of a row is at the right edge of its ink, and
+        // at the end of the row before it, at the left edge of its ink.
+        for (index, row) in rows.iter().enumerate() {
+            cases.assert(
+                || format!("{name}, the caret at the start of row {index}"),
+                || {
+                    let (frame, _) = marked(
+                        &[(&markdown, 40.0)],
+                        ThemeName::SlateDark,
+                        None,
+                        Some(pos(0, 0, row.range.start)),
+                    );
+                    let bars = caret_bars(&frame);
+                    assert_eq!(bars.len(), 1, "one caret: {bars:?}");
+                    near(bars[0], row.x + row.width);
+                },
+            );
+            if index == 0 {
+                continue;
+            }
+            let before = &rows[index - 1];
+            cases.assert(
+                || format!("{name}, the caret at the end of row {}", index - 1),
+                || {
+                    let upstream = estel_ui::prose::nav::Pos {
+                        upstream: true,
+                        ..pos(0, 0, row.range.start)
+                    };
+                    let (frame, _) = marked(
+                        &[(&markdown, 40.0)],
+                        ThemeName::SlateDark,
+                        None,
+                        Some(upstream),
+                    );
+                    let bars = caret_bars(&frame);
+                    assert_eq!(bars.len(), 1, "one caret: {bars:?}");
+                    near(bars[0], before.x);
+                },
+            );
+        }
+
+        // One letter at the start of a row has a fill over its own glyph.
+        for (index, row) in rows.iter().enumerate() {
+            cases.assert(
+                || format!("{name}, the first letter of row {index}"),
+                || {
+                    let first = layout.rows[index].text.chars().next().expect("a letter");
+                    let to = row.range.start + first.len_utf8();
+                    let (frame, _) = select(row.range.start, to);
+                    let found = fills(&frame);
+                    assert_eq!(found.len(), 1, "one fill: {found:?}");
+                    let (left, _, right, _) = found[0];
+                    near(right, row.x + row.width);
+                    assert!(right - left > 2.0, "the letter is filled: {left}..{right}");
+                    let (inside, _) =
+                        glyph_starts_in(layout, &frame, index, &(row.range.start..to));
+                    assert!(
+                        inside.iter().all(|x| *x + 1.0 > left && *x + 1.0 < right),
+                        "the glyph at {inside:?} is in the fill {left}..{right}"
+                    );
+                },
+            );
+        }
+
+        // A selection inside one row, and one over a row's end, cover the
+        // glyphs of their bytes and no others.
+        let word_starts = |row: &estel_ui::prose::frame::RowGeometry| -> Vec<usize> {
+            let mut starts = vec![row.range.start];
+            starts.extend(
+                markdown[row.range.clone()]
+                    .match_indices(' ')
+                    .map(|(at, _)| row.range.start + at + 1)
+                    .filter(|at| *at < row.range.end),
+            );
+            starts
+        };
+        let middle = &rows[1];
+        let words = word_starts(middle);
+        let next = word_starts(&rows[2]);
+        let spans = [
+            ("inside a row", words[1], words[3]),
+            ("over a row end", words[2], next[2]),
+        ];
+        for (what, from, to) in spans {
+            cases.assert(
+                || format!("{name}, a selection {what}, bytes {from}..{to}"),
+                || {
+                    let (frame, layouts) = select(from, to);
+                    let found = fills(&frame);
+                    for (index, row) in frame.rows().iter().enumerate() {
+                        let selected = from..to;
+                        let (inside, outside) =
+                            glyph_starts_in(&layouts[0], &frame, index, &selected);
+                        let ours: Vec<_> = found
+                            .iter()
+                            .filter(|fill| (fill.1 - row.y).abs() < 0.01)
+                            .collect();
+                        let covered = |x: f32| ours.iter().any(|fill| fill.0 <= x && x <= fill.2);
+                        for x in inside {
+                            assert!(
+                                covered(x + 1.0),
+                                "row {index}: the glyph at {x} is not filled: {ours:?}"
+                            );
+                        }
+                        for x in outside {
+                            assert!(
+                                !covered(x + 1.0),
+                                "row {index}: the glyph at {x} is filled: {ours:?}"
+                            );
+                        }
+                        for fill in ours {
+                            assert!(
+                                fill.0 >= row.x - 0.01
+                                    && fill.2 <= row.x + row.width + space + 0.01,
+                                "row {index}: the fill {fill:?} is outside the ink {}..{}",
+                                row.x,
+                                row.x + row.width
+                            );
+                        }
+                    }
+                },
+            );
+        }
+    }
+    cases.finish("a_wrapped_right_to_left_paragraph_is_filled_and_carried_where_its_ink_is");
+}
