@@ -348,3 +348,211 @@ fn a_page_of_scenes_has_all_its_scenes_as_scenes_in_the_default_files() {
     type_text(&mut page, "z");
     assert_eq!(blocks(&page, 0)[0], "h1:zTitle");
 }
+
+fn tall(scenes: usize) -> Vec<(String, String)> {
+    (0..scenes)
+        .map(|scene| {
+            let text: String = (0..40)
+                .map(|n| {
+                    format!(
+                        "Scene {scene} paragraph {n} has words enough for a few rows of the column.\n\n"
+                    )
+                })
+                .collect();
+            (format!("s{scene}.md"), text)
+        })
+        .collect()
+}
+
+fn wheel(page: &mut Page, delta: f32) {
+    use gpui_kit::test::TestWindowExt;
+    page.with_window(|window, cx| {
+        window.scroll(
+            "prose-editor",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.0), gpui_kit::px(delta))),
+            cx,
+        );
+    });
+}
+
+/// The top and bottom of the caret's row on screen, if it is on screen.
+fn head_row(page: &Page) -> Option<(f32, f32)> {
+    let (scene, block, byte) = head(page);
+    page.view.read_with(&page.cx, |window, cx| {
+        window
+            .prose()
+            .read(cx)
+            .rows()
+            .iter()
+            .filter(|row| row.scene == scene && row.block == Some(block))
+            .find(|row| row.range.start <= byte && byte <= row.range.end)
+            .map(|row| (row.y, row.y + row.height))
+    })
+}
+
+#[test]
+fn typing_after_the_wheel_goes_in_at_the_old_place_and_brings_it_back_with_room_below() {
+    let mut page = open(&tall(3));
+    activate(&mut page);
+    key(&mut page, "down down right");
+    let place = head(&page);
+    wheel(&mut page, -6000.0);
+    assert!(head_row(&page).is_none(), "the caret row is far away");
+    type_text(&mut page, "x");
+    assert_eq!(head(&page), (place.0, place.1, place.2 + 1));
+    let (top, bottom) = head_row(&page).expect("the row is in view");
+    let height = 1080.0_f32; // the headless window's height
+    let line = estel_ui::prose::typography::Typography::STANDARD.body_line_height();
+    assert!(
+        top >= 0.0 && bottom <= height - line + 0.5,
+        "{top} {bottom} {height}"
+    );
+}
+
+#[test]
+fn undo_far_from_the_place_scrolls_to_it_first_and_the_next_press_undoes() {
+    let mut page = open(&tall(3));
+    activate(&mut page);
+    type_text(&mut page, "x");
+    wheel(&mut page, -5000.0);
+    let away = super::caret::scroll_top(&page);
+    assert!(head_row(&page).is_none());
+    key(&mut page, "ctrl-z");
+    assert!(
+        blocks(&page, 0)[0].starts_with("p:xScene"),
+        "nothing was undone yet"
+    );
+    assert!(
+        super::caret::scroll_top(&page) < away,
+        "the page went back to the place"
+    );
+    assert!(head_row(&page).is_some());
+    key(&mut page, "ctrl-z");
+    assert!(blocks(&page, 0)[0].starts_with("p:Scene"));
+}
+
+#[test]
+fn cut_puts_the_text_on_the_clipboard_and_one_undo_brings_it_back() {
+    use estel_io::clipboard::MemoryClipboard;
+    use std::rc::Rc;
+    let mut page = open(&files());
+    activate(&mut page);
+    let clipboard = Rc::new(MemoryClipboard::new());
+    let shared = clipboard.clone();
+    page.cx
+        .update(|cx| cx.set_global(estel_ui::ClipboardGlobal(shared)));
+    key(
+        &mut page,
+        "shift-right shift-right shift-right shift-right shift-right",
+    );
+    key(&mut page, "ctrl-x");
+    assert_eq!(clipboard.last().map(|c| c.text).as_deref(), Some("First"));
+    assert_eq!(blocks(&page, 0)[0], "p: paragraph here.");
+    key(&mut page, "ctrl-z");
+    assert_eq!(blocks(&page, 0)[0], "p:First paragraph here.");
+}
+
+#[test]
+fn bold_over_a_selection_toggles_and_one_undo_takes_it_back() {
+    let mut page = open(&files());
+    activate(&mut page);
+    key(
+        &mut page,
+        "shift-right shift-right shift-right shift-right shift-right",
+    );
+    key(&mut page, "ctrl-b ctrl-s");
+    let saved = std::fs::read_to_string(page.folder.path().join("a.md")).unwrap();
+    assert!(saved.starts_with("**First** paragraph here."), "{saved:?}");
+    key(&mut page, "ctrl-b ctrl-s");
+    let saved = std::fs::read_to_string(page.folder.path().join("a.md")).unwrap();
+    assert!(saved.starts_with("First paragraph here."), "{saved:?}");
+    key(&mut page, "ctrl-z ctrl-s");
+    let saved = std::fs::read_to_string(page.folder.path().join("a.md")).unwrap();
+    assert!(saved.starts_with("**First** paragraph here."), "{saved:?}");
+}
+
+fn second_view(page: &mut Page) -> gpui_kit::Entity<ProseView> {
+    use gpui_kit::AppContext;
+    let session = page
+        .view
+        .read_with(&page.cx, |window, _| window.session().clone());
+    let style = page
+        .view
+        .read_with(&page.cx, |window, cx| window.prose().read(cx).style());
+    page.cx.new(|cx| ProseView::new(cx, session, style))
+}
+
+fn place_in(page: &Page, scene: usize, block: usize, byte: usize) -> estel_ui::prose::place::Place {
+    page.view.read_with(&page.cx, |window, cx| {
+        let slots = window.prose().read(cx).page().slots();
+        let doc = slots[scene].doc;
+        let block = window
+            .session()
+            .read(cx)
+            .store()
+            .get(doc)
+            .unwrap()
+            .doc
+            .blocks[block]
+            .id;
+        estel_ui::prose::place::Place {
+            doc,
+            block,
+            byte,
+            affinity: estel_ui::prose::place::Affinity::Downstream,
+        }
+    })
+}
+
+#[test]
+fn a_second_page_carries_its_caret_through_what_the_first_page_does() {
+    use estel_ui::prose::place::Selection;
+    let mut page = open(&files());
+    activate(&mut page);
+    let other = second_view(&mut page);
+    let inside = place_in(&page, 0, 1, 6);
+    let start = place_in(&page, 0, 0, 6);
+    other.update(&mut page.cx, |view, _| {
+        view.set_selection(Some(Selection {
+            anchor: start,
+            head: inside,
+        }))
+    });
+    let read = |page: &Page| other.read_with(&page.cx, |view, _| view.selection().unwrap());
+    // Typing at the start of the first block moves the ends that follow it.
+    type_text(&mut page, "ab");
+    let now = read(&page);
+    assert_eq!((now.anchor.byte, now.head.byte), (8, 6));
+    assert_eq!(now.head.block, inside.block);
+    // Undo and redo are carried the same way.
+    key(&mut page, "ctrl-z");
+    assert_eq!(read(&page).anchor.byte, 6);
+    key(&mut page, "ctrl-y");
+    assert_eq!(read(&page).anchor.byte, 8);
+    // Joining the second block into the first: the end in the gone block goes
+    // to the join point.
+    key(&mut page, "ctrl-down");
+    key(&mut page, "backspace");
+    assert_eq!(blocks(&page, 0).len(), 1);
+    let now = read(&page);
+    assert_eq!(now.head.block, place_in(&page, 0, 0, 0).block);
+    assert_eq!(now.head.byte, "abFirst paragraph here.".len());
+    // The save state is one fact for both.
+    let dirty = page.view.read_with(&page.cx, |window, cx| {
+        let session = window.session().read(cx);
+        session.is_dirty(session.store().ids()[0])
+    });
+    assert!(dirty);
+}
+
+#[test]
+fn the_other_page_does_not_scroll_when_the_first_one_edits() {
+    let mut page = open(&tall(3));
+    activate(&mut page);
+    let other = second_view(&mut page);
+    let before = other.read_with(&page.cx, |view, _| view.page().scroll_top());
+    type_text(&mut page, "hello");
+    key(&mut page, "ctrl-z");
+    let after = other.read_with(&page.cx, |view, _| view.page().scroll_top());
+    assert_eq!(before, after);
+}

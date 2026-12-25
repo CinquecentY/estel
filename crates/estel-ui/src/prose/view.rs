@@ -327,6 +327,12 @@ impl ProseView {
         self.caret.selection
     }
 
+    /// Puts the caret somewhere without laying anything out. For tests.
+    #[doc(hidden)]
+    pub fn set_selection(&mut self, selection: Option<Selection<super::place::Place>>) {
+        self.caret.selection = selection;
+    }
+
     /// The column the caret keeps to for the next move up or down.
     pub fn goal_x(&self) -> Option<f32> {
         self.caret.goal_x

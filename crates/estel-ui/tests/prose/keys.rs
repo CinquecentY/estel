@@ -159,20 +159,106 @@ fn other_keys_do_not_reach_the_page() {
     let mut page: Page = open(&scenes());
     key(&mut page, "right right");
     let before = (ends(&page), head(&page));
-    for typed in [
-        "a",
-        "space",
-        "escape",
-        "ctrl-x",
-        "ctrl-v",
-        "ctrl-k",
-        "ctrl-s",
-        "tab",
-        "enter",
-        "backspace",
-        "delete",
-    ] {
+    for typed in ["a", "space", "escape", "ctrl-v", "ctrl-k", "ctrl-f"] {
         key(&mut page, typed);
         assert_eq!((ends(&page), head(&page)), before, "{typed}");
     }
+}
+
+/// The sixteen keys of the editing contract, each with the action it must
+/// reach first, in the chain from the window down to the page.
+const EDIT_KEYS: [(&str, &str); 16] = [
+    ("enter", "estel::InsertNewline"),
+    ("shift-enter", "estel::InsertSoftBreak"),
+    ("backspace", "estel::DeleteBackward"),
+    ("delete", "estel::DeleteForward"),
+    ("ctrl-backspace", "estel::DeleteWordBackward"),
+    ("ctrl-delete", "estel::DeleteWordForward"),
+    ("tab", "estel::IndentItem"),
+    ("shift-tab", "estel::OutdentItem"),
+    ("ctrl-b", "estel::ToggleBold"),
+    ("ctrl-i", "estel::ToggleItalic"),
+    ("ctrl-shift-x", "estel::ToggleStrike"),
+    ("ctrl-x", "estel::CutSelection"),
+    ("ctrl-z", "estel::Undo"),
+    ("ctrl-y", "estel::Redo"),
+    ("ctrl-shift-z", "estel::Redo"),
+    ("ctrl-s", "estel::SaveAll"),
+];
+
+/// The toolkit's own bindings that the page's keys sit in front of, as the
+/// check found them in the running toolkit.
+const SHADOWED: [&str; 3] = [
+    "ctrl-c: input::Copy",
+    "tab: root::Tab",
+    "shift-tab: root::TabPrev",
+];
+
+#[test]
+fn the_editing_keys_reach_the_page_first_and_the_toolkit_ones_they_shadow_are_known() {
+    let page = open(&scenes());
+    let chain = chain();
+    let mut shadowed: Vec<String> = Vec::new();
+    let mut default_bindings = 0;
+    page.cx.update(|cx| {
+        let keymap = cx.key_bindings();
+        let keymap = keymap.borrow();
+        default_bindings = keymap
+            .bindings()
+            .filter(|binding| !binding.action().name().starts_with("estel::"))
+            .count();
+        for (typed, action) in EDIT_KEYS {
+            let stroke = Keystroke::parse(typed).expect("a key");
+            let (found, _) = keymap.bindings_for_input(&[stroke], &chain);
+            let first = found
+                .first()
+                .unwrap_or_else(|| panic!("{typed} is bound to nothing"));
+            assert_eq!(first.action().name(), action, "{typed}");
+            for other in found.iter().skip(1) {
+                shadowed.push(format!("{typed}: {}", other.action().name()));
+            }
+        }
+        for typed in ["ctrl-a", "ctrl-c"] {
+            let stroke = Keystroke::parse(typed).expect("a key");
+            let (found, _) = keymap.bindings_for_input(&[stroke], &chain);
+            for other in found.iter().skip(1) {
+                shadowed.push(format!("{typed}: {}", other.action().name()));
+            }
+        }
+    });
+    println!("toolkit bindings counted: {default_bindings}");
+    println!("shadowed: {shadowed:?}");
+    shadowed.sort();
+    shadowed.dedup();
+    let mut known: Vec<String> = SHADOWED.iter().map(|s| (*s).to_owned()).collect();
+    known.sort();
+    assert_eq!(shadowed, known);
+}
+
+#[test]
+fn saving_has_its_key_in_the_window_and_the_editing_keys_only_in_the_page() {
+    let page = open(&scenes());
+    let outside = [chain()[0].clone(), chain()[1].clone()];
+    page.cx.update(|cx| {
+        let keymap = cx.key_bindings();
+        let keymap = keymap.borrow();
+        for (typed, action) in EDIT_KEYS {
+            let stroke = Keystroke::parse(typed).expect("a key");
+            let (found, _) = keymap.bindings_for_input(&[stroke], &outside);
+            let ours = found
+                .iter()
+                .any(|binding| binding.action().name() == action);
+            assert_eq!(ours, typed == "ctrl-s", "{typed} outside the page");
+        }
+        for typed in ["escape", "ctrl-v", "ctrl-k", "ctrl-f"] {
+            let stroke = Keystroke::parse(typed).expect("a key");
+            let (found, _) = keymap.bindings_for_input(&[stroke], &chain());
+            assert!(
+                found
+                    .iter()
+                    .all(|binding| !binding.action().name().starts_with("estel::")),
+                "{typed} is still unbound"
+            );
+        }
+    });
 }
