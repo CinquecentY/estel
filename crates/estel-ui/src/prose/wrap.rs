@@ -78,6 +78,9 @@ pub struct Cut {
     /// How wide the row's text is without the spaces at its end. It is the
     /// width the pieces take together.
     pub width: f32,
+    /// How wide the spaces at the end of the row are. Pieces of a row that is
+    /// cut in stretches do not hold them, so this is where to read it.
+    pub hang: f32,
     /// What is drawn, left to right.
     pub pieces: Vec<Piece>,
 }
@@ -611,7 +614,9 @@ fn pieces_of(
             .copied()
             .filter(|&place| range.contains(&drawn.glyphs[place].0))
             .collect();
-        let width = match (within.first(), within.last()) {
+        // Spaces that hang off the piece's end take room there like any
+        // glyph, so the glyphs of every byte of the piece end it.
+        let width = match (within.first(), drawn.places(range.start, range.end).last()) {
             (Some(&first), Some(&last)) => Some(drawn.ink(last, first, shift).end),
             _ => None,
         };
@@ -748,6 +753,7 @@ pub fn rows_of(
             range: 0..0,
             line: line.clone(),
             width: 0.0,
+            hang: 0.0,
             pieces: vec![Piece {
                 range: 0..0,
                 x: 0.0,
@@ -863,10 +869,12 @@ pub fn rows_of(
                     strikes: strikes_in_order(line, range.start, struck),
                 }),
             };
+            let hang = up_to[end] - up_to[without_trailing_spaces(source, from, end)];
             let cut = Cut {
                 range: from..end,
                 line: piece,
                 width,
+                hang,
                 pieces,
             };
             from = end;

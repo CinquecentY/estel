@@ -75,6 +75,9 @@ pub struct VisualRow {
     /// How wide the row's text is, without the spaces at its end: from `x` to
     /// the right edge of the last piece.
     pub width: f32,
+    /// How wide the spaces at the end of the row are, which take room after
+    /// text that runs left to right.
+    pub hang: f32,
     /// The height of the row: the block's line height.
     pub height: f32,
     /// The size of the text of the row's block, which the caret's height and
@@ -316,6 +319,7 @@ fn text_rows(
                 x: column.x + indent,
                 y: rows.len() as f32 * face.line_height,
                 width: cut.width,
+                hang: cut.hang,
                 height: face.line_height,
                 size: face.size,
                 color: face.color,

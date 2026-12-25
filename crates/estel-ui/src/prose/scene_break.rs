@@ -41,6 +41,7 @@ pub(super) fn layout(ctx: &LayoutContext, body: &Face, gap: f32) -> BlockLayout 
         x: ((ctx.column - width) / 2.0).max(0.0),
         y: 0.0,
         width,
+        hang: 0.0,
         height: face.line_height,
         size: face.size,
         color: face.color,

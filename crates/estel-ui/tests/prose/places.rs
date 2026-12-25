@@ -195,7 +195,8 @@ fn check(stretches: &[(&str, bool)], paragraph_rtl: bool, limit: f32) -> Result<
                 })
                 .collect();
             let points =
-                RowPoints::from_pieces(0.0, row.range.clone(), &text[row.range.clone()], pieces);
+                RowPoints::from_pieces(0.0, row.range.clone(), &text[row.range.clone()], pieces)
+                    .with_hang(row.hang);
             let what = format!(
                 "{name}, paragraph rtl {paragraph_rtl}, limit {limit}, row {:?}",
                 row.range
@@ -244,6 +245,24 @@ fn check(stretches: &[(&str, bool)], paragraph_rtl: bool, limit: f32) -> Result<
                     wrong.push(format!(
                         "{what}: the place at the end of the text, byte {shown}, is at {got}, not {}",
                         last.after()
+                    ));
+                }
+                // The place at the end of the row, which is where the caret
+                // of a wrapped row's end is drawn: after the text, and after
+                // the spaces that hang off the end where the text runs left
+                // to right (the spaces of right-to-left text hang off its
+                // left end and take no room there).
+                let hanging = (row.range.end - shown) as f32 * width_of(' ');
+                let want = if last.rtl {
+                    last.after()
+                } else {
+                    last.after() + hanging
+                };
+                let got = points.caret_x(row.range.end, WIDE);
+                if (got - want).abs() > SAME {
+                    wrong.push(format!(
+                        "{what}: the place at the end of the row, byte {}, is at {got}, not {want}",
+                        row.range.end
                     ));
                 }
             }

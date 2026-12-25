@@ -272,6 +272,8 @@ pub struct RowPoints {
     /// Where the text of the row ends: its range without the spaces at the
     /// end.
     text_end: usize,
+    /// How wide the spaces at the end of the row are, when the row says.
+    hang: Option<f32>,
     pieces: Vec<(Range<usize>, GlyphPoints)>,
 }
 
@@ -288,7 +290,15 @@ impl RowPoints {
                 (piece.range.clone(), GlyphPoints::of(piece, own))
             })
             .collect();
-        Self::from_pieces(row.x, row.range.clone(), text, pieces)
+        Self::from_pieces(row.x, row.range.clone(), text, pieces).with_hang(row.hang)
+    }
+
+    /// The row with the room its end spaces take given, which is read from the
+    /// row and not from the pieces, for pieces of a row cut in stretches do not
+    /// hold them.
+    pub fn with_hang(mut self, hang: f32) -> Self {
+        self.hang = Some(hang);
+        self
     }
 
     /// A row from the places of its pieces, which hold `range` of a block
@@ -303,6 +313,7 @@ impl RowPoints {
             x,
             text_end: range.start + text.trim_end_matches(' ').len(),
             range,
+            hang: None,
             pieces,
         }
     }
@@ -332,10 +343,21 @@ impl RowPoints {
                 .is_some_and(|(range, points)| {
                     points.runs_right_to_left_before(self.text_end.saturating_sub(range.start))
                 });
-        let byte = if after_text { self.text_end } else { byte };
+        let (byte, room) = match self.hang {
+            // The spaces take their room after the end of the text, whether
+            // or not a piece holds them: a row cut in stretches has none that
+            // does.
+            Some(hang) if byte > self.text_end && !after_text => {
+                let spaces = self.range.end - self.text_end;
+                let taken = byte - self.text_end;
+                (self.text_end, hang * taken as f32 / spaces as f32)
+            }
+            _ if after_text => (self.text_end, 0.0),
+            _ => (byte, 0.0),
+        };
         let x = self.piece_of(byte).map_or(0.0, |(range, points)| {
             points.caret_x(byte.saturating_sub(range.start))
-        });
+        }) + room;
         (self.x + x).clamp(self.x, right.max(self.x))
     }
 
