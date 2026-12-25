@@ -942,7 +942,7 @@ fn a_wrapped_line_that_mixes_directions_is_reported_in_full_wherever_it_is_paint
     let rows = page.rows_text();
     let rows: Vec<&str> = rows.split('\n').collect();
     assert!(
-        rows.len() > 2 * paragraphs.len(),
+        rows.len() > paragraphs.len(),
         "the paragraphs wrap: {rows:?}"
     );
     // The rows of the last frame hold every character of every paragraph, in

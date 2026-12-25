@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 
 use super::typography::{ParagraphStyle, Typography};
-use super::wrap::{rows_of, text_to_shape};
+use super::wrap::{Piece, rows_of, text_to_shape};
 use crate::theme::{Theme, Token};
 
 /// The family body text is set in.
@@ -59,9 +59,12 @@ pub struct VisualRow {
     /// The bytes of the block's text this row shows. A forced break's `\n`
     /// belongs to no row.
     pub range: Range<usize>,
-    /// The shaped text of the row, starting at x = 0. Characters the shaper
-    /// cannot take as they are (a tab, a line separator) are spaces in it.
-    pub line: Rc<ShapedLine>,
+    /// What is drawn for the row, left to right: one piece of shaped text,
+    /// or more where the row is cut from a line that mixes directions.
+    /// Characters the shaper cannot take as they are (a tab, a line
+    /// separator) are spaces in it. The pieces' ranges are in the block's
+    /// text.
+    pub pieces: Vec<Piece>,
     /// The row's text as the writer wrote it: the bytes of `range`. This is
     /// what the editor reports; `line` is only for drawing.
     pub text: SharedString,
@@ -69,11 +72,9 @@ pub struct VisualRow {
     pub x: f32,
     /// The top of the row, from the top of the block.
     pub y: f32,
-    /// How wide the row's text is, without the spaces at its end.
+    /// How wide the row's text is, without the spaces at its end: from `x` to
+    /// the right edge of the last piece.
     pub width: f32,
-    /// How far left of `x` the row's line has to be drawn so that its first
-    /// glyph is at `x` (see [`super::wrap::Cut::shift`]).
-    pub shift: f32,
     /// The height of the row: the block's line height.
     pub height: f32,
     /// The colour the row's text is set in.
@@ -260,12 +261,18 @@ fn text_rows(
             let range = line.start + cut.range.start..line.start + cut.range.end;
             rows.push(VisualRow {
                 text: SharedString::from(text[range.clone()].to_owned()),
+                pieces: cut
+                    .pieces
+                    .into_iter()
+                    .map(|piece| Piece {
+                        range: line.start + piece.range.start..line.start + piece.range.end,
+                        ..piece
+                    })
+                    .collect(),
                 range,
-                line: Rc::new(cut.line),
                 x: column.x + indent,
                 y: rows.len() as f32 * face.line_height,
                 width: cut.width,
-                shift: cut.shift,
                 height: face.line_height,
                 color: face.color,
             });

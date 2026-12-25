@@ -11,7 +11,7 @@ use std::time::Instant;
 use estel_core::{Block, BlockId, BlockKind, Mark, MarkFlags, grapheme_starts};
 use estel_ui::prose::layout::{BlockLayout, LayoutContext, layout_block};
 use estel_ui::prose::typography::{ParagraphStyle, Typography};
-use estel_ui::prose::wrap::{rows_of, text_to_shape};
+use estel_ui::prose::wrap::{Piece, rows_of, text_to_shape};
 use estel_ui::theme::{Theme, ThemeName};
 use gpui_kit::{ShapedLine, WindowTextSystem};
 
@@ -59,6 +59,19 @@ const FRAGMENTS: &[&str] = &[
     "\u{645}\u{631}\u{62d}\u{628}\u{627} \u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645} \u{643}\u{64a}\u{641} \u{62d}\u{627}\u{644}\u{643}",
     "abc \u{5e9}\u{5dc}\u{5d5}\u{5dd} def \u{645}\u{631}\u{62d}\u{628}\u{627} 123",
     "\u{5d0}\u{5d1}",
+    "\u{61c}",
+    "\u{200e}",
+    "\u{200f}",
+    "\u{202a}",
+    "\u{202b}",
+    "\u{202c}",
+    "\u{202d}",
+    "\u{202e}",
+    "\u{2066}",
+    "\u{2067}",
+    "\u{2068}",
+    "\u{2069}",
+    "\u{61c}text ",
     "-",
     "well-known ",
     "\u{2014}",
@@ -85,9 +98,47 @@ const RIGHT_TO_LEFT_FRAGMENTS: &[&str] = &[
     "\u{645}\u{631}\u{62d}\u{628}\u{627} ",
     "\u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645} ",
     "\u{643}\u{64a}\u{641} \u{62d}\u{627}\u{644}\u{643} ",
+    "\u{5d1}\u{5e9}\u{5e0}\u{5ea} 2024 ",
+    "7 ",
     "  ",
     " ",
     "\n",
+];
+
+/// Text of both directions: English words, Hebrew and Arabic phrases, numbers,
+/// brackets, spaces to start a line with and the characters that set a
+/// direction by themselves.
+const MIXED_FRAGMENTS: &[&str] = &[
+    "The lamp flickered twice ",
+    "before the long corridor went dark, ",
+    "and nobody spoke. ",
+    "alpha beta ",
+    "\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5e2}\u{5d5}\u{5dc}\u{5dd} ",
+    "\u{5d6}\u{5d4} \u{5de}\u{5e9}\u{5e4}\u{5d8} \u{5d0}\u{5e8}\u{5d5}\u{5da} ",
+    "\u{5d1}\u{5e2}\u{5d1}\u{5e8}\u{5d9}\u{5ea} \u{5d1}\u{5e9}\u{5e0}\u{5ea} 2024 ",
+    "\u{645}\u{631}\u{62d}\u{628}\u{627} \u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645} ",
+    "\u{643}\u{64a}\u{641} \u{62d}\u{627}\u{644}\u{643} ",
+    "2024 ",
+    "12,345.67 ",
+    "(\u{5d0}\u{5d1}) ",
+    "\"\u{5e9}\u{5dc}\u{5d5}\u{5dd}\" ",
+    "  ",
+    " ",
+    "\u{a0}",
+    "\u{61c}",
+    "\u{200e}",
+    "\u{200f}",
+    "\u{202b}",
+    "\u{202c}",
+    "\u{2067}",
+    "\u{2069}",
+    "\n",
+];
+
+/// The characters that set the direction of the text around them.
+const BIDI_CONTROLS: [char; 12] = [
+    '\u{61c}', '\u{200e}', '\u{200f}', '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}', '\u{202e}',
+    '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
 ];
 
 const COLUMNS: [f32; 9] = [3.0, 9.0, 14.0, 40.0, 90.0, 180.0, 400.0, 700.0, 6000.0];
@@ -130,6 +181,10 @@ fn right_to_left_document(random: &mut Lcg) -> String {
         '\u{5d0}', '\u{5d1}', '\u{5d2}', '\u{5d3}', '\u{5d4}', '\u{5d5}', '\u{5d6}', '\u{5d7}',
     ];
     let mut text = String::new();
+    // Now and then a line of right-to-left text starts with spaces.
+    if random.next(6) == 0 {
+        text.push_str(["  ", " ", "\u{a0}", "\u{2005}"][random.next(4)]);
+    }
     for _ in 0..1 + random.next(14) {
         if random.next(10) == 0 {
             for _ in 0..30 + random.next(300) {
@@ -142,13 +197,22 @@ fn right_to_left_document(random: &mut Lcg) -> String {
     text
 }
 
-/// The glyphs of a shaped piece with the width each one takes: from where it
-/// is drawn to where the next one is, the first from 0, the last to the end
-/// of the piece (a mark that reaches past it is counted at the end), a glyph
-/// drawn behind the pen taking nothing.
+/// A document of text of both directions.
+fn mixed_document(random: &mut Lcg) -> String {
+    let mut text = String::new();
+    for _ in 0..2 + random.next(16) {
+        text.push_str(MIXED_FRAGMENTS[random.next(MIXED_FRAGMENTS.len())]);
+    }
+    text
+}
+
+/// The glyphs of a shaped line in the order they are drawn with the width
+/// each one takes: from where it is drawn to where the next one is, the first
+/// from 0, the last to the end of the line. The order is the shaper's when
+/// that is the order of the bytes, else from left to right.
 fn advances(piece: &ShapedLine) -> Vec<(usize, f32)> {
     let end = f32::from(piece.width());
-    let glyphs: Vec<(usize, f32)> = piece
+    let mut glyphs: Vec<(usize, f32)> = piece
         .runs
         .iter()
         .flat_map(|run| {
@@ -157,40 +221,64 @@ fn advances(piece: &ShapedLine) -> Vec<(usize, f32)> {
                 .map(|glyph| (glyph.index, f32::from(glyph.position.x).clamp(0.0, end)))
         })
         .collect();
+    if !glyphs.is_sorted_by_key(|glyph| glyph.0) {
+        glyphs.sort_by(|a, b| a.1.total_cmp(&b.1));
+    }
     let mut pen = 0.0_f32;
     let mut taken = Vec::new();
     for (at, &(index, _)) in glyphs.iter().enumerate() {
-        let next = glyphs.get(at + 1).map_or(end, |next| next.1).max(pen);
+        let next = glyphs.get(at + 1).map_or(end, |next| next.1.max(pen));
         taken.push((index, next - pen));
         pen = next;
     }
     taken
 }
 
-/// Whether the character is drawn right to left (Hebrew, Arabic and their
-/// neighbours, presentation forms, and the marks that set a direction).
-fn runs_right_to_left(c: char) -> bool {
-    matches!(c as u32,
-        0x0590..=0x08ff | 0x200f | 0x202b..=0x202e | 0x2067 | 0xfb1d..=0xfdff | 0xfe70..=0xfefe)
+/// What is drawn for a row lies in the column and is drawn once. Every glyph
+/// that is not a hanging space starts between the row's origin and its limit,
+/// and the pieces come one after the other without overlapping. `row_start` is
+/// the byte the row starts at in the coordinates the pieces' ranges are in and
+/// `shown_len` how many of the row's bytes come before its trailing spaces.
+///
+/// `apart` holds the bytes whose glyphs are not held to the column: those the
+/// shaper puts beyond the end of the whole line and the characters that set a
+/// direction, which are drawn with no ink and an offset of their own.
+fn check_pieces(
+    pieces: &[Piece],
+    row_start: usize,
+    shown_len: usize,
+    limit: f32,
+    apart: &[usize],
+) -> Result<(), String> {
+    let mut previous_end = f32::MIN;
+    for piece in pieces {
+        let mut right = f32::MIN;
+        for glyph in piece.line.runs.iter().flat_map(|run| run.glyphs.iter()) {
+            let byte = piece.range.start + glyph.index;
+            if byte >= row_start + shown_len || apart.contains(&byte) {
+                continue;
+            }
+            let x = piece.x + f32::from(glyph.position.x) - piece.shift;
+            if x < -0.01 || x > limit + 0.01 {
+                return Err(format!(
+                    "a glyph of the piece {:?} is drawn at {x}, outside 0 to {limit}",
+                    piece.range
+                ));
+            }
+            right = right.max(x);
+        }
+        if piece.x < previous_end - 0.01 {
+            return Err(format!(
+                "the piece {:?} starts at {} where the one before it reaches {previous_end}",
+                piece.range, piece.x
+            ));
+        }
+        if right > f32::MIN {
+            previous_end = piece.x.max(right);
+        }
+    }
+    Ok(())
 }
-
-/// What is known to go wrong when a line mixes right-to-left text with other
-/// content and wraps across it: the pieces of the line then hold gaps that
-/// belong to other rows, and some of the glyphs are drawn outside the column.
-/// Only the painting is wrong there; the rows still tile the text. The number
-/// of rows that do this in the generated set is held to what it was when it
-/// was counted, so the limit cannot grow without a test failing.
-#[derive(Default)]
-struct Mixed {
-    rows: usize,
-    over_the_limit: usize,
-    /// The same count for rows painted with the positions of the whole line.
-    over_the_limit_unshifted: usize,
-}
-
-/// The most rows of the generated set that may be drawn partly outside the
-/// column, all of them in lines that mix directions.
-const MIXED_ROWS_OVER_THE_LIMIT: usize = 359;
 
 fn check(
     layout: &BlockLayout,
@@ -198,7 +286,6 @@ fn check(
     style: ParagraphStyle,
     kind: BlockKind,
     column: f32,
-    mixed: &mut Mixed,
 ) -> Result<(), String> {
     let t = Typography::STANDARD;
     let mut at = 0;
@@ -243,7 +330,9 @@ fn check(
                     row.range.end
                 ));
             }
-            if row.line.len() != row.range.len() || row.line.text.len() != row.range.len() {
+            if row.pieces.iter().any(|piece| {
+                piece.line.len() != piece.range.len() || piece.line.text.len() != piece.range.len()
+            }) {
                 return Err(format!(
                     "a row's text has another length than its range {:?}",
                     row.range
@@ -272,62 +361,6 @@ fn check(
             if !first_limit_applies && matches!(kind, BlockKind::Paragraph) && row.x != 0.0 {
                 return Err(format!("a row of a paragraph starts at {}", row.x));
             }
-            // What is drawn lies inside the limit: every glyph that is not a
-            // hanging space starts between the row's origin and its limit.
-            // This holds for text in one direction. Where right-to-left
-            // letters share a line with anything else (other text, marks that
-            // take the direction around them, or spaces before the first
-            // letter) a cut can fall inside a run that is drawn the other way
-            // round, and the pieces of the whole line then hold gaps that
-            // belong to other rows.
-            let source_text = &text[line.clone()];
-            let one_direction = !source_text.chars().any(runs_right_to_left)
-                || (!source_text.starts_with(' ')
-                    && source_text
-                        .chars()
-                        .all(|c| c == ' ' || (runs_right_to_left(c) && c != '\u{200f}')));
-            let shown_len = text[row.range.clone()].trim_end_matches(' ').len();
-            if one_direction && !single {
-                for glyph in row.line.runs.iter().flat_map(|run| run.glyphs.iter()) {
-                    if glyph.index >= shown_len {
-                        continue;
-                    }
-                    let x = f32::from(glyph.position.x) - row.shift;
-                    if x < -0.01 || x > limit + 0.01 {
-                        return Err(format!(
-                            "a glyph of {:?} is drawn at {x}, outside 0 to {limit}",
-                            row.range
-                        ));
-                    }
-                }
-            }
-            if !one_direction && !single {
-                // Painting the row from the left-most of its glyphs never
-                // draws anything where it was not drawn before: no glyph that
-                // was inside the column is pushed out of it.
-                let starts: Vec<f32> = row
-                    .line
-                    .runs
-                    .iter()
-                    .flat_map(|run| run.glyphs.iter())
-                    .filter(|glyph| glyph.index < shown_len)
-                    .map(|glyph| f32::from(glyph.position.x))
-                    .collect();
-                let outside = |shift: f32| {
-                    starts
-                        .iter()
-                        .any(|&x| x - shift < -0.01 || x - shift > limit + 0.01)
-                };
-                if row.shift < 0.0 || (!outside(0.0) && outside(row.shift)) {
-                    return Err(format!(
-                        "a row of {:?} was moved out of the column",
-                        row.range
-                    ));
-                }
-                mixed.rows += 1;
-                mixed.over_the_limit += usize::from(outside(row.shift));
-                mixed.over_the_limit_unshifted += usize::from(outside(0.0));
-            }
             position = row.range.end;
         }
     }
@@ -353,10 +386,11 @@ fn pushes(line: &ShapedLine) -> Vec<f32> {
 /// that hang), and the rows together are as wide as the line. This holds for
 /// text drawn against the order of its bytes, which a piece cut from the line
 /// cannot show.
-fn check_cuts(system: &WindowTextSystem, line: &str, limit: f32) -> Result<(), String> {
+fn check_cuts(system: &WindowTextSystem, line: &str, limit: f32) -> Result<usize, String> {
     let shaped = body_line(system, &text_to_shape(line));
     let pushes = pushes(&shaped);
     let rows = rows_of(&shaped, line, limit, limit);
+    let apart_rows = check_what_is_drawn(&shaped, line, limit, &rows)?;
     let mut total = 0.0;
     for row in &rows {
         let all: f32 = pushes[row.range.clone()].iter().sum();
@@ -379,7 +413,133 @@ fn check_cuts(system: &WindowTextSystem, line: &str, limit: f32) -> Result<(), S
             shaped.width()
         ));
     }
-    Ok(())
+    Ok(apart_rows)
+}
+
+/// What is drawn for each row of one line, worked out from the glyphs of the
+/// whole shaped line.
+///
+/// In every row the pieces hold exactly the glyphs of the row's bytes (the
+/// spaces that hang aside), each once. In a line drawn in the order of its
+/// bytes a row is one piece whose glyphs are where they were in the whole
+/// line, less the row's start; this holds where several glyphs share one
+/// cluster too. In a line that is not, every glyph of every row that has more
+/// than one grapheme lies in the column, and the pieces do not overlap; the
+/// exception is a row with a byte whose glyphs lie apart on the line, with
+/// the glyphs of other bytes between them, which cannot be cut out by bytes.
+fn check_what_is_drawn(
+    whole: &ShapedLine,
+    line: &str,
+    limit: f32,
+    rows: &[estel_ui::prose::wrap::Cut],
+) -> Result<usize, String> {
+    let mut apart_rows = 0;
+    let drawn: Vec<(usize, f32)> = whole
+        .runs
+        .iter()
+        .flat_map(|run| run.glyphs.iter())
+        .map(|glyph| (glyph.index, f32::from(glyph.position.x)))
+        .collect();
+    let in_byte_order = drawn.windows(2).all(|pair| pair[0].0 <= pair[1].0);
+    let graphemes = grapheme_starts(line);
+    let not_held: Vec<usize> = drawn
+        .iter()
+        .filter(|&&(_, x)| x > f32::from(whole.width()) + 0.01)
+        .map(|&(index, _)| index)
+        .chain(
+            line.char_indices()
+                .filter(|(_, c)| BIDI_CONTROLS.contains(c))
+                .map(|(at, _)| at),
+        )
+        .collect();
+    let mut left_to_right = drawn.clone();
+    left_to_right.sort_by(|a, b| a.1.total_cmp(&b.1));
+    for row in rows {
+        let (start, end) = (row.range.start, row.range.end);
+        let shown = start + line[start..end].trim_end_matches(' ').len();
+        // The glyphs of the row's shown bytes, in the order they are drawn.
+        let held: Vec<(usize, f32)> = drawn
+            .iter()
+            .copied()
+            .filter(|&(index, _)| index >= start && index < shown)
+            .collect();
+        let mut got: Vec<usize> = row
+            .pieces
+            .iter()
+            .flat_map(|piece| {
+                piece
+                    .line
+                    .runs
+                    .iter()
+                    .flat_map(|run| run.glyphs.iter())
+                    .map(|glyph| piece.range.start + glyph.index)
+            })
+            .filter(|&index| index < shown)
+            .collect();
+        let mut want: Vec<usize> = held.iter().map(|&(index, _)| index).collect();
+        got.sort_unstable();
+        want.sort_unstable();
+        if got != want {
+            return Err(format!(
+                "the pieces of the row {:?} hold the glyphs of {got:?}, the row's are {want:?}",
+                row.range
+            ));
+        }
+        if in_byte_order {
+            // The row's own glyphs against the whole line's.
+            let all: Vec<f32> = drawn
+                .iter()
+                .filter(|&&(index, _)| index >= start && index < end)
+                .map(|&(_, x)| x)
+                .collect();
+            // The first row keeps the whole line's positions; each row after
+            // it starts at where its first glyph was.
+            let base = if start == 0 {
+                0.0
+            } else {
+                all.first().copied().unwrap_or(0.0)
+            };
+            let own: Vec<f32> = row
+                .line
+                .runs
+                .iter()
+                .flat_map(|run| run.glyphs.iter())
+                .map(|glyph| f32::from(glyph.position.x))
+                .collect();
+            if own.len() != all.len() || row.pieces.len() != 1 {
+                return Err(format!("the row {:?} lost glyphs", row.range));
+            }
+            let single = !graphemes.iter().any(|&g| g > start && g < end);
+            if !single {
+                check_pieces(&row.pieces, start, shown - start, limit, &not_held)?;
+            }
+            for (own, whole) in own.iter().zip(&all) {
+                if (own - (whole - base)).abs() > 0.05 {
+                    return Err(format!(
+                        "a glyph of the row {:?} is at {own}, the whole line has it at {whole} \
+                         with the row starting at {base}",
+                        row.range
+                    ));
+                }
+            }
+        } else {
+            let single = !graphemes.iter().any(|&g| g > start && g < end);
+            let apart = held.iter().any(|&(byte, _)| {
+                let places: Vec<usize> = left_to_right
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, glyph)| glyph.0 == byte)
+                    .map(|(place, _)| place)
+                    .collect();
+                places[places.len() - 1] - places[0] + 1 != places.len()
+            });
+            apart_rows += usize::from(apart);
+            if !single && !apart {
+                check_pieces(&row.pieces, start, shown - start, limit, &not_held)?;
+            }
+        }
+    }
+    Ok(apart_rows)
 }
 
 /// A row is as full as it can be: it ends at the last place the line may be
@@ -484,12 +644,16 @@ fn generated_text_always_wraps_into_rows_that_tile_fit_and_cut_at_graphemes() {
     let mut documents = 0;
     let mut rows = 0;
     let mut marked_rows = 0;
-    let mut mixed = Mixed::default();
+    let mut pieced_rows = 0;
+    let mut apart_rows = 0;
+    let mut seen = std::collections::BTreeSet::new();
     for seed in SEEDS {
         let mut random = Lcg(seed);
         for n in 0..DOCUMENTS_PER_SEED {
             let text = if n % 5 == 4 {
                 right_to_left_document(&mut random)
+            } else if n % 5 == 3 {
+                mixed_document(&mut random)
             } else {
                 document(&mut random)
             };
@@ -505,7 +669,7 @@ fn generated_text_always_wraps_into_rows_that_tile_fit_and_cut_at_graphemes() {
                 "seed {seed}, document {n}: kind {kind:?}, style {style:?}, column {column}, text {text:?}"
             );
             let layout = lay_out(&system, &theme, &block, style, column, &context);
-            if let Err(wrong) = check(&layout, &text, style, kind, column, &mut mixed) {
+            if let Err(wrong) = check(&layout, &text, style, kind, column) {
                 panic!("{context}: {wrong}");
             }
             // The same text again with bold and italic marks that start and end
@@ -515,36 +679,42 @@ fn generated_text_always_wraps_into_rows_that_tile_fit_and_cut_at_graphemes() {
                 block.set_text(text.clone(), marks.clone());
                 let context = format!("{context}, marks {marks:?}");
                 let marked = lay_out(&system, &theme, &block, style, column, &context);
-                if let Err(wrong) = check(&marked, &text, style, kind, column, &mut mixed) {
+                if let Err(wrong) = check(&marked, &text, style, kind, column) {
                     panic!("{context}: {wrong}");
                 }
                 marked_rows += marked.rows.len();
             }
             for line in text.split('\n').filter(|line| !line.is_empty()) {
-                if let Err(wrong) = check_cuts(&system, line, column) {
-                    panic!("seed {seed}, document {n}: {wrong}; column {column}, line {line:?}");
+                match check_cuts(&system, line, column) {
+                    Ok(apart) => apart_rows += apart,
+                    Err(wrong) => {
+                        panic!("seed {seed}, document {n}: {wrong}; column {column}, line {line:?}")
+                    }
                 }
             }
             documents += 1;
             rows += layout.rows.len();
+            pieced_rows += layout
+                .rows
+                .iter()
+                .filter(|row| row.pieces.len() > 1)
+                .count();
+            seen.extend(text.chars().filter(|c| BIDI_CONTROLS.contains(c)));
         }
     }
     println!(
         "{documents} generated documents, {rows} rows, {marked_rows} rows again with marks, \
-         {} rows of mixed directions of which {} are drawn outside the column ({} without the \
-         shift), {:?}",
-        mixed.rows,
-        mixed.over_the_limit,
-        mixed.over_the_limit_unshifted,
+         {pieced_rows} rows drawn in more than one piece, {apart_rows} rows with glyphs of one \
+         byte lying apart, {:?}",
         started.elapsed()
     );
-    assert!(
-        mixed.over_the_limit <= mixed.over_the_limit_unshifted,
-        "the shift draws more rows outside the column than before it"
-    );
-    assert!(
-        mixed.over_the_limit <= MIXED_ROWS_OVER_THE_LIMIT,
-        "{} rows of mixed directions are drawn outside the column, it was {MIXED_ROWS_OVER_THE_LIMIT}",
-        mixed.over_the_limit
-    );
+    // The generator reaches what it is meant to: every character that sets a
+    // direction by itself, and rows cut from lines of mixed directions.
+    for control in BIDI_CONTROLS {
+        assert!(
+            seen.contains(&control),
+            "no generated text holds {control:?}"
+        );
+    }
+    assert!(pieced_rows > 0, "no row was drawn in more than one piece");
 }

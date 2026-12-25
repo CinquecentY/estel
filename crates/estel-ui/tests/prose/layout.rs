@@ -53,7 +53,12 @@ fn font_id(system: &WindowTextSystem, family: &str, weight: f32, italic: bool) -
 
 /// The font ids of every run of a row's line.
 fn fonts_of(row: &estel_ui::prose::layout::VisualRow) -> Vec<FontId> {
-    row.line.runs.iter().map(|run| run.font_id).collect()
+    row.pieces[0]
+        .line
+        .runs
+        .iter()
+        .map(|run| run.font_id)
+        .collect()
 }
 
 #[test]
@@ -65,7 +70,7 @@ fn a_paragraph_is_merriweather_400_at_16_5_with_a_line_height_of_28_875() {
         fonts_of(row),
         [font_id(&system, "Merriweather", 400.0, false)]
     );
-    near(f32::from(row.line.font_size), 16.5);
+    near(f32::from(row.pieces[0].line.font_size), 16.5);
     near(row.height, 28.875);
     near(layout.content_height, 28.875);
     near(layout.margin_top, 0.0);
@@ -100,7 +105,7 @@ fn headings_are_bold_at_24_20_and_17_5_with_their_line_heights_and_margins() {
             [font_id(&system, "Merriweather", 700.0, false)],
             "{markdown}"
         );
-        near(f32::from(row.line.font_size), size);
+        near(f32::from(row.pieces[0].line.font_size), size);
         near(row.height, line);
         near(layout.margin_top, above);
         near(layout.margin_bottom, below);
@@ -131,7 +136,7 @@ fn a_quote_is_italic_16_with_a_line_height_of_27_2_and_text_from_18() {
         fonts_of(row),
         [font_id(&system, "Merriweather", 400.0, true)]
     );
-    near(f32::from(row.line.font_size), 16.0);
+    near(f32::from(row.pieces[0].line.font_size), 16.0);
     near(row.height, 27.2);
     near(row.x, 18.0);
     near(layout.margin_bottom, 14.025);
@@ -195,7 +200,11 @@ fn a_raw_block_is_jetbrains_mono_13_5_and_keeps_its_lines_and_spaces() {
     let blocks = blocks_of("```\nfn main() {\n    let x = 1;\n}\n```\n");
     let layout = layout_in(&system, &blocks[0], ParagraphStyle::WebSerialBlock, COLUMN);
     assert_eq!(layout.kind, RowKind::Raw);
-    let texts: Vec<&str> = layout.rows.iter().map(|row| &*row.line.text).collect();
+    let texts: Vec<&str> = layout
+        .rows
+        .iter()
+        .map(|row| &*row.pieces[0].line.text)
+        .collect();
     assert_eq!(
         texts,
         ["```", "fn main() {", "    let x = 1;", "}", "```"],
@@ -206,7 +215,7 @@ fn a_raw_block_is_jetbrains_mono_13_5_and_keeps_its_lines_and_spaces() {
             fonts_of(row),
             [font_id(&system, "JetBrains Mono", 400.0, false)]
         );
-        near(f32::from(row.line.font_size), 13.5);
+        near(f32::from(row.pieces[0].line.font_size), 13.5);
         near(row.height, 23.625);
     }
     near(layout.margin_bottom, 14.025);
@@ -218,7 +227,7 @@ fn a_heading_deeper_than_three_shows_as_its_source() {
     let blocks = blocks_of("#### Four\n");
     let layout = layout_in(&system, &blocks[0], ParagraphStyle::WebSerialBlock, COLUMN);
     assert_eq!(layout.kind, RowKind::Raw);
-    assert_eq!(&*layout.rows[0].line.text, "#### Four");
+    assert_eq!(&*layout.rows[0].pieces[0].line.text, "#### Four");
 }
 
 #[test]
@@ -228,7 +237,7 @@ fn the_scene_break_is_three_asterisks_centred_and_muted() {
     let layout = layout_in(&system, &blocks[1], ParagraphStyle::WebSerialBlock, COLUMN);
     assert_eq!(layout.kind, RowKind::SceneBreak);
     let row = &layout.rows[0];
-    assert_eq!(&*row.line.text, "* * *");
+    assert_eq!(&*row.pieces[0].line.text, "* * *");
     near(row.height, 28.875);
     near(row.x * 2.0 + row.width, COLUMN);
     near(layout.margin_bottom, 14.025);
@@ -266,7 +275,7 @@ fn a_mark_that_crosses_a_row_cut_keeps_its_style_on_both_rows() {
         "a row inside the mark is all bold"
     );
     assert!(
-        layout.rows[0]
+        layout.rows[0].pieces[0]
             .line
             .runs
             .iter()
@@ -310,7 +319,7 @@ fn the_rows_and_the_removed_line_ends_reproduce_the_text() {
                 }
                 rebuilt.push_str(&text[row.range.clone()]);
                 assert_eq!(
-                    row.line.text.len(),
+                    row.pieces[0].line.text.len(),
                     row.range.len(),
                     "a row's text has the length of its bytes in {text:?} at {column}"
                 );
@@ -334,7 +343,7 @@ fn a_tab_is_one_space_and_keeps_every_offset() {
     let layout = layout_in(&system, &block, ParagraphStyle::WebSerialBlock, COLUMN);
     assert_eq!(layout.rows.len(), 1);
     assert_eq!(layout.rows[0].range, 0..5);
-    assert_eq!(&*layout.rows[0].line.text, "a b c");
+    assert_eq!(&*layout.rows[0].pieces[0].line.text, "a b c");
 }
 
 #[test]
@@ -376,12 +385,12 @@ fn a_mark_that_is_not_on_character_boundaries_is_not_trusted() {
         }],
     );
     let layout = layout_in(&system, &block, ParagraphStyle::WebSerialBlock, COLUMN);
-    let total: usize = layout.rows[0]
+    let total: usize = layout.rows[0].pieces[0]
         .line
         .runs
         .iter()
         .map(|run| run.glyphs.len())
         .sum();
     assert!(total > 0);
-    assert_eq!(&*layout.rows[0].line.text, "caf\u{e9} au lait");
+    assert_eq!(&*layout.rows[0].pieces[0].line.text, "caf\u{e9} au lait");
 }

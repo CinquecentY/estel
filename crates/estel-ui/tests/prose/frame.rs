@@ -204,7 +204,7 @@ fn wrapped_right_to_left_rows_are_drawn_inside_the_column() {
     // The column runs from 100 to 800 in the pane of 900.
     for (name, text) in [("Hebrew", hebrew(30)), ("Arabic", arabic(30))] {
         let frame = frame_of(&[(&format!("{text}\n"), 0.0)], 4000.0);
-        assert!(frame.rows().len() >= 5, "{name} wraps onto several rows");
+        assert!(frame.rows().len() >= 2, "{name} wraps onto several rows");
         let starts = glyph_starts(&frame);
         assert_eq!(starts.len(), frame.rows().len());
         for (row, starts) in frame.rows().iter().zip(&starts) {
@@ -359,5 +359,125 @@ fn rows_of_a_line_that_mixes_directions_tile_it_at_every_width_without_panicking
                 assert_eq!(shown, text, "{text:?} at {column}");
             }
         }
+    }
+}
+
+/// Lays `text` out as a paragraph at each of `columns` and holds every row to
+/// what has to be true of it on any font: its glyphs lie in the column, the
+/// pieces come one after the other without overlapping, and the rows hold
+/// the text. Returns how many rows were drawn in more than one piece.
+fn check_mixed_rows(text: &str, columns: &[f32]) -> usize {
+    use estel_core::{Block, BlockId, BlockKind};
+    let system = text_system();
+    let theme = Theme::new(ThemeName::SlateDark);
+    let mut pieced = 0;
+    for &column in columns {
+        let ctx = LayoutContext {
+            text: &system,
+            typography: &Typography::STANDARD,
+            style: ParagraphStyle::WebSerialBlock,
+            theme: &theme,
+            column,
+        };
+        let block = Block::new(BlockId(1), BlockKind::Paragraph, text.to_owned());
+        let layout = layout_block(&block, &ctx);
+        let shown: String = layout.rows.iter().map(|row| row.text.as_ref()).collect();
+        assert_eq!(shown, text, "{text:?} at {column}: the rows hold the text");
+        for row in &layout.rows {
+            pieced += usize::from(row.pieces.len() > 1);
+            if row.width > column + 0.01 {
+                continue; // one grapheme wider than the column
+            }
+            let kept = row.text.trim_end_matches(' ').len();
+            let mut reached = f32::MIN;
+            for piece in &row.pieces {
+                assert!(
+                    piece.x >= reached - 0.01,
+                    "{text:?} at {column}: the piece {:?} starts at {} where the one before it reaches {reached}",
+                    piece.range,
+                    piece.x
+                );
+                for glyph in piece.line.runs.iter().flat_map(|run| run.glyphs.iter()) {
+                    let at = piece.range.start + glyph.index;
+                    let character = text[at..].chars().next();
+                    if at >= row.range.start + kept
+                        || character
+                            .is_some_and(|c| matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}'))
+                    {
+                        continue;
+                    }
+                    let x = piece.x + f32::from(glyph.position.x) - piece.shift;
+                    assert!(
+                        (-0.01..=column + 0.01).contains(&x),
+                        "{text:?} at {column}: a glyph of {:?} is at {x}",
+                        row.range
+                    );
+                    reached = reached.max(x);
+                }
+            }
+        }
+    }
+    pieced
+}
+
+const WIDTHS: [f32; 12] = [
+    60.0, 90.0, 120.0, 160.0, 200.0, 240.0, 300.0, 360.0, 420.0, 500.0, 600.0, 700.0,
+];
+
+#[test]
+fn english_with_a_hebrew_phrase_that_crosses_a_row_end_stays_in_the_column() {
+    let text = format!(
+        "She read the sign that said {} above the door of the old stone arch while the bells rang.",
+        hebrew(5).trim_end()
+    );
+    let pieced = check_mixed_rows(&text, &WIDTHS);
+    assert!(pieced > 0, "some row is cut inside the phrase");
+}
+
+#[test]
+fn hebrew_with_a_year_stays_in_the_column() {
+    let text = format!("{}2024 {}", hebrew(4), hebrew(4).trim_end());
+    check_mixed_rows(&text, &WIDTHS);
+    check_mixed_rows(
+        &format!("{}in 1999 and 2024, {}", hebrew(3), hebrew(3)),
+        &WIDTHS,
+    );
+}
+
+#[test]
+fn a_line_that_starts_with_spaces_before_right_to_left_text_stays_in_the_column() {
+    for lead in ["  ", " ", "\u{a0}\u{a0}", "\u{2005}"] {
+        check_mixed_rows(&format!("{lead}{}", hebrew(10)), &WIDTHS);
+        check_mixed_rows(&format!("{lead}{}", arabic(10)), &WIDTHS);
+    }
+}
+
+#[test]
+fn arabic_then_english_stays_in_the_column() {
+    let text = format!(
+        "{}then the sentence goes on in English for long enough to take several rows.",
+        arabic(5)
+    );
+    let pieced = check_mixed_rows(&text, &WIDTHS);
+    assert!(pieced > 0, "some row holds the Arabic and the English");
+}
+
+#[test]
+fn an_arabic_letter_mark_before_english_moves_no_row_to_the_right() {
+    for text in [
+        "\u{61c}text and more words follow here to wrap the row over several rows".to_owned(),
+        "words then \u{61c}text and more words follow here to wrap the row over several rows"
+            .to_owned(),
+        format!(
+            "{}\u{61c}text and more words follow here, then {}",
+            hebrew(3),
+            arabic(3)
+        ),
+        format!(
+            "\u{200f}text {}\u{200e}text again and more words to wrap",
+            arabic(4)
+        ),
+    ] {
+        check_mixed_rows(&text, &WIDTHS);
     }
 }

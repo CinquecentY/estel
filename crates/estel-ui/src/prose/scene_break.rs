@@ -10,6 +10,7 @@ use std::rc::Rc;
 use gpui_kit::WindowTextSystem;
 
 use super::layout::{BlockLayout, Face, LayoutContext, RowKind, VisualRow, finish, token_colour};
+use super::wrap::Piece;
 use crate::theme::Token;
 
 /// What is drawn.
@@ -29,10 +30,14 @@ pub(super) fn layout(ctx: &LayoutContext, body: &Face, gap: f32) -> BlockLayout 
         x: ((ctx.column - width) / 2.0).max(0.0),
         y: 0.0,
         width,
-        shift: 0.0,
         height: face.line_height,
         color: face.color,
-        line: Rc::new(line),
+        pieces: vec![Piece {
+            range: 0..0,
+            x: 0.0,
+            shift: 0.0,
+            line: Rc::new(line),
+        }],
     };
     finish(RowKind::SceneBreak, vec![row], face.line_height, 0.0, gap)
 }

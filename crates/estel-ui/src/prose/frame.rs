@@ -188,12 +188,14 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
                     color: row.color,
                 });
                 self.frame.texts.push(row.text.clone());
-                self.frame.items.push(PaintItem::Text {
-                    line: row.line.clone(),
-                    x: left + row.x - row.shift,
-                    y,
-                    line_height: row.height,
-                });
+                for piece in &row.pieces {
+                    self.frame.items.push(PaintItem::Text {
+                        line: piece.line.clone(),
+                        x: left + row.x + piece.x - piece.shift,
+                        y,
+                        line_height: row.height,
+                    });
+                }
             }
         }
     }
