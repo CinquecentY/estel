@@ -84,7 +84,8 @@
 use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use estel_core::edit::{self, Change, Cursor, Edit, Point, Selection};
+use estel_core::edit::{self, Change, Cursor, DashFact, Edit, Point, Selection, Typing, type_char};
+use estel_core::paste::{self, PasteSource, Tidy};
 use estel_core::{Block, BlockId, BlockKind, MarkFlags, SceneDoc, grapheme_starts};
 
 /// How many documents needed each of the entries 6 to 11.
@@ -225,6 +226,99 @@ const TYPED: [&str; 39] = [
     "|",
 ];
 
+/// Text typed one character at a time to meet every conversion: quotes, dashes
+/// (and the third dash), dots, the forms of a block and of a mark, with the
+/// spaces and words around them.
+const CONVERTING: [&str; 43] = [
+    "He said \"hi\" and left",
+    "it's the writer's",
+    "'quoted' words",
+    "\"",
+    "'",
+    "(\"x\")",
+    "a--b",
+    "a---",
+    "a----",
+    "--",
+    "---",
+    "-- ",
+    "a -- b",
+    "wait...",
+    "...",
+    "a . . . b",
+    "# ",
+    "## title",
+    "### ",
+    "> ",
+    "> quote",
+    "- ",
+    "* ",
+    "+ ",
+    "1. ",
+    "2) ",
+    "- item",
+    "***",
+    "___",
+    "*a* b",
+    "**bold** text",
+    "~~gone~~ text",
+    "_it_ x",
+    "a **b** c",
+    "**a",
+    "`code` x",
+    "*",
+    "**",
+    "# \"Head\" -- ok",
+    "- 'a'... b",
+    "\\* not",
+    "\u{1f44d}\"",
+    "e\u{301}'",
+];
+
+/// Plain text a writer pastes.
+const PASTED: [&str; 24] = [
+    "one line",
+    "two\nlines",
+    "a\r\nb\r\n\r\nc",
+    "  indented\tx\t",
+    "He said \"hi\" and it's 'ok' -- fine...",
+    "***",
+    "---",
+    "- not a list\n- really",
+    "# not a heading",
+    "tab\tinside",
+    "\u{1}ctrl\u{7f}",
+    "\n\n\n",
+    "   ",
+    "x\u{2028}y\u{2029}z",
+    "\u{e9}moji \u{1f44d} e\u{301}",
+    "'90s",
+    "1. one\n2. two",
+    "> quoted",
+    "text with | pipes |",
+    "Wait... what--no",
+    "a\n\n\n\nb",
+    "line\u{85}next\u{b}more",
+    "**bold** *it* ~~x~~",
+    "\"",
+];
+
+/// Pasted text that holds Markdown the editor keeps as source text.
+const PASTED_SOURCE: [&str; 12] = [
+    "```\ncode\n```",
+    "```rust\nfn main() {}\n```",
+    "~~~\nx\n~~~",
+    "```\nunclosed",
+    "| a | b |\n|---|---|\n| 1 | 2 |",
+    "text\n\n```\ncode\n```\n\nmore",
+    "````\n```\ninner\n```\n````",
+    "| h |\n|---|",
+    "```\n\n\n```",
+    "    indented code",
+    "intro\n```\na\tb\u{1}\n```\n| x | y |\n| - | - |",
+    "```\n\"q\" -- 'z'...\n```",
+];
+
 fn document(rng: &mut Rng, wide: bool) -> String {
     let mut text = rng.pick(&HEAD).to_owned();
     let count = 1 + rng.below(7);
@@ -249,6 +343,12 @@ fn document(rng: &mut Rng, wide: bool) -> String {
 struct Writer {
     /// Whether the step that puts marks on parts of one word is drawn.
     wide: bool,
+    /// Whether the steps that type for conversions and paste are drawn.
+    typed: bool,
+    /// The em dash the last typed character made, while it stands.
+    dash: Option<DashFact>,
+    /// The marks the next typed text carries, set by an inline form.
+    pending: Option<MarkFlags>,
     blocks: Vec<Block>,
     selection: Selection,
     done: Vec<Change>,
@@ -320,8 +420,98 @@ impl Writer {
         }
     }
 
+    /// One character typed the way the page types it: the edits it gives, each
+    /// one step of the history. Returns how many edits there were.
+    fn type_one(&mut self, c: char, smart: bool, rng: &mut Rng) -> Result<usize, String> {
+        let typing = Typing {
+            smart,
+            dash: self.dash,
+        };
+        let armed = [None, None, Some(MarkFlags::BOLD), Some(MarkFlags::NONE)][rng.below(4)];
+        let flags = self.pending.or(armed);
+        let Some(typed) = type_char(&self.blocks, self.selection, c, flags, &typing) else {
+            return Ok(0);
+        };
+        let count = typed.edits.len();
+        self.dash = typed.dash;
+        self.pending = typed.pending;
+        for edit in typed.edits {
+            self.apply(edit, true)?;
+        }
+        Ok(count)
+    }
+
+    /// Several characters typed one after the other.
+    fn type_text(&mut self, text: &str, rng: &mut Rng) -> Result<(), String> {
+        let smart = rng.below(6) != 0;
+        for c in text.chars() {
+            self.type_one(c, smart, rng)?;
+        }
+        Ok(())
+    }
+
+    /// One character typed, then taken back by undo: the blocks and the
+    /// selection are what they were before it.
+    fn type_and_take_back(&mut self, text: &str, rng: &mut Rng) -> Result<(), String> {
+        let smart = rng.below(6) != 0;
+        let mut chars = text.chars();
+        let Some(last) = chars.next_back() else {
+            return Ok(());
+        };
+        for c in chars {
+            self.type_one(c, smart, rng)?;
+        }
+        let (blocks, selection) = (self.blocks.clone(), self.selection);
+        let count = self.type_one(last, smart, rng)?;
+        for _ in 0..count {
+            let change = self.done.pop().expect("the edits just made");
+            change
+                .unapply(&mut self.blocks)
+                .map_err(|_| "undo did not find the blocks of a typed character".to_owned())?;
+            self.undone.push(change);
+        }
+        self.dash = None;
+        self.pending = None;
+        if self.blocks != blocks {
+            return Err(format!(
+                "undo after typing {last:?} did not give back the blocks; {}",
+                self.log
+            ));
+        }
+        self.selection = selection;
+        Ok(())
+    }
+
+    /// Plain text put in at the selection, tidied or not.
+    fn paste_text(&mut self, text: &str, tidy: bool) -> Result<(), String> {
+        let tidy = if tidy {
+            Tidy::On {
+                before: edit::char_before(&self.blocks, self.selection.start()),
+            }
+        } else {
+            Tidy::Off
+        };
+        let pasted = paste::blocks(PasteSource::Plain(text), tidy);
+        if pasted.is_empty() {
+            return Ok(());
+        }
+        let verbatim = paste::for_raw(text);
+        if let Some(edit) = edit::paste(&self.blocks, self.selection, &pasted, &verbatim) {
+            self.apply(edit, true)?;
+        }
+        Ok(())
+    }
+
     fn step(&mut self, rng: &mut Rng) -> Result<(), String> {
-        let key = rng.below(if self.wide { 23 } else { 21 });
+        let key = rng.below(match (self.wide, self.typed) {
+            (_, true) => 27,
+            (true, false) => 23,
+            (false, false) => 21,
+        });
+        if !matches!(key, 23..=26) {
+            self.dash = None;
+            self.pending = None;
+        }
         let selection = self.selection;
         self.trail.push(format!("key {key} at {selection:?}"));
         self.log = format!(
@@ -372,6 +562,24 @@ impl Writer {
                 return Ok(());
             }
             21 | 22 => return self.marks_on_one_word(rng),
+            23 => {
+                let text = rng.pick(&CONVERTING);
+                return self.type_text(text, rng);
+            }
+            24 => {
+                let text = rng.pick(&CONVERTING);
+                return self.type_and_take_back(text, rng);
+            }
+            25 => {
+                let text = rng.pick(&PASTED);
+                let tidy = rng.below(2) == 0;
+                return self.paste_text(text, tidy);
+            }
+            26 => {
+                let text = rng.pick(&PASTED_SOURCE);
+                let tidy = rng.below(2) == 0;
+                return self.paste_text(text, tidy);
+            }
             _ => {
                 // Move the caret, or select.
                 let head = self.place(rng);
@@ -2044,17 +2252,22 @@ fn one_edit_leaves_the_other_blocks_alone(doc: &SceneDoc, mut rng: Rng) -> Resul
 }
 
 fn run(rng: &mut Rng) -> Result<(), String> {
-    run_with(rng, true)
+    run_with(rng, true, false)
+}
+
+/// The wide generator with the keys that type for conversions and paste.
+fn run_typed(rng: &mut Rng) -> Result<(), String> {
+    run_with(rng, true, true)
 }
 
 /// A document of the generator as it was when the fixed ones failed.
 fn run_old(rng: &mut Rng) -> Result<(), String> {
-    run_with(rng, false)
+    run_with(rng, false, false)
 }
 
-fn run_with(rng: &mut Rng, wide: bool) -> Result<(), String> {
+fn run_with(rng: &mut Rng, wide: bool, typed: bool) -> Result<(), String> {
     USED.with(|used| used.set([false; 6]));
-    let outcome = generated_document(rng, wide);
+    let outcome = generated_document(rng, wide, typed);
     if outcome.is_ok() {
         USED.with(|used| {
             for (count, used) in NEEDED.iter().zip(used.get()) {
@@ -2065,7 +2278,7 @@ fn run_with(rng: &mut Rng, wide: bool) -> Result<(), String> {
     outcome
 }
 
-fn generated_document(rng: &mut Rng, wide: bool) -> Result<(), String> {
+fn generated_document(rng: &mut Rng, wide: bool, typed: bool) -> Result<(), String> {
     let source = document(rng, wide);
     // A generated file that is not a scene file (a first line of dashes with no
     // end) is not a case.
@@ -2077,6 +2290,9 @@ fn generated_document(rng: &mut Rng, wide: bool) -> Result<(), String> {
     let start = doc.blocks.clone();
     let mut writer = Writer {
         wide,
+        typed,
+        dash: None,
+        pending: None,
         blocks: doc.blocks.clone(),
         selection: Selection::caret(Point { index: 0, byte: 0 }),
         done: Vec::new(),
@@ -2162,6 +2378,15 @@ fn generated_document(rng: &mut Rng, wide: bool) -> Result<(), String> {
 /// Runs `documents` generated documents for each seed and returns what failed,
 /// stopping a seed after `cap` failures.
 fn sweep(seeds: &[u64], documents: usize, cap: usize) -> Vec<String> {
+    sweep_with(seeds, documents, cap, run)
+}
+
+fn sweep_with(
+    seeds: &[u64],
+    documents: usize,
+    cap: usize,
+    run: fn(&mut Rng) -> Result<(), String>,
+) -> Vec<String> {
     let mut failures = Vec::new();
     for &seed in seeds {
         let mut rng = Rng(seed);
@@ -2192,6 +2417,20 @@ fn print_needed(documents: usize) {
     println!(
         "{documents} documents; needing difference 6: {}, 7: {}, 8: {}, 9: {}, 10: {}, 11: {}",
         needed[0], needed[1], needed[2], needed[3], needed[4], needed[5]
+    );
+}
+
+/// The same sequences with typing that converts, undo right after it, and
+/// pastes of plain text and of Markdown kept as source text.
+#[test]
+fn typed_conversions_and_pastes_write_and_read_back_as_the_same_words() {
+    let failures = sweep_with(&SEEDS, DOCUMENTS_PER_SEED, 8, run_typed);
+    print_needed(SEEDS.len() * DOCUMENTS_PER_SEED);
+    assert!(
+        failures.is_empty(),
+        "{} failures:\n{}",
+        failures.len(),
+        failures.join("\n")
     );
 }
 
@@ -2455,7 +2694,12 @@ fn the_wide_run() {
         .unwrap_or((100, 140));
     let documents = var("ESTEL_WIDE_DOCUMENTS", 500) as usize;
     let seeds: Vec<u64> = (from..to).collect();
-    let failures = sweep(&seeds, documents, usize::MAX);
+    let run = if std::env::var("ESTEL_WIDE_TYPED").is_ok() {
+        run_typed
+    } else {
+        run
+    };
+    let failures = sweep_with(&seeds, documents, usize::MAX, run);
     print_needed(seeds.len() * documents);
     println!("{} failures", failures.len());
     for failure in &failures {
@@ -2475,6 +2719,8 @@ fn one_case() {
         .expect("a number");
     let outcome = if std::env::var("ESTEL_CASE_OLD").is_ok() {
         run_old(&mut Rng(state))
+    } else if std::env::var("ESTEL_CASE_TYPED").is_ok() {
+        run_typed(&mut Rng(state))
     } else {
         run(&mut Rng(state))
     };
