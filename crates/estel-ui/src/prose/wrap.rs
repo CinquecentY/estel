@@ -14,16 +14,11 @@ use std::sync::Arc;
 use estel_core::{break_opportunities, grapheme_starts};
 use gpui_kit::{LineLayout, ShapedGlyphs, ShapedLine, ShapedRun, SharedString};
 
-/// How far apart two glyphs have to be, in logical pixels, for the direction
-/// of the list they are in to be read from them. Marks drawn over the glyph
-/// next to them differ from it by less.
+/// How far apart, in logical pixels, the first and the last letter of a list
+/// have to be for the list to have a direction. Letters sit at least a glyph
+/// apart; two that sit closer than this are in one place, and which of them
+/// comes first says nothing.
 const SAME_PLACE: f32 = 0.5;
-
-/// How many times the positions along a list have to fall for it to be listed
-/// from right to left. One fall alone is a glyph drawn to the right of the one
-/// listed after it, as the shaper does with a letter mark; it says nothing
-/// about the direction of the list.
-const FALLS_THAT_SHOW_A_DIRECTION: usize = 2;
 
 /// One stretch of a row that is drawn as one piece of text.
 ///
@@ -92,10 +87,14 @@ pub struct Cut {
 /// then not be cut); each becomes the space of its length in bytes: U+0020,
 /// U+00A0 (a space of the same width) or U+2005 (four-per-em, 4.1 px at the
 /// body size against 4.6 for a space, the nearest space of three bytes).
+/// U+001C, U+001D and U+001E are one space each: the shaper of Linux takes
+/// them, like the ones above, for ends of paragraphs and shapes each part
+/// between them on its own, one after the other from the left, so that in a
+/// right-to-left line the glyphs of the parts do not come in one order.
 pub fn text_to_shape(source: &str) -> Cow<'_, str> {
     fn replacement(c: char) -> Option<char> {
         match c {
-            '\t' | '\u{b}' | '\u{c}' | '\r' => Some(' '),
+            '\t' | '\u{b}' | '\u{c}' | '\r' | '\u{1c}'..='\u{1e}' => Some(' '),
             '\u{85}' => Some('\u{a0}'),
             '\u{2028}' | '\u{2029}' => Some('\u{2005}'),
             _ => None,
@@ -112,24 +111,59 @@ pub fn text_to_shape(source: &str) -> Cow<'_, str> {
     )
 }
 
-/// Whether the glyphs of `line` are listed from right to left: the positions
-/// fall along the list more often than they rise.
+/// Whether the glyphs of `line` are listed from right to left: the first
+/// letter of the list is to the right of the last one.
+///
+/// A letter is a character that starts a grapheme and draws something; its
+/// place is the leftmost of its glyphs. What does not count is what the shaper
+/// draws beside a letter: a mark (it is no grapheme of its own), and the
+/// characters that draw nothing (`is_silent`), whose glyph can sit to either
+/// side of the letter next to it, anywhere in the list. The list of a line
+/// that has fewer than two letters, or whose first and last letter share a
+/// place, has no direction by its letters and is left as it is, with one
+/// exception (see `room_is_left_to_a_silent_glyph`).
 fn listed_right_to_left(line: &ShapedLine) -> bool {
-    let mut rising = 0_usize;
-    let mut falling = 0_usize;
-    let mut before: Option<f32> = None;
-    for glyph in line.runs.iter().flat_map(|run| run.glyphs.iter()) {
-        let x = f32::from(glyph.position.x);
-        if let Some(before) = before {
-            if x > before + SAME_PLACE {
-                rising += 1;
-            } else if x < before - SAME_PLACE {
-                falling += 1;
-            }
-        }
-        before = Some(x);
+    let starts = grapheme_starts(&line.text);
+    let letters = || {
+        line.runs
+            .iter()
+            .flat_map(|run| run.glyphs.iter())
+            .filter(|glyph| {
+                (glyph.index == 0 || starts.binary_search(&glyph.index).is_ok())
+                    && char_at(&line.text, glyph.index).is_some_and(|c| !is_silent(c))
+            })
+    };
+    let place = |index: usize| {
+        letters()
+            .filter(|glyph| glyph.index == index)
+            .map(|glyph| f32::from(glyph.position.x))
+            .fold(f32::MAX, f32::min)
+    };
+    match (letters().next(), letters().next_back()) {
+        (Some(first), Some(last)) if place(first.index) > place(last.index) + SAME_PLACE => true,
+        _ => room_is_left_to_a_silent_glyph(line),
     }
-    falling >= FALLS_THAT_SHOW_A_DIRECTION && falling > rising
+}
+
+/// Whether all glyphs of `line` sit in one place, the line has a width, and
+/// its list ends in a glyph that draws nothing after a first one that does.
+/// The positions say nothing then, and the width of the line is left to the
+/// last glyph of the list; that glyph is the one that has the room, so a list
+/// of this kind is the mirrored one.
+fn room_is_left_to_a_silent_glyph(line: &ShapedLine) -> bool {
+    let glyphs = || line.runs.iter().flat_map(|run| run.glyphs.iter());
+    let silent = |index: usize| char_at(&line.text, index).is_some_and(is_silent);
+    let xs = || glyphs().map(|glyph| f32::from(glyph.position.x));
+    let (least, most) = (xs().fold(f32::MAX, f32::min), xs().fold(f32::MIN, f32::max));
+    match (glyphs().next(), glyphs().last()) {
+        (Some(first), Some(last)) => {
+            most - least <= SAME_PLACE
+                && f32::from(line.width) > SAME_PLACE
+                && !silent(first.index)
+                && silent(last.index)
+        }
+        _ => false,
+    }
 }
 
 /// `line` with the glyphs of its runs listed from left to right.
@@ -432,10 +466,10 @@ struct Ink {
 /// is left of a piece after the cut starts at the piece's own first glyph.
 ///
 /// Characters that draw nothing at the start or the end of the piece are cut
-/// off it into pieces of their own, which have no ink and no shift. Their
-/// glyphs can sit to the side of the glyph next to them, and the line is cut
-/// at the glyph of the first byte: with the control in front, the letter next
-/// to it would lie left of the start of the piece.
+/// off it into pieces of their own, which have no ink. Their glyphs can sit to
+/// the side of the glyph next to them, and the line is cut at the glyph of the
+/// first byte: with the control in front, the letter next to it would lie left
+/// of the start of the piece.
 fn settle(
     line: &ShapedLine,
     range: Range<usize>,
@@ -447,15 +481,22 @@ fn settle(
     let text = &source[range.clone()];
     let lead = text.len() - text.trim_start_matches(is_silent).len();
     let trail = text.len() - text.trim_end_matches(is_silent).len();
-    let silent = |line: ShapedLine, range: Range<usize>, x: f32| Piece {
+    let silent = |line: ShapedLine, range: Range<usize>, x: f32, shift: f32| Piece {
         range,
         x,
-        shift: 0.0,
+        shift,
         strikes: Vec::new(),
         line: Rc::new(line),
     };
+    // A piece of only such characters has no ink to put at `x`; its glyphs go
+    // there, wherever the shaper put them on the line the piece was cut from.
     if lead == text.len() {
-        return vec![silent(line.clone(), range, x)];
+        return vec![silent(
+            line.clone(),
+            range,
+            x,
+            leftmost(line, usize::MAX).max(0.0),
+        )];
     }
     let inked = |line: ShapedLine, range: Range<usize>, x: f32| {
         let Ink { shift, strikes } = core(&line, &range);
@@ -473,19 +514,24 @@ fn settle(
     // The text between is cut at its end first, so that the line starts at its
     // own first glyph.
     let (start, stop) = (range.start + lead, range.end - trail);
-    let head = (lead > 0).then(|| line.split_at(lead).0);
+    let before_tail = if trail > 0 {
+        line.split_at(text.len() - trail).0
+    } else {
+        line.clone()
+    };
+    // The controls in front keep the positions they have on the line, which
+    // can be anywhere along it, so they are drawn from the left edge of the
+    // piece, wherever they lie.
+    let head = (lead > 0).then(|| {
+        let head = line.split_at(lead).0;
+        let shift = leftmost(&head, usize::MAX).max(0.0);
+        (head, shift)
+    });
     let tail = (trail > 0).then(|| line.split_at(text.len() - trail).1);
-    let middle = {
-        let cut = if trail > 0 {
-            line.split_at(text.len() - trail).0
-        } else {
-            line.clone()
-        };
-        if lead > 0 || rebase {
-            cut.split_at(lead).1
-        } else {
-            cut
-        }
+    let middle = if lead > 0 || rebase {
+        before_tail.split_at(lead).1
+    } else {
+        before_tail
     };
     let middle = inked(middle, start..stop, x);
     let reach = middle
@@ -496,12 +542,12 @@ fn settle(
         .map(|glyph| f32::from(glyph.position.x) - middle.shift)
         .fold(0.0_f32, f32::max);
     let mut pieces = Vec::with_capacity(3);
-    if let Some(head) = head {
-        pieces.push(silent(head, range.start..start, x));
+    if let Some((head, shift)) = head {
+        pieces.push(silent(head, range.start..start, x, shift));
     }
     pieces.push(middle);
     if let Some(tail) = tail {
-        pieces.push(silent(tail, stop..range.end, x + reach));
+        pieces.push(silent(tail, stop..range.end, x + reach, 0.0));
     }
     pieces
 }
