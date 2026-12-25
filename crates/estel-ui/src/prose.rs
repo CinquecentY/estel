@@ -5,6 +5,7 @@ pub mod accessibility;
 pub mod cache;
 pub mod flow;
 pub mod frame;
+pub mod geometry;
 pub mod layout;
 pub mod nav;
 pub mod paint;

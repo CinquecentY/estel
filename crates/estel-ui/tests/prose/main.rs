@@ -5,6 +5,7 @@ mod common;
 mod flow;
 mod frame;
 mod generated;
+mod geometry;
 mod layout;
 mod nav;
 mod orders;
