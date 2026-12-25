@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use estel_core::{SceneDoc, SceneError};
 use estel_io::fs::{FileError, read_text, write_atomic};
+use estel_io::text::is_blank;
 use thiserror::Error;
 
 /// Names one open document for the length of a session. It is never written
@@ -30,6 +31,27 @@ pub enum StoreError {
 pub struct OpenDoc {
     pub path: PathBuf,
     pub doc: SceneDoc,
+}
+
+impl OpenDoc {
+    /// The name the scene goes by on the page: the `title` of its
+    /// frontmatter, or, when the file has none or the title is empty or
+    /// blank (only spaces, tabs and line breaks), the file's name without its
+    /// `.md`. A line break or a tab inside a title counts as a space, so the
+    /// name always fits on one line.
+    pub fn title(&self) -> String {
+        let from_file = self.doc.frontmatter.as_ref().and_then(|frontmatter| {
+            let title = frontmatter.meta.title.as_deref()?;
+            (!is_blank(title)).then(|| title.replace("\r\n", " ").replace(['\r', '\n', '\t'], " "))
+        });
+        from_file.unwrap_or_else(|| {
+            self.path
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        })
+    }
 }
 
 /// A file of a folder that was not opened, and why.
@@ -168,6 +190,59 @@ mod tests {
         let path = folder.join(name);
         std::fs::write(&path, text).unwrap();
         path
+    }
+
+    fn title_of(name: &str, text: &str) -> String {
+        let folder = tempfile::tempdir().unwrap();
+        let path = scene(folder.path(), name, text);
+        let mut store = DocumentStore::new();
+        let id = store.open(&path).unwrap();
+        store.get(id).unwrap().title()
+    }
+
+    #[test]
+    fn a_scene_goes_by_its_frontmatter_title() {
+        assert_eq!(
+            title_of("a.md", "---\ntitle: The Gate\n---\nText.\n"),
+            "The Gate"
+        );
+    }
+
+    #[test]
+    fn a_line_break_or_tab_in_a_title_is_shown_as_a_space() {
+        assert_eq!(
+            title_of(
+                "a.md",
+                "---\ntitle: \"One\\ntwo\\tthree\\r\\nfour\"\n---\nText.\n"
+            ),
+            "One two three four"
+        );
+    }
+
+    #[test]
+    fn a_missing_empty_or_blank_title_falls_back_to_the_file_name() {
+        assert_eq!(title_of("chapter-one.md", "Text.\n"), "chapter-one");
+        assert_eq!(title_of("b.md", "---\nid: b\n---\nText.\n"), "b");
+        assert_eq!(title_of("c.md", "---\ntitle: \"\"\n---\nText.\n"), "c");
+        assert_eq!(
+            title_of("d.md", "---\ntitle: \" \\t\\n \"\n---\nText.\n"),
+            "d"
+        );
+    }
+
+    #[test]
+    fn only_the_final_extension_is_dropped_from_a_file_name() {
+        assert_eq!(title_of("Chapter.one.md", "Text.\n"), "Chapter.one");
+        assert_eq!(title_of("Shout.MD", "Text.\n"), "Shout");
+    }
+
+    #[test]
+    fn a_title_of_other_blank_looking_characters_is_still_a_title() {
+        // Only space, tab, CR and LF are blank; a no-break space is text.
+        assert_eq!(
+            title_of("e.md", "---\ntitle: \"\\u00a0\"\n---\nText.\n"),
+            "\u{a0}"
+        );
     }
 
     #[test]
