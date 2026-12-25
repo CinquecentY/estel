@@ -1,18 +1,24 @@
 //! The prose page: wrapping, layout, the window and scrolling. One test
 //! program, so the helpers that shape real text are shared.
 
+mod blink;
 mod caret;
+mod clipboard;
 mod common;
 mod flow;
 mod frame;
 mod generated;
 mod geometry;
+mod keys;
 mod layout;
 mod nav;
 mod orders;
 mod page;
 mod paint;
+mod pointer;
 mod scroll;
+mod selection;
 mod strike;
+mod walk;
 mod window;
 mod wrap;

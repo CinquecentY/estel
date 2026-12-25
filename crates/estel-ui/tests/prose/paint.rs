@@ -283,3 +283,96 @@ fn the_ring_and_the_strikethrough_are_the_same_thickness_as_the_other_thin_lines
         }
     }
 }
+
+fn selected_page(theme: ThemeName) -> Page {
+    use gpui_kit::test::TestWindowExt;
+    let mut page = Page::open(&files(), theme, ParagraphStyle::WebSerialBlock);
+    super::common::activate(&mut page);
+    page.with_window(|window, cx| window.press("ctrl-a", cx));
+    page
+}
+
+#[test]
+fn the_selection_is_filled_in_its_colour_in_every_theme() {
+    for theme in [
+        ThemeName::SlateDark,
+        ThemeName::WarmLight,
+        ThemeName::SepiaDark,
+    ] {
+        let mut page = selected_page(theme);
+        let selected = colour(theme, Token::SelectionBg);
+        let fills = quads(&mut page)
+            .into_iter()
+            .filter(|quad| painted_as(quad, selected))
+            .count();
+        assert!(fills >= 6, "{fills} fills in {theme:?}");
+    }
+}
+
+#[test]
+fn the_selection_fills_sit_on_device_pixels_and_neighbouring_rows_meet_at_every_scale() {
+    let theme = ThemeName::SlateDark;
+    for scale in SCALES {
+        let mut page = selected_page(theme);
+        at_scale(&mut page, scale);
+        let selected = colour(theme, Token::SelectionBg);
+        let mut fills: Vec<(f32, f32, f32, f32)> = quads(&mut page)
+            .into_iter()
+            .filter(|quad| painted_as(quad, selected))
+            .map(|quad| {
+                let bounds = quad.bounds;
+                (
+                    bounds.origin.x.0,
+                    bounds.origin.y.0,
+                    bounds.origin.x.0 + bounds.size.width.0,
+                    bounds.origin.y.0 + bounds.size.height.0,
+                )
+            })
+            .collect();
+        assert!(!fills.is_empty(), "fills at {scale}");
+        for (left, top, right, bottom) in &fills {
+            for edge in [left, top, right, bottom] {
+                assert!(
+                    on_a_device_pixel(*edge),
+                    "an edge at {edge} is not on a device pixel at {scale}"
+                );
+            }
+        }
+        // Wrapped rows of one block that start at one left edge meet: where
+        // one ends the next one starts, or there is a block gap between them,
+        // never an overlap and never a single device pixel of gap.
+        fills.sort_by(|a, b| a.1.partial_cmp(&b.1).expect("numbers"));
+        for pair in fills.windows(2) {
+            let gap = pair[1].1 - pair[0].3;
+            assert!(gap >= -0.001, "two fills overlap by {} at {scale}", -gap);
+            assert!(
+                gap.abs() < 0.001 || gap > 1.0,
+                "a gap of {gap} device pixels at {scale}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_caret_is_one_bar_in_the_text_colour_that_comes_and_goes_with_the_blink() {
+    let theme = ThemeName::SlateDark;
+    let text = colour(theme, Token::TextPrimary);
+    let mut page = Page::open(&files(), theme, ParagraphStyle::WebSerialBlock);
+    super::common::activate(&mut page);
+    let bars = |page: &mut Page| {
+        quads(page)
+            .into_iter()
+            .filter(|quad| painted_as(quad, text))
+            .count()
+    };
+    let shown = bars(&mut page);
+    page.cx
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(
+            Typography::STANDARD.caret_phase_millis(),
+        ));
+    page.cx.run_until_parked();
+    page.frame();
+    let hidden = bars(&mut page);
+    assert_eq!(shown, hidden + 1, "the bar is the only difference");
+}

@@ -512,3 +512,63 @@ fn a_press_on_a_key_the_page_does_not_bind_leaves_the_caret_alone() {
         assert_eq!(ends(&page), before, "{k}");
     }
 }
+
+fn tall(count: usize) -> Vec<(String, String)> {
+    (0..count)
+        .map(|scene| {
+            let mut text = String::new();
+            for paragraph in 0..40 {
+                let words = 3 + (paragraph * 7 + scene * 5) % 41;
+                text.push_str(&format!("Scene {scene} paragraph {paragraph}:"));
+                for word in 0..words {
+                    text.push_str(&format!(" word{}", word * 13 % 97));
+                }
+                text.push_str("\n\n");
+            }
+            (format!("v{scene:02}.md"), text)
+        })
+        .collect()
+}
+
+#[test]
+fn a_style_switch_and_a_resize_keep_the_row_of_the_caret_where_it_was_on_the_screen() {
+    let mut page = open(&tall(4));
+    // Put the caret in the middle of the screen, in the second scene.
+    for _ in 0..60 {
+        key(&mut page, "pagedown");
+    }
+    let (before, _) = head_row(&page).expect("the caret row is on the screen");
+    let at = head(&page);
+    let handle = page.handle;
+    page.cx
+        .dispatch_action(handle, SetParagraphStyle(ParagraphStyle::BookIndent));
+    page.frame();
+    assert_eq!(head(&page), at);
+    let (after, height) = head_row(&page).expect("still on the screen");
+    assert!((after - before).abs() <= height, "{before} then {after}");
+    let (before, _) = head_row(&page).expect("on the screen");
+    page.resize(700.0, 1080.0);
+    assert_eq!(head(&page), at);
+    let (after, height) = head_row(&page).expect("the caret row is still shown");
+    assert!(
+        (after - before).abs() <= 2.0 * height,
+        "{before} then {after}"
+    );
+}
+
+#[test]
+fn the_page_keeps_the_row_of_the_caret_in_view_when_the_wheel_has_scrolled_it_away_and_a_resize_comes()
+ {
+    let mut page = open(&tall(4));
+    key(&mut page, "down down down");
+    page.with_window(|window, cx| {
+        window.scroll(
+            "prose-editor",
+            ScrollDelta::Pixels(point(px(0.0), px(-4000.0))),
+            cx,
+        );
+    });
+    let place = head(&page);
+    page.resize(900.0, 700.0);
+    assert_eq!(head(&page), place, "a resize moves no place");
+}
