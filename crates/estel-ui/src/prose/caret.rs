@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
-use estel_core::grapheme_before;
+use estel_core::{BlockKind, grapheme_before};
 use estel_io::clipboard::ClipboardContent;
 use estel_workspace::{MultibufferState, SceneSlot, WorkspaceSession};
 use gpui_kit::{App, Context};
@@ -236,7 +236,11 @@ impl Page for LivePage<'_> {
     }
 
     fn is_break(&self, scene: usize, block: usize) -> bool {
-        self.scene(scene).blocks[block].layout.kind == RowKind::SceneBreak
+        self.session
+            .store()
+            .get(self.slots[scene].doc)
+            .and_then(|open| open.doc.blocks.get(block))
+            .is_some_and(|block| block.kind() == BlockKind::SceneDivider)
     }
 }
 

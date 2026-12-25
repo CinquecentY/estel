@@ -197,11 +197,11 @@ fn scene_end(page: &dyn Page, scene: usize) -> Pos {
     block_end(page, scene, block)
 }
 
+/// The end of a block's text. It is always on the block's last row, so the
+/// side of a soft wrap it is on is the downstream one and no layout is
+/// needed to say so.
 fn block_end(page: &dyn Page, scene: usize, block: usize) -> Pos {
-    let end = page.text(scene, block).len();
-    let rows = page.rows(scene, block);
-    let row = row_of(&rows, end, false);
-    pos_in_row(&rows, scene, block, row, end)
+    Pos::at(scene, block, page.text(scene, block).len())
 }
 
 fn next_block(page: &dyn Page, scene: usize, block: usize) -> Option<(usize, usize)> {

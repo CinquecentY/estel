@@ -105,3 +105,75 @@ fn copying_changes_no_text_in_the_scenes() {
     assert!(copied(&clipboard).is_some());
     assert_eq!(files(&page), before);
 }
+
+fn many_scenes(count: usize) -> Vec<(String, String)> {
+    (0..count)
+        .map(|scene| {
+            let text: String = (0..6)
+                .map(|n| format!("Scene {scene} paragraph {n} of text that goes on a while.\n\n"))
+                .collect();
+            (format!("m{scene:03}.md"), text)
+        })
+        .collect()
+}
+
+/// What a frame lays out for the scenes it shows, with the scene a key landed
+/// in; a page of 720 blocks has to stay far above this.
+const SCREEN: usize = 72;
+
+fn made(page: &Page) -> usize {
+    page.view.read_with(&page.cx, |window, cx| {
+        window.prose().read(cx).layouts_made()
+    })
+}
+
+#[test]
+fn copying_the_whole_page_needs_no_layout_of_the_scenes_it_passes_over() {
+    let files = many_scenes(120);
+    let mut page = open(&files);
+    let clipboard = with_clipboard(&mut page);
+    let before = made(&page);
+    assert!(
+        before < 120 * 6 / 4,
+        "only the scenes on screen are laid out: {before}"
+    );
+    key(&mut page, "ctrl-a ctrl-a ctrl-c");
+    let text = copied(&clipboard).expect("a copy");
+    assert!(text.starts_with("Scene 0 paragraph 0"));
+    assert!(text.ends_with("Scene 119 paragraph 5 of text that goes on a while."));
+    assert_eq!(text.matches("paragraph").count(), 120 * 6);
+    assert_eq!(
+        made(&page),
+        before,
+        "a copy laid out scenes it does not show"
+    );
+}
+
+#[test]
+fn selecting_and_jumping_across_the_page_lays_out_only_the_scene_it_lands_in() {
+    let files = many_scenes(120);
+    let mut page = open(&files);
+    let before = made(&page);
+    key(&mut page, "ctrl-a ctrl-a");
+    assert_eq!(made(&page), before, "select all laid out scenes");
+    key(&mut page, "ctrl-end");
+    let after_end = made(&page);
+    assert!(
+        after_end <= before + SCREEN,
+        "a jump to the end laid out {} blocks",
+        after_end - before
+    );
+    key(&mut page, "ctrl-home ctrl-home");
+    assert!(
+        made(&page) <= after_end + SCREEN,
+        "a jump home laid out {}",
+        made(&page) - after_end
+    );
+    let before_select = made(&page);
+    key(&mut page, "shift-ctrl-end shift-ctrl-end");
+    assert!(
+        made(&page) <= before_select + SCREEN,
+        "a selection to the end laid out {} blocks",
+        made(&page) - before_select
+    );
+}

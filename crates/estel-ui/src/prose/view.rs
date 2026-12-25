@@ -353,6 +353,12 @@ impl ProseView {
         self.cache.len()
     }
 
+    /// How many block layouts were made since the page opened. For tests.
+    #[doc(hidden)]
+    pub fn layouts_made(&self) -> usize {
+        self.cache.made()
+    }
+
     /// The laid-out blocks being kept, so a test can tell a layout that was
     /// kept from one that was made again. For tests.
     #[doc(hidden)]

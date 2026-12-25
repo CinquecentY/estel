@@ -34,6 +34,7 @@ pub struct LayoutKey {
 pub struct LayoutCache {
     entries: HashMap<LayoutKey, Rc<BlockLayout>>,
     used: HashSet<LayoutKey>,
+    made: usize,
 }
 
 impl LayoutCache {
@@ -44,10 +45,19 @@ impl LayoutCache {
         make: impl FnOnce() -> BlockLayout,
     ) -> Rc<BlockLayout> {
         self.used.insert(key);
-        self.entries
-            .entry(key)
-            .or_insert_with(|| Rc::new(make()))
-            .clone()
+        if let Some(found) = self.entries.get(&key) {
+            return found.clone();
+        }
+        self.made += 1;
+        let laid = Rc::new(make());
+        self.entries.insert(key, laid.clone());
+        laid
+    }
+
+    /// How many layouts were made since the cache began, whether or not they
+    /// are still kept.
+    pub fn made(&self) -> usize {
+        self.made
     }
 
     /// Drops every layout the frame that just ended did not ask for.
