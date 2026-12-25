@@ -1708,6 +1708,8 @@ version = "0.5.0"
 dependencies = [
  "estel-io",
  "pulldown-cmark",
+ "unicode-linebreak",
+ "unicode-segmentation",
 ]
 
 [[package]]
