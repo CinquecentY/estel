@@ -330,6 +330,28 @@ fn room_of_characters(line: &ShapedLine, shaped_text: &str) -> Vec<f32> {
     room
 }
 
+/// Whether `row` holds one grapheme that draws something, with any number of
+/// those that draw nothing. A row cannot be narrower than its one grapheme, so
+/// a column narrower than that is not held to. The graphemes are those of the
+/// text as it is shaped, where a carriage return is a space that a mark after
+/// it joins; a variation selector draws nothing of its own.
+fn is_one_grapheme(row: &str) -> bool {
+    let row = &text_to_shape(row);
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain(grapheme_starts(row))
+        .chain(std::iter::once(row.len()))
+        .collect();
+    starts
+        .windows(2)
+        .filter(|pair| {
+            row[pair[0]..pair[1]]
+                .chars()
+                .any(|c| !is_silent(c) && !('\u{fe00}'..='\u{fe0f}').contains(&c))
+        })
+        .count()
+        <= 1
+}
+
 /// What is drawn for a row lies in the column and is drawn once. Every glyph
 /// that is not a hanging space starts between the row's origin and its limit,
 /// and the pieces come one after the other without overlapping. `row_start` is
@@ -442,9 +464,7 @@ fn check(
             }
             // Where the text of the row may reach: the right edge of the column.
             let limit = (column - row.x).max(0.0);
-            let single = !graphemes
-                .iter()
-                .any(|&g| line.start + g > row.range.start && line.start + g < row.range.end);
+            let single = is_one_grapheme(&text[row.range.clone()]);
             if row.width > limit + 0.01 && !single {
                 return Err(format!(
                     "a row of {:?} is {} wide in a limit of {limit}",
@@ -727,7 +747,6 @@ pub(super) fn check_what_is_drawn(
         .map(|glyph| (glyph.index, f32::from(glyph.position.x)))
         .collect();
     let in_byte_order = drawn.windows(2).all(|pair| pair[0].0 <= pair[1].0);
-    let graphemes = grapheme_starts(line);
     let not_held: Vec<usize> = drawn
         .iter()
         .filter(|&&(_, x)| x > f32::from(whole.width()) + 0.01)
@@ -795,7 +814,7 @@ pub(super) fn check_what_is_drawn(
             if own.len() != all.len() || row.pieces.is_empty() {
                 return Err(format!("the row {:?} lost glyphs", row.range));
             }
-            let single = !graphemes.iter().any(|&g| g > start && g < end);
+            let single = is_one_grapheme(&line[start..end]);
             if !single {
                 check_pieces(&row.pieces, start, shown - start, limit, &not_held)?;
             }
@@ -809,7 +828,7 @@ pub(super) fn check_what_is_drawn(
                 }
             }
         } else {
-            let single = !graphemes.iter().any(|&g| g > start && g < end);
+            let single = is_one_grapheme(&line[start..end]);
             let apart = held.iter().any(|&(byte, _)| {
                 let places: Vec<usize> = left_to_right
                     .iter()
@@ -923,8 +942,20 @@ fn marks_on_the_cuts(layout: &BlockLayout) -> Vec<Mark> {
 /// middle of the next row of the same line, so that a struck stretch crosses a
 /// cut and begins and ends inside text.
 fn strike_marks(layout: &BlockLayout, text: &str) -> Vec<Mark> {
-    let middle =
-        |range: &std::ops::Range<usize>| text.floor_char_boundary(range.start + range.len() / 2);
+    // A writer's marks start and end between graphemes.
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain(grapheme_starts(text))
+        .chain(std::iter::once(text.len()))
+        .collect();
+    let middle = |range: &std::ops::Range<usize>| {
+        let at = range.start + range.len() / 2;
+        starts
+            .iter()
+            .rev()
+            .copied()
+            .find(|&start| start <= at)
+            .unwrap_or(0)
+    };
     layout
         .rows
         .chunks(3)
