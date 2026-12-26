@@ -12,6 +12,11 @@
 //! be where it was on the frame of the change and on the two after it,
 //! wherever the ends of the page allow; and ten presses of the key in a row
 //! leave the page where it was.
+//!
+//! The default run is eight pages of one scene. The wide run (`ESTEL_WIDE_SEEDS`,
+//! see the test at the end) makes more pages, of up to four scenes of up to
+//! forty blocks, half of them with right-to-left and mixed rows, and lists
+//! every failure.
 
 use estel_ui::prose::caret::pos_of;
 use estel_ui::prose::frame::RowGeometry;
@@ -42,6 +47,24 @@ const WORDS: [&str; 12] = [
     "kilo", "lima",
 ];
 
+/// Words of right-to-left scripts, for the wide run.
+const RIGHT_TO_LEFT: [&str; 14] = [
+    "\u{645}\u{631}\u{62d}\u{628}\u{627}",
+    "\u{643}\u{62a}\u{627}\u{628}",
+    "\u{627}\u{644}\u{634}\u{645}\u{633}",
+    "\u{628}\u{64a}\u{62a}",
+    "\u{642}\u{644}\u{645}",
+    "\u{633}\u{644}\u{627}\u{645}",
+    "\u{645}\u{62f}\u{64a}\u{646}\u{629}",
+    "\u{646}\u{647}\u{631}",
+    "\u{5e9}\u{5dc}\u{5d5}\u{5dd}",
+    "\u{5e1}\u{5e4}\u{5e8}",
+    "\u{5d1}\u{5d9}\u{5ea}",
+    "\u{5e2}\u{5d9}\u{5e8}",
+    "\u{5e0}\u{5d4}\u{5e8}",
+    "\u{5e9}\u{5de}\u{5e9}",
+];
+
 /// What a generated block holds that the events need to know.
 struct Made {
     /// Where the marker starts in the block's text, and how long it is, for
@@ -49,19 +72,32 @@ struct Made {
     markers: Vec<(usize, usize)>,
 }
 
-fn words(rng: &mut Rng, count: usize) -> String {
+fn words(rng: &mut Rng, count: usize, vocabulary: &[&str]) -> String {
     (0..count)
-        .map(|_| WORDS[rng.next(WORDS.len())])
+        .map(|_| vocabulary[rng.next(vocabulary.len())])
         .collect::<Vec<_>>()
         .join(" ")
 }
 
-fn page_of(seed: u64, blocks: usize) -> (String, Vec<Made>) {
+/// One scene of `blocks` blocks. With `rtl`, each block is written in Latin
+/// words, in right-to-left words, or in both, so rows run both ways and
+/// mixed.
+fn page_of(seed: u64, blocks: usize, rtl: bool) -> (String, Vec<Made>) {
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let mut text = String::new();
     let mut made = Vec::new();
     let mut previous_prefix = "";
     for at in 0..blocks {
+        let mixed = [&WORDS[..], &RIGHT_TO_LEFT[..]].concat();
+        let vocabulary: &[&str] = if rtl {
+            match rng.next(3) {
+                0 => &WORDS,
+                1 => &RIGHT_TO_LEFT,
+                _ => &mixed,
+            }
+        } else {
+            &WORDS
+        };
         let (mut prefix, mut body_words) = match rng.next(7) {
             0 => ("# ", 3 + rng.next(8)),
             1 => ("> ", 5 + rng.next(40)),
@@ -78,7 +114,7 @@ fn page_of(seed: u64, blocks: usize) -> (String, Vec<Made>) {
             (prefix, body_words) = ("", 6 + rng.next(8));
         }
         previous_prefix = prefix;
-        let mut body = words(&mut rng, body_words);
+        let mut body = words(&mut rng, body_words, vocabulary);
         let mut markers = Vec::new();
         // The last block of a page always holds a pin.
         let pins = if at + 1 == blocks {
@@ -95,7 +131,7 @@ fn page_of(seed: u64, blocks: usize) -> (String, Vec<Made>) {
             let marker = format!(
                 "[{}: {}]",
                 ["TODO", "RETCON"][rng.next(2)],
-                words(&mut rng, note)
+                words(&mut rng, note, vocabulary)
             );
             // At a space of the text, so the marker has a word on each side.
             let spaces: Vec<usize> = body.match_indices(' ').map(|(at, _)| at).collect();
@@ -164,6 +200,7 @@ fn forbidden(page: &mut Page, moved: f32) -> bool {
 /// side of a wrap, which is what finds it again in rows that wrap otherwise.
 #[derive(Debug, Clone)]
 struct Kept {
+    scene: usize,
     block: usize,
     byte: usize,
     upstream: bool,
@@ -172,13 +209,19 @@ struct Kept {
 
 fn holding(
     rows: &[RowGeometry],
+    scene: usize,
     block: usize,
     byte: usize,
     upstream: bool,
 ) -> Option<&RowGeometry> {
     let holding: Vec<&RowGeometry> = rows
         .iter()
-        .filter(|row| row.block == Some(block) && row.range.start <= byte && byte <= row.range.end)
+        .filter(|row| {
+            row.scene == scene
+                && row.block == Some(block)
+                && row.range.start <= byte
+                && byte <= row.range.end
+        })
         .collect();
     if upstream {
         holding.first().copied()
@@ -192,17 +235,18 @@ fn holding(
 fn pressing(page: &mut Page, keys: &str) -> Option<Kept> {
     let before = geometry(page);
     key(page, keys);
-    let (byte, upstream, block) = page.view.read_with(&page.cx, |window, cx| {
+    let (scene, block, byte, upstream) = page.view.read_with(&page.cx, |window, cx| {
         let prose = window.prose().read(cx);
         let session = window.session().read(cx);
         let selection = prose.selection()?;
         let pos = pos_of(session, prose.page().slots(), &selection.head)?;
-        Some((pos.byte, pos.upstream, pos.block))
+        Some((pos.scene, pos.block, pos.byte, pos.upstream))
     })?;
     if let Some(row) =
-        holding(&before, block, byte, upstream).filter(|row| row.y + row.height > 0.0)
+        holding(&before, scene, block, byte, upstream).filter(|row| row.y + row.height > 0.0)
     {
         return Some(Kept {
+            scene,
             block,
             byte,
             upstream,
@@ -213,6 +257,7 @@ fn pressing(page: &mut Page, keys: &str) -> Option<Kept> {
         .iter()
         .find(|row| row.block.is_some() && row.y + row.height > 0.0)?;
     Some(Kept {
+        scene: row.scene,
         block: row.block?,
         byte: row.range.start,
         upstream: false,
@@ -222,7 +267,14 @@ fn pressing(page: &mut Page, keys: &str) -> Option<Kept> {
 
 /// Where the text of `kept` stands now.
 fn now(page: &Page, kept: &Kept) -> Option<f32> {
-    holding(&geometry(page), kept.block, kept.byte, kept.upstream).map(|row| row.y)
+    holding(
+        &geometry(page),
+        kept.scene,
+        kept.block,
+        kept.byte,
+        kept.upstream,
+    )
+    .map(|row| row.y)
 }
 
 /// The row is where it was on this frame and the two after it, or the page
@@ -243,16 +295,22 @@ fn holds(page: &mut Page, kept: &Kept, what: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The caret goes to the start of block `target` (a key per paragraph), then
-/// by the rest of `moves`.
-fn go_to(page: &mut Page, target: usize, moves: &str) {
+/// The caret goes to the start of block `block` of scene `scene` (a key per
+/// paragraph, the scenes one after the other), then by the rest of `moves`.
+fn go_to(page: &mut Page, shape: &Shape, (scene, block): (usize, usize), moves: &str) {
+    let before: usize = shape.blocks[..scene].iter().sum();
     // The keys come one after the other with a frame only at the end.
     page.with_window(|window, cx| {
         window.press("ctrl-home", cx);
-        for _ in 0..target {
+        for _ in 0..before + block {
             window.press("ctrl-down", cx);
         }
     });
+    assert_eq!(
+        head(page),
+        (scene, block, 0),
+        "the keys walk to block {block} of scene {scene}"
+    );
     if !moves.is_empty() {
         key(page, moves);
     }
@@ -287,11 +345,12 @@ fn scrolled(page: &mut Page, how: Scroll) {
 }
 
 /// Whether the row of `block` that holds `byte` is wholly on the screen.
-fn on_screen(page: &mut Page, block: usize, byte: usize) -> bool {
+fn on_screen(page: &mut Page, scene: usize, block: usize, byte: usize) -> bool {
     let height =
         page.with_window(|window, _| f32::from(window.find("prose-editor").bounds().size.height));
     geometry(page).iter().any(|row| {
-        row.block == Some(block)
+        row.scene == scene
+            && row.block == Some(block)
             && row.range.start <= byte
             && byte <= row.range.end
             && row.y >= 0.0
@@ -301,16 +360,22 @@ fn on_screen(page: &mut Page, block: usize, byte: usize) -> bool {
 
 /// Puts the caret in front of the marker `(start, _)` of `block` and opens
 /// it with one more key. False when the marker is not on the screen.
-fn enter_marker(page: &mut Page, block: usize, start: usize, how: Scroll) -> Option<Kept> {
-    go_to(page, block, "");
+fn enter_marker(
+    page: &mut Page,
+    shape: &Shape,
+    (scene, block): (usize, usize),
+    start: usize,
+    how: Scroll,
+) -> Option<Kept> {
+    go_to(page, shape, (scene, block), "");
     scrolled(page, how);
-    if !on_screen(page, block, start - 1) {
+    if !on_screen(page, scene, block, start - 1) {
         return None;
     }
-    let (x, y) = super::pointer::point_of(page, 0, block, start - 1);
+    let (x, y) = super::pointer::point_of(page, scene, block, start - 1);
     super::pointer::press(page, (x, y), 1, gpui_kit::Modifiers::default());
     key(page, "right");
-    if head(page).2 != start || head(page).1 != block {
+    if head(page) != (scene, block, start) {
         return None;
     }
     let kept = pressing(page, "right")?;
@@ -334,14 +399,15 @@ fn enter_from_the_end(page: &mut Page) -> Option<Kept> {
 fn toggles(
     seed: u64,
     label: &str,
-    text: &str,
-    target: usize,
+    shape: &Shape,
+    texts: &[String],
+    target: (usize, usize),
     moves: &str,
     how: Scroll,
 ) -> Vec<String> {
     let mut failures = Vec::new();
-    let mut page = open_page(text);
-    go_to(&mut page, target, moves);
+    let mut page = open_page(texts);
+    go_to(&mut page, shape, target, moves);
     scrolled(&mut page, how);
     let start = scroll(&page);
     // Ten toggles on half of the pages, four on the others.
@@ -369,10 +435,10 @@ fn toggles(
 }
 
 /// Walks the caret on, by words, to the end of the marker's source.
-fn to_the_end_of(page: &mut Page, block: usize, end: usize) {
+fn to_the_end_of(page: &mut Page, scene: usize, block: usize, end: usize) {
     for _ in 0..80 {
-        let (_, at_block, byte) = head(page);
-        if at_block != block || byte + 2 >= end {
+        let (at_scene, at_block, byte) = head(page);
+        if at_scene != scene || at_block != block || byte + 2 >= end {
             break;
         }
         // A few words at a time, with a frame at the end of each few.
@@ -384,19 +450,70 @@ fn to_the_end_of(page: &mut Page, block: usize, end: usize) {
     }
 }
 
-/// One generated page, with the page put one way and the caret another.
-fn failures_of(seed: u64) -> Vec<String> {
-    let blocks = [3, 8, 5, 12][((seed / 2) % 4) as usize];
-    let (text, made) = page_of(seed, blocks);
-    assert_eq!(
-        super::edit::blocks(&open_page(&text), 0).len(),
+/// How a generated page is made: how many blocks each of its scenes holds,
+/// whether its text runs right to left in part, and how far the scroll of the
+/// page may reach, in screens of about nine hundred pixels.
+struct Shape {
+    blocks: Vec<usize>,
+    rtl: bool,
+    spread: usize,
+}
+
+impl Shape {
+    /// The text of each scene and what was made in it. The first scene is the
+    /// page of the seed itself.
+    fn pages(&self, seed: u64) -> (Vec<String>, Vec<Vec<Made>>) {
+        self.blocks
+            .iter()
+            .enumerate()
+            .map(|(scene, blocks)| {
+                page_of(seed.wrapping_add(scene as u64 * 7919), *blocks, self.rtl)
+            })
+            .unzip()
+    }
+}
+
+/// The pages of the default run: one scene of three to twelve blocks.
+fn default_shape(seed: u64) -> Shape {
+    Shape {
+        blocks: vec![[3, 8, 5, 12][((seed / 2) % 4) as usize]],
+        rtl: false,
+        spread: 1,
+    }
+}
+
+/// The pages of the wide run: one to four scenes of up to forty blocks, half
+/// of them with right-to-left words.
+fn wide_shape(seed: u64) -> Shape {
+    let mut rng = Rng(seed ^ 0x51ED_C0DE);
+    let scenes = 1 + rng.next(4);
+    let blocks: Vec<usize> = (0..scenes)
+        .map(|_| [3, 8, 12, 20, 40][rng.next(5)])
+        .collect();
+    let spread = blocks.iter().sum::<usize>() / 8 + 1;
+    Shape {
         blocks,
-        "seed {seed}: the page has the blocks that were made"
-    );
+        rtl: rng.next(2) == 0,
+        spread,
+    }
+}
+
+/// One generated page, with the page put one way and the caret another.
+fn failures_of(seed: u64, shape: &Shape) -> Vec<String> {
+    let (texts, made) = shape.pages(seed);
+    let opened = open_page(&texts);
+    for (scene, blocks) in shape.blocks.iter().enumerate() {
+        assert_eq!(
+            super::edit::blocks(&opened, scene).len(),
+            *blocks,
+            "seed {seed}: scene {scene} has the blocks that were made"
+        );
+    }
+    drop(opened);
     let mut rng = Rng(seed ^ 0xABCD);
     let how = [
         Scroll::Top,
-        Scroll::Middle(300 + rng.next(900)),
+        Scroll::Middle(300 + rng.next(900 * shape.spread)),
         Scroll::Bottom,
         Scroll::Stay,
     ][(seed % 4) as usize];
@@ -410,37 +527,62 @@ fn failures_of(seed: u64) -> Vec<String> {
         "home shift-end",
         "down end shift-down",
     ];
-    let target = rng.next(blocks);
+    let all: usize = shape.blocks.iter().sum();
+    let mut target = rng.next(all);
+    let scene = shape
+        .blocks
+        .iter()
+        .position(|blocks| {
+            if target < *blocks {
+                return true;
+            }
+            target -= blocks;
+            false
+        })
+        .expect("a block in a scene");
     let moves = placings[rng.next(placings.len())];
-    let label = format!("seed {seed}, blocks {blocks}, block {target}, {moves:?}, {how:?}");
-    let mut failures = toggles(seed, &label, &text, target, moves, how);
-    let with_markers: Vec<(usize, (usize, usize))> = made
+    let label = format!(
+        "seed {seed}, scenes {:?}, scene {scene}, block {target}, {moves:?}, {how:?}",
+        shape.blocks
+    );
+    let mut failures = toggles(seed, &label, shape, &texts, (scene, target), moves, how);
+    let with_markers: Vec<((usize, usize), (usize, usize))> = made
         .iter()
         .enumerate()
-        .filter(|(_, made)| !made.markers.is_empty())
-        .map(|(index, made)| (index, made.markers[0]))
+        .flat_map(|(scene, scene_made)| {
+            scene_made
+                .iter()
+                .enumerate()
+                .filter(|(_, made)| !made.markers.is_empty())
+                .map(move |(index, made)| ((scene, index), made.markers[0]))
+        })
         .collect();
     if with_markers.is_empty() {
         return failures;
     }
     // At the bottom of the page the pin is in the last rows.
-    let (block, (start, len)) = match how {
+    let ((scene, block), (start, len)) = match how {
         Scroll::Bottom => *with_markers.last().expect("a pin"),
         _ => with_markers[rng.next(with_markers.len())],
     };
     if start == 0 {
         return failures;
     }
-    let label = format!("{label}, marker {block}:{start}+{len}");
+    let label = format!("{label}, marker {scene}:{block}:{start}+{len}");
     // A marker opened for editing and left again, with the notes open.
+    let typed = if shape.rtl {
+        [&WORDS[..], &RIGHT_TO_LEFT[..]].concat()
+    } else {
+        WORDS.to_vec()
+    };
     let leavings = [["escape", "end"][(seed as usize / 4) % 2]];
     for leaving in leavings {
-        let mut page = open_page(&text);
+        let mut page = open_page(&texts);
         key(&mut page, "ctrl-k m");
         page.frame();
         let entered = match how {
             Scroll::Bottom => enter_from_the_end(&mut page),
-            _ => enter_marker(&mut page, block, start, how),
+            _ => enter_marker(&mut page, shape, (scene, block), start, how),
         };
         let Some(entered) = entered else {
             continue;
@@ -452,11 +594,11 @@ fn failures_of(seed: u64) -> Vec<String> {
         // On to the end of the marker's source, where leaving it puts the
         // caret on the same row.
         if !matches!(how, Scroll::Bottom) {
-            to_the_end_of(&mut page, block, start + len);
+            to_the_end_of(&mut page, scene, block, start + len);
         }
         if seed % 3 == 0 && !matches!(how, Scroll::Bottom) {
             // A note that has more lines when it is a pin again.
-            type_text(&mut page, &format!(" {}", words(&mut rng, 40)));
+            type_text(&mut page, &format!(" {}", words(&mut rng, 40, &typed)));
         }
         let Some(kept) = pressing(&mut page, leaving) else {
             continue;
@@ -468,8 +610,13 @@ fn failures_of(seed: u64) -> Vec<String> {
     failures
 }
 
-fn open_page(text: &str) -> Page {
-    let mut page = super::caret::open(&[("a.md".to_owned(), text.to_owned())]);
+fn open_page(texts: &[String]) -> Page {
+    let files: Vec<(String, String)> = texts
+        .iter()
+        .enumerate()
+        .map(|(at, text)| (format!("scene-{at:02}.md"), text.clone()))
+        .collect();
+    let mut page = super::caret::open(&files);
     activate(&mut page);
     page.cx.update(|cx| cx.set_reduce_motion(true));
     page
@@ -479,7 +626,7 @@ fn open_page(text: &str) -> Page {
 fn the_row_being_read_keeps_its_place_whenever_a_lift_changes() {
     let mut failures = Vec::new();
     for seed in 0..PAGES {
-        failures.extend(failures_of(seed));
+        failures.extend(failures_of(seed, &default_shape(seed)));
     }
     assert!(
         failures.is_empty(),
@@ -492,4 +639,29 @@ fn the_row_being_read_keeps_its_place_whenever_a_lift_changes() {
             .collect::<Vec<_>>()
             .join("\n")
     );
+}
+
+/// The wide run: more seeds, longer pages, pages of several scenes and rows
+/// that run right to left, with every failure listed.
+/// `ESTEL_WIDE_SEEDS=100-140 cargo test --release -p estel-ui --test prose
+/// the_wide_run -- --ignored --nocapture`.
+#[test]
+#[ignore = "a long run, for looking for new failures"]
+fn the_wide_run_of_the_row_being_read() {
+    let (from, to) = std::env::var("ESTEL_WIDE_SEEDS")
+        .ok()
+        .and_then(|range| {
+            let (from, to) = range.split_once('-')?;
+            Some((from.parse().ok()?, to.parse().ok()?))
+        })
+        .unwrap_or((100u64, 140u64));
+    let mut failures = Vec::new();
+    for seed in from..to {
+        failures.extend(failures_of(seed, &wide_shape(seed)));
+    }
+    println!("{} pages, {} failures", to - from, failures.len());
+    for failure in &failures {
+        println!("{failure}");
+    }
+    assert!(failures.is_empty(), "{} failures", failures.len());
 }
