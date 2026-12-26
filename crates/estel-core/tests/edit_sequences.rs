@@ -32,7 +32,14 @@
 //!     blocks between them) may read back as part of that source text, and two
 //!     list-shaped source blocks with only a blank line between them read back
 //!     as one. List-shaped is source text with a list item in it or with an
-//!     indented first line, which goes on with the item before it. Source
+//!     indented first line, which goes on with the item before it. A
+//!     paragraph written as it was read (never edited, or edited back to what
+//!     it was) whose source line starts with two or more spaces or a tab,
+//!     directly after edited source text that holds a list-opening line or
+//!     after another such paragraph, may read back as part of that source
+//!     text; bytes stable, every non-blank
+//!     character kept. A paragraph the writer typed or edited, a heading, a
+//!     quote and a list item never falls under this. Source
 //!     blocks of link reference definitions that stand together read back as
 //!     one block, as they do in any file. Only such a run of blocks, never a
 //!     heading, paragraph, quote, scene break or other source text, and what
@@ -1207,6 +1214,9 @@ fn expected(blocks: &[Block]) -> Vec<Item> {
     // Where in `flat` the last source text stands that was edited and has a
     // line that opens a list.
     let mut edited_list_source: Option<usize> = None;
+    // Where in `flat` the last paragraph stands that is written as it was read,
+    // indented, after a list item or list source.
+    let mut indented_paragraph: Option<usize> = None;
     for (at, block) in blocks.iter().enumerate() {
         let last_is_item = matches!(
             flat.last(),
@@ -1239,14 +1249,16 @@ fn expected(blocks: &[Block]) -> Vec<Item> {
         if block.kind() != BlockKind::RawPassthrough {
             let own_text = written(std::slice::from_ref(block));
             let own_text = own_text.trim_matches('\n');
-            // An unedited paragraph whose source line starts with two spaces
+            // A paragraph written as it was read, whose source line starts with two spaces
             // or a tab, directly after edited source text with a list-opening
             // line, may read back as part of that text (difference 10).
-            let goes_on_with_source = edited_list_source == flat.len().checked_sub(1)
+            let goes_on_with_source = (edited_list_source == flat.len().checked_sub(1)
                 && edited_list_source.is_some()
+                || indented_paragraph == flat.len().checked_sub(1) && indented_paragraph.is_some())
                 && (own_text.starts_with("  ") || own_text.starts_with('\t'));
-            if block.rev() == 0
-                && block.kind() == BlockKind::Paragraph
+            // (A paragraph is written indented only when it is written as it
+            // was read: never edited, or edited back to what it was.)
+            if block.kind() == BlockKind::Paragraph
                 && (goes_on_with_source || (last_is_item && own_text.starts_with([' ', '\t'])))
             {
                 // A paragraph that was not edited is written as it was read,
@@ -1257,6 +1269,7 @@ fn expected(blocks: &[Block]) -> Vec<Item> {
                         .to_owned(),
                     closes: false,
                 });
+                indented_paragraph = Some(flat.len() - 1);
                 continue;
             }
             if block.rev() == 0
@@ -2433,12 +2446,26 @@ fn inside_a_word_nothing_closes(
                 .filter(|c| !c.is_whitespace())
                 .count();
             let mut emit = got.clone();
-            // The characters the flag is put back on: those that lost it.
-            let restored = emit[solid_before..solid_before + solid_in]
+            // The characters of the run that the flag is put back on: those
+            // that lost it. (A mark that crosses a line break reaches into
+            // the next run; that part is not this run's to carry.)
+            let (run_from, run_to) = (
+                chars[..runs[run].start]
+                    .iter()
+                    .filter(|c| !c.is_whitespace())
+                    .count(),
+                chars[..runs[run].end]
+                    .iter()
+                    .filter(|c| !c.is_whitespace())
+                    .count(),
+            );
+            let put_from = solid_before.max(run_from);
+            let put_to = (solid_before + solid_in).min(run_to);
+            let restored = emit[put_from..put_to]
                 .iter()
                 .filter(|flags| *flags & bit == 0)
                 .count();
-            for slot in &mut emit[solid_before..solid_before + solid_in] {
+            for slot in &mut emit[put_from..put_to] {
                 *slot |= bit;
             }
             let check: Vec<Option<u8>> = (0..emit.len())
@@ -2458,16 +2485,6 @@ fn inside_a_word_nothing_closes(
             // on fewer characters: the flag put back, and a flag kept on a
             // shorter mark of the same run taken away instead, cannot be
             // carried either.
-            let (run_from, run_to) = (
-                chars[..runs[run].start]
-                    .iter()
-                    .filter(|c| !c.is_whitespace())
-                    .count(),
-                chars[..runs[run].end]
-                    .iter()
-                    .filter(|c| !c.is_whitespace())
-                    .count(),
-            );
             for other in block.marks() {
                 let before = block.text()[..other.range.start]
                     .chars()
@@ -3026,7 +3043,7 @@ fn documents_that_failed_before_stay_fixed() {
 
 /// States of the wider generator (marks on one word, bracketed words, a
 /// definition inside a code block) that once failed, kept like the others.
-const FIXED_WIDE_STATES: [u64; 23] = [
+const FIXED_WIDE_STATES: [u64; 24] = [
     8_357_857_123_447_666_016,
     17_231_201_486_903_931_680,
     10_644_234_520_007_608_994,
@@ -3050,6 +3067,7 @@ const FIXED_WIDE_STATES: [u64; 23] = [
     2_541_182_329_547_362_611,
     1_876_533_270_880_160_295,
     6_064_053_019_225_391_704,
+    15_166_085_901_536_085_388,
 ];
 
 #[test]
@@ -3066,13 +3084,17 @@ fn wide_documents_that_failed_before_stay_fixed() {
 }
 
 /// States of the generator with the keys that type and paste that once failed.
-const FIXED_TYPED_STATES: [u64; 6] = [
+const FIXED_TYPED_STATES: [u64; 10] = [
     12_521_987_249_085_323_589,
     682_119_306_940_301_380,
     590_178_107_814_918_593,
     8_185_237_724_005_203_864,
     2_076_954_334_236_805_596,
     12_943_848_040_187_360_734,
+    7_658_267_568_234_276_697,
+    11_698_996_456_239_710_687,
+    344_773_007_301_332_194,
+    2_697_550_938_914_303_657,
 ];
 
 #[test]
