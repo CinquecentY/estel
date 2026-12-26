@@ -668,7 +668,7 @@ fn an_open_marker_shows_its_source_on_a_tint_and_no_pin() {
             .read(cx)
             .paint_items()
             .iter()
-            .filter(|item| matches!(item, PaintItem::Fill { .. }))
+            .filter(|item| matches!(item, PaintItem::Tint { .. }))
             .count()
     });
     assert_eq!(tints, 1, "the tint behind the source");

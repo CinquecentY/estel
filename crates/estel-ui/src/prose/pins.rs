@@ -192,6 +192,11 @@ const FOOT_EM: f32 = 0.2;
 const FOOT_TRIM: f32 = 1.0;
 /// How much of a marker's colour tints its source while it is edited.
 pub const TINT_ALPHA: f32 = 0.14;
+/// How far the tint reaches past the source's text on each side, above and
+/// below it, and how round its corners are.
+pub const TINT_PAD_X: f32 = 3.0;
+pub const TINT_PAD_Y: f32 = 1.0;
+pub const TINT_RADIUS: f32 = 3.0;
 /// The most a colour channel can be.
 const FULL: f32 = 1.0;
 /// How much brighter a pin is when the pointer is over it.

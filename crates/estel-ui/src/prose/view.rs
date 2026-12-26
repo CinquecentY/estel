@@ -16,9 +16,7 @@ use gpui_kit::{
 };
 use gpui_kit::{Window, base::TestTextExt as _};
 
-use super::accessibility::{
-    pins_for, push_pins, push_runs, push_selection, rows_for, selection_ends,
-};
+use super::accessibility::{push_runs, push_selection, rows_for, selection_ends};
 use super::blink::Blink;
 use super::cache::{LayoutCache, LayoutKey};
 use super::caret::{Caret, first_place, pos_of};
@@ -700,7 +698,33 @@ impl Render for ProseView {
         });
         let value = self.frame.rows_text();
         let runs = rows_for(&self.frame, window.scale_factor(), (0.0, 0.0));
-        let pins = pins_for(&self.frame, window.scale_factor(), (0.0, 0.0));
+        let pin_nodes: Vec<_> = self
+            .frame
+            .pins()
+            .iter()
+            .enumerate()
+            .map(|(index, pin)| {
+                // One node for each marker, laid over its place: a button
+                // named for the marker whose value is what it shows as. It
+                // takes no input of its own; the canvas does.
+                div()
+                    .id(("marker", index))
+                    .role(Role::Button)
+                    .aria_label(
+                        estel_core::marker::REGISTERED
+                            .get(pin.kind)
+                            .copied()
+                            .unwrap_or(""),
+                    )
+                    .aria_value(pin.state.word())
+                    .absolute()
+                    .left(px(pin.x))
+                    .top(px(pin.y))
+                    .w(px(pin.width))
+                    .h(px(pin.height))
+                    .test_support()
+            })
+            .collect();
         let ring = (self.ring && self.focus.is_focused(window)).then(|| Ring {
             width: Typography::STANDARD.focus_ring_width,
             color: token_colour(&theme, Token::AccentPrimary),
@@ -716,7 +740,6 @@ impl Render for ProseView {
             .aria_value(value)
             .a11y_synthetic_children(move |builder| {
                 push_runs(&runs, builder);
-                push_pins(&pins, builder);
                 push_selection(ends, builder);
             })
             .key_context("ProseEditor")
@@ -724,6 +747,7 @@ impl Render for ProseView {
             .size_full()
             .bg(token_colour(&theme, Token::BgCanvas))
             .child(canvas)
+            .children(pin_nodes)
             .test_support()
             .track_focus(&self.focus)
             .on_scroll(

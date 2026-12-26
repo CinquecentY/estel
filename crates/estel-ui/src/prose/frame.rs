@@ -80,6 +80,16 @@ pub enum PaintItem {
         bottom: f32,
         color: Hsla,
     },
+    /// The tint behind the source of a marker that is being edited: a box a
+    /// little larger than its text, with rounded corners.
+    Tint {
+        left: f32,
+        top: f32,
+        right: f32,
+        bottom: f32,
+        radius: f32,
+        color: Hsla,
+    },
     /// A collapsed marker. Its edges are put on device pixels where it is
     /// drawn, because only the canvas knows the display scale.
     Pin {
@@ -494,19 +504,22 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
                         token_colour(self.ctx.theme, pins::token_of(pin.kind)),
                         pins::TINT_ALPHA,
                     );
-                    let top = block_top + row_index as f32 * row.height;
-                    let bottom = block_top + (row_index + 1) as f32 * row.height;
+                    let (ascent, descent) = row.pieces.first().map_or((0.0, 0.0), |piece| {
+                        (f32::from(piece.line.ascent), f32::from(piece.line.descent))
+                    });
+                    let baseline = y + (row.height - ascent - descent) / 2.0 + ascent;
                     let (from, to) = (
                         pin.range.start.max(row.range.start),
                         pin.range.end.min(row.range.end),
                     );
                     if from < to {
                         for (left, right) in RowPoints::new(row).spans(from, to, self.ctx.column) {
-                            self.frame.items.push(PaintItem::Fill {
-                                left: self.column_left + left,
-                                top,
-                                right: self.column_left + right,
-                                bottom,
+                            self.frame.items.push(PaintItem::Tint {
+                                left: self.column_left + left - pins::TINT_PAD_X,
+                                top: baseline - ascent - pins::TINT_PAD_Y,
+                                right: self.column_left + right + pins::TINT_PAD_X,
+                                bottom: baseline + descent + pins::TINT_PAD_Y,
+                                radius: pins::TINT_RADIUS,
                                 color: tint,
                             });
                         }
