@@ -24,7 +24,7 @@ use super::cache::{LayoutCache, LayoutKey};
 use super::caret::{Caret, first_place, pos_of};
 use super::flow::{SceneLayout, layout_scene};
 use super::frame::{FrameBuilder, FrameRows, RowGeometry};
-use super::layout::{LayoutContext, PROSE_FONT, layout_block_with, token_colour};
+use super::layout::{LayoutContext, PROSE_FONT, VisualRow, layout_block_with, token_colour};
 use super::motion::{PinMotions, Press};
 use super::nav::{Pos, row_of};
 use super::notes::{NoteCache, Notes};
@@ -55,16 +55,28 @@ const SAME_HEIGHT: f64 = 0.01;
 struct RowPlace {
     slot: usize,
     block: usize,
+    /// The byte the row is found again by, and the side of a wrap it is on.
+    /// A caret at the end of a row that wraps is also at the start of the
+    /// next one; the affinity says which of the two rows it is drawn on, so
+    /// it is kept with the byte.
     byte: usize,
+    upstream: bool,
     y: f32,
-    /// The room the rows lift above this row's text, from the top of the
-    /// scene to the row, as the layout the place was found in had it.
-    lift: f32,
+    /// How far the row's top is from the top of its scene, as the layout the
+    /// place was found in had it.
+    inside: f32,
 }
 
-/// The room the rows lift in a scene above the text line that holds `byte` of
-/// block `block`, that line's own included.
-fn lift_through(scene: &SceneLayout, block: usize, byte: usize) -> f32 {
+/// The row of `rows` that holds `byte`, on the side of a wrap `upstream` says.
+fn row_holding(rows: &[VisualRow], byte: usize, upstream: bool) -> usize {
+    let ranges: Vec<_> = rows.iter().map(|row| row.range.clone()).collect();
+    row_of(&ranges, byte, upstream)
+}
+
+/// The room the rows lift in a scene above the text line that holds `byte`
+/// of block `block` (on the side of a wrap `upstream` says), that line's own
+/// included.
+pub(super) fn lift_through(scene: &SceneLayout, block: usize, byte: usize, upstream: bool) -> f32 {
     let above: f32 = scene.blocks[..block.min(scene.blocks.len())]
         .iter()
         .map(|placed| placed.layout.rows.iter().map(|row| row.lift).sum::<f32>())
@@ -73,10 +85,7 @@ fn lift_through(scene: &SceneLayout, block: usize, byte: usize) -> f32 {
         return above;
     };
     let rows = &placed.layout.rows;
-    let held = rows
-        .iter()
-        .rposition(|row| row.range.start <= byte)
-        .unwrap_or(0);
+    let held = row_holding(rows, byte, upstream);
     above + rows.iter().take(held + 1).map(|row| row.lift).sum::<f32>()
 }
 
@@ -100,21 +109,16 @@ impl RowPlace {
             && let Some(placed) = scene.blocks.get(at.block)
         {
             let top = page.offset(at.scene) as f32 - scroll_top;
-            let ranges: Vec<_> = placed
-                .layout
-                .rows
-                .iter()
-                .map(|row| row.range.clone())
-                .collect();
-            let row = &placed.layout.rows[row_of(&ranges, at.byte, at.upstream)];
+            let row = &placed.layout.rows[row_holding(&placed.layout.rows, at.byte, at.upstream)];
             let y = top + placed.y + row.y;
             if y + row.height > 0.0 && y < pane_height {
                 return Some(Self {
                     slot: at.scene,
                     block: at.block,
                     byte: at.byte,
+                    upstream: at.upstream,
                     y,
-                    lift: lift_through(scene, at.block, at.byte),
+                    inside: placed.y + row.y,
                 });
             }
         }
@@ -134,8 +138,9 @@ impl RowPlace {
                             slot,
                             block,
                             byte: row.range.start,
+                            upstream: false,
                             y,
-                            lift: lift_through(scene, block, row.range.start),
+                            inside: placed.y + row.y,
                         });
                     }
                 }
@@ -149,10 +154,7 @@ impl RowPlace {
     fn distance_in(&self, scene: &SceneLayout) -> Option<f64> {
         let placed = scene.blocks.get(self.block)?;
         let rows = &placed.layout.rows;
-        let row = rows
-            .iter()
-            .rfind(|row| row.range.start <= self.byte)
-            .or(rows.first())?;
+        let row = rows.get(row_holding(rows, self.byte, self.upstream))?;
         Some(f64::from(placed.y + row.y - self.y))
     }
 }
@@ -697,15 +699,16 @@ impl ProseView {
             }
         }
 
-        // A row's lift changed by something else than the key (a marker
-        // opened for editing or put back, a note of other lines after an
-        // edit): the text of the row the writer is looking at stays where it
-        // was, as far as the page's ends let it.
+        // A row moved inside its scene by something else than the key (a
+        // marker opened for editing or put back, a note of other lines after
+        // an edit, a line that wraps in another place): the text of the row
+        // the writer is looking at stays where it was, as far as the page's
+        // ends let it.
         if !changed
             && let Some(row) = &kept_row
             && let Some(scene) = layouts.get(&row.slot)
-            && (lift_through(scene, row.block, row.byte) - row.lift).abs() > SAME_HEIGHT as f32
             && let Some(distance) = row.distance_in(scene)
+            && (distance as f32 + row.y - row.inside).abs() > SAME_HEIGHT as f32
         {
             self.page.restore_anchor(row.slot, distance);
         }

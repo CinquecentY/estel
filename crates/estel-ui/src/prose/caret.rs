@@ -449,13 +449,30 @@ impl ProseView {
 
     /// Scrolls the page, if it has to be, so that the row of `place` has the
     /// margin of one body line between it and the edge of the pane.
+    ///
+    /// The page answers a change of the room rows lift above the caret's row
+    /// once, by holding the row's text where it was when the frame is laid
+    /// out. So the row is looked at here where that will put it: the room it
+    /// gained or lost since the last frame is not counted a second time.
     pub(super) fn show_place(&mut self, place: &Place, cx: &App) {
         let pane_height = f64::from(self.pane.1);
+        // The scenes of the last frame, to see what the lifts were.
+        let drawn = if self.lifted {
+            std::mem::take(&mut self.laid)
+        } else {
+            HashMap::new()
+        };
         let target = self
             .with_page(cx, |live, page| {
                 let head = live.pos_of(place)?;
                 let rows = live.rows(head.scene, head.block);
                 let row = nav::row_of(&rows, head.byte, head.upstream);
+                let regained = drawn.get(&head.scene).map_or(0.0, |was| {
+                    let lift = |scene: &SceneLayout| {
+                        super::view::lift_through(scene, head.block, head.byte, head.upstream)
+                    };
+                    lift(&live.scene(head.scene)) - lift(was)
+                });
                 let reach = Reach {
                     scroll_top: page.scroll_top(),
                     pane_height,
@@ -464,12 +481,15 @@ impl ProseView {
                 };
                 scroll_to_show(
                     page.offset(head.scene),
-                    f64::from(live.row_top(head.scene, head.block, row)),
+                    f64::from(live.row_top(head.scene, head.block, row) - regained),
                     f64::from(live.row_height(head.scene, head.block, row)),
                     reach,
                 )
             })
             .flatten();
+        if !drawn.is_empty() {
+            self.laid = drawn;
+        }
         if let Some(scroll_top) = target {
             self.page.set_viewport(scroll_top, pane_height);
         }

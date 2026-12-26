@@ -1760,3 +1760,189 @@ fn a_lifted_room_that_is_all_of_its_row_on_the_screen_is_still_drawn() {
             .any(|item| matches!(item, PaintItem::OpenPin { .. }))
     );
 }
+
+// At the bottom of the page --------------------------------------------------------
+
+fn bottom_page() -> Page {
+    let text: String = (0..30)
+        .map(|n| format!("line {n} with [TODO: note number {n}] in it\n\n"))
+        .collect();
+    let mut page = with_text(&text);
+    key(&mut page, "ctrl-end");
+    open_now(&mut page);
+    page
+}
+
+/// The rows of the page between `from` and `to` words, for the walk out of a
+/// marker: where the text of one line stands now.
+fn row_of(page: &Page, number: usize) -> f32 {
+    text_y(page, &format!("line {number} "))
+}
+
+/// The caret's row keeps its place on this frame and on the two after it.
+#[track_caller]
+fn holds(page: &mut Page, number: usize, before: f32, what: &str) {
+    for frame in 0..3 {
+        keeps(
+            page,
+            &format!("line {number} "),
+            before,
+            &format!("{what}, frame {frame}"),
+        );
+        page.frame();
+    }
+}
+
+const BEHIND_THE_LAST: usize = 29;
+
+/// Where the last row that shows `word` stands.
+fn last_text_y(page: &Page, word: &str) -> f32 {
+    page.rows()
+        .iter()
+        .rev()
+        .find(|row| row.3.contains(word))
+        .map(|row| row.1)
+        .unwrap_or_else(|| panic!("no row shows {word:?}"))
+}
+
+/// The caret goes `up` rows above the last and into its marker, by the arrows.
+fn into_the_marker(page: &mut Page, up: usize) -> usize {
+    let number = BEHIND_THE_LAST - up;
+    for _ in 0..up {
+        key(page, "up");
+    }
+    key(page, "home");
+    let prefix = format!("line {number} with ").len();
+    for _ in 0..=prefix {
+        key(page, "right");
+    }
+    assert!(
+        editing(page),
+        "line {number}: the marker is open for editing"
+    );
+    number
+}
+
+#[test]
+fn leaving_a_marker_on_the_last_row_keeps_the_row_where_it_was() {
+    for up in [0, 1, 3] {
+        let mut page = bottom_page();
+        key(&mut page, "ctrl-end");
+        for _ in 0..up {
+            key(&mut page, "up");
+        }
+        let number = BEHIND_THE_LAST - up;
+        let before = row_of(&page, number);
+        let number = into_the_marker(&mut page, up);
+        holds(&mut page, number, before, &format!("up {up}: entering"));
+        key(&mut page, "escape");
+        assert!(!editing(&page));
+        holds(
+            &mut page,
+            number,
+            before,
+            &format!("up {up}: leaving by escape"),
+        );
+        key(&mut page, "ctrl-end");
+        for _ in 0..up {
+            key(&mut page, "up");
+        }
+        keeps(&page, &format!("line {number} "), before, "after ctrl-end");
+    }
+}
+
+#[test]
+fn walking_out_of_a_marker_on_the_last_row_keeps_the_row_where_it_was() {
+    for up in [0, 2] {
+        let mut page = bottom_page();
+        let before = row_of(&page, BEHIND_THE_LAST - up);
+        let number = into_the_marker(&mut page, up);
+        key(&mut page, "end");
+        assert!(!editing(&page));
+        holds(&mut page, number, before, &format!("up {up}: walking out"));
+    }
+}
+
+#[test]
+fn a_click_on_an_open_bar_on_the_last_row_keeps_the_row_where_it_was() {
+    let mut page = bottom_page();
+    at_scale(&mut page, 1.0);
+    let before = row_of(&page, BEHIND_THE_LAST);
+    let g = pins(&page).last().cloned().expect("a pin");
+    let area = hit_area(g.x, g.y, g.height, 16.5, Pane::default());
+    let centre = (area.0 + area.2) / 2.0;
+    press(
+        &mut page,
+        (centre, area.3 - corner() + 4.0),
+        1,
+        gpui_kit::Modifiers::default(),
+    );
+    assert!(editing(&page));
+    holds(&mut page, BEHIND_THE_LAST, before, "the click");
+    key(&mut page, "escape");
+    holds(&mut page, BEHIND_THE_LAST, before, "leaving");
+}
+
+#[test]
+fn a_note_that_grows_a_line_when_it_collapses_keeps_the_last_row_where_it_was() {
+    let mut page = bottom_page();
+    into_the_marker(&mut page, 0);
+    key(
+        &mut page,
+        "right right right right right right right right right right right right",
+    );
+    type_text(
+        &mut page,
+        &" with a good many more words than one line holds here".repeat(2),
+    );
+    // The source of the marker wraps; the caret is on its last row, which
+    // holds the words after the marker.
+    let before = last_text_y(&page, "in it");
+    key(&mut page, "escape");
+    assert!(!editing(&page));
+    assert!(lift(&page) > 14.0);
+    for frame in 0..3 {
+        let now = last_text_y(&page, "in it");
+        assert!(
+            (now - before).abs() < 0.5,
+            "the note grew, frame {frame}: {before} -> {now}"
+        );
+        page.frame();
+    }
+}
+
+#[test]
+fn the_toggle_at_the_bottom_of_the_page_keeps_the_last_row_both_ways() {
+    let mut page = bottom_page();
+    let before = row_of(&page, BEHIND_THE_LAST);
+    key(&mut page, "ctrl-k m");
+    holds(&mut page, BEHIND_THE_LAST, before, "closing");
+    key(&mut page, "ctrl-k m");
+    holds(&mut page, BEHIND_THE_LAST, before, "opening");
+}
+
+#[test]
+fn on_a_page_shorter_than_the_pane_a_row_that_changes_its_lift_moves_by_it() {
+    // Nothing can be scrolled, so the text above the row stays and the row
+    // and what follows it move by the room the row lifts.
+    let mut page = with_text("first line\n\nline 1 with [TODO: note] in it\n\nlast line\n");
+    key(&mut page, "ctrl-end");
+    open_now(&mut page);
+    let (first, row, last) = (
+        text_y(&page, "first line"),
+        text_y(&page, "line 1 "),
+        text_y(&page, "last line"),
+    );
+    key(&mut page, "ctrl-home down home");
+    for _ in 0..=("line 1 with ".len()) {
+        key(&mut page, "right");
+    }
+    assert!(editing(&page));
+    assert!((text_y(&page, "first line") - first).abs() < 0.5);
+    assert!((row - text_y(&page, "line 1 ") - 14.0).abs() < 0.5);
+    assert!((last - text_y(&page, "last line") - 14.0).abs() < 0.5);
+    key(&mut page, "escape");
+    assert!((text_y(&page, "first line") - first).abs() < 0.5);
+    keeps(&page, "line 1 ", row, "back");
+    keeps(&page, "last line", last, "back");
+}
