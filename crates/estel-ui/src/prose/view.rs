@@ -349,9 +349,10 @@ pub struct ProseView {
     /// drawn for.
     pub(super) lifted: bool,
     last_lifted: Option<bool>,
-    /// The place of the caret as the last frame drew it, which is the row
-    /// the writer was reading when a key moved the caret or left a marker.
-    last_caret: Option<Pos>,
+    /// The place of the caret as the last frame drew it, with the id of its
+    /// block: the row the writer was reading when a key moved the caret or
+    /// left a marker.
+    last_caret: Option<(Pos, Option<BlockId>)>,
     /// Where the caret was when the window was last told, so it is told when
     /// it moves.
     reported_caret: Option<Selection<super::place::Place>>,
@@ -682,8 +683,19 @@ impl ProseView {
         // The row to keep is the one the last frame drew the caret on: a key
         // can put the caret on a row of the old layout that the writer was
         // not reading (the end of a marker that closes is on its last row
-        // when it was open, and on the row of the pin when it is not).
-        let drawn_caret = std::mem::replace(&mut self.last_caret, caret_at);
+        // when it was open, and on the row of the pin when it is not). Where
+        // an edit merged or removed blocks, the block of that place is not
+        // the block it was, and the new caret's place is the one to use.
+        let block_of = |pos: Pos| {
+            let doc = self.page.slots().get(pos.scene)?.doc;
+            let open = session.store().get(doc)?;
+            open.doc.blocks.get(pos.block).map(|block| block.id)
+        };
+        let drawn_caret = match self.last_caret {
+            Some((pos, id)) if block_of(pos) == id => Some(pos),
+            _ => caret_at,
+        };
+        self.last_caret = caret_at.map(|pos| (pos, block_of(pos)));
         // While rows are lifted, or were, a row that gains or loses its lift
         // moves the text under it: the row the writer is looking at is kept
         // for that too.
