@@ -66,6 +66,13 @@ pub trait Page {
     fn scene_height(&self, scene: usize) -> f32;
     /// Whether the block is a scene break.
     fn is_break(&self, scene: usize, block: usize) -> bool;
+    /// The bytes of the block's text that stand for one place each: a
+    /// collapsed marker is one place wide. A key that is not a plain arrow
+    /// never leaves the caret inside one, and a selection grows across one
+    /// as a whole.
+    fn atoms(&self, _scene: usize, _block: usize) -> Vec<Range<usize>> {
+        Vec::new()
+    }
 }
 
 /// Where the caret goes, by key.
@@ -353,6 +360,37 @@ fn scene_or_page_end(page: &dyn Page, pos: Pos) -> Option<Pos> {
     }
 }
 
+/// `pos` moved out of the collapsed marker it is inside, to the edge the key
+/// was going towards. A plain arrow key is the one that goes inside, to open
+/// the marker; every key that extends a selection goes across.
+fn outside_atoms(page: &dyn Page, pos: Pos, step: Step, extend: bool) -> Pos {
+    if matches!(step, Step::Left | Step::Right) && !extend {
+        return pos;
+    }
+    let atoms = page.atoms(pos.scene, pos.block);
+    let Some(atom) = atoms
+        .iter()
+        .find(|atom| atom.start < pos.byte && pos.byte < atom.end)
+    else {
+        return pos;
+    };
+    let backwards = matches!(
+        step,
+        Step::Left
+            | Step::WordStart
+            | Step::RowStart
+            | Step::ParagraphUp
+            | Step::RowUp
+            | Step::PageUp
+            | Step::SceneOrPageStart
+    );
+    Pos::at(
+        pos.scene,
+        pos.block,
+        if backwards { atom.start } else { atom.end },
+    )
+}
+
 /// Moves the head of `selection` by `step`. With `extend` the anchor stays;
 /// without it the selection becomes a caret at the new head, except that
 /// `Left` and `Right` on a selection collapse it to its start or end instead
@@ -429,6 +467,7 @@ pub fn apply(
             (here != row_ref(page, head)).then(|| land(page, here, x))
         }
     };
+    let target = target.map(|target| outside_atoms(page, target, step, extend));
     // A key that cannot move the head (it is at the edge of the page) still
     // gives up a selection when it is not extended: the caret stays where the
     // head is.

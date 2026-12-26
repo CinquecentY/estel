@@ -1,0 +1,783 @@
+//! Collapsed markers in a shaped line: the room they take, in either
+//! direction.
+
+use estel_ui::prose::pins::{FOOTPRINT, blanked, make_room};
+use gpui_kit::ShapedLine;
+
+use super::common::{body_line, text_system};
+
+fn xs(line: &ShapedLine) -> Vec<(usize, f32)> {
+    let mut glyphs: Vec<(usize, f32)> = line
+        .runs
+        .iter()
+        .flat_map(|run| run.glyphs.iter())
+        .map(|glyph| (glyph.index, f32::from(glyph.position.x)))
+        .collect();
+    glyphs.sort_by_key(|&(index, _)| index);
+    glyphs
+}
+
+fn near(actual: f32, expected: f32) {
+    assert!(
+        (actual - expected).abs() < 0.02,
+        "{actual} is not {expected}"
+    );
+}
+
+fn at(glyphs: &[(usize, f32)], index: usize) -> f32 {
+    glyphs
+        .iter()
+        .find(|&&(i, _)| i == index)
+        .unwrap_or_else(|| panic!("a glyph for byte {index}"))
+        .1
+}
+
+#[test]
+fn a_marker_in_left_to_right_text_takes_the_footprint_and_moves_what_follows() {
+    let system = text_system();
+    let source = "Alpha [TODO: a note] beta";
+    let marker = 6..20;
+    let spaced = body_line(&system, &blanked(source, std::slice::from_ref(&marker)));
+    let before = xs(&spaced);
+    let patched = make_room(&spaced, std::slice::from_ref(&marker));
+    let after = xs(&patched);
+    let room = at(&before, 20) - at(&before, 6);
+    // Everything before the marker is where it was.
+    for index in 0..6 {
+        near(at(&after, index), at(&before, index));
+    }
+    // The marker's glyphs share the left edge of its room.
+    for index in 6..20 {
+        near(at(&after, index), at(&before, 6));
+    }
+    // What follows moves by the difference, and so does the line.
+    let delta = FOOTPRINT - room;
+    near(at(&after, 20), at(&before, 20) + delta);
+    near(at(&after, 24), at(&before, 24) + delta);
+    near(
+        f32::from(patched.width()),
+        f32::from(spaced.width()) + delta,
+    );
+    near(at(&after, 20) - at(&after, 6), FOOTPRINT);
+    // The text and the length are the line's own.
+    assert_eq!(patched.text, spaced.text);
+    assert_eq!(patched.len(), spaced.len());
+}
+
+#[test]
+fn a_marker_at_the_start_and_at_the_end_of_a_line_takes_the_footprint_too() {
+    let system = text_system();
+    for (source, marker) in [("[TODO] words", 0..6), ("words [TODO]", 6..12)] {
+        let spaced = body_line(&system, &blanked(source, std::slice::from_ref(&marker)));
+        let before = xs(&spaced);
+        let patched = make_room(&spaced, std::slice::from_ref(&marker));
+        let after = xs(&patched);
+        let room = if marker.end == source.len() {
+            f32::from(spaced.width()) - at(&before, marker.start)
+        } else {
+            at(&before, marker.end) - at(&before, marker.start)
+        };
+        near(
+            f32::from(patched.width()),
+            f32::from(spaced.width()) + FOOTPRINT - room,
+        );
+        if marker.end < source.len() {
+            near(at(&after, marker.end) - at(&after, marker.start), FOOTPRINT);
+        }
+    }
+}
+
+#[test]
+fn two_markers_in_one_line_each_take_the_footprint() {
+    let system = text_system();
+    let source = "a [TODO] b [Retcon: x] c";
+    let markers = vec![2..8, 11..22];
+    let spaced = body_line(&system, &blanked(source, &markers));
+    let patched = make_room(&spaced, &markers);
+    let after = xs(&patched);
+    near(at(&after, 8) - at(&after, 2), FOOTPRINT);
+    near(at(&after, 22) - at(&after, 11), FOOTPRINT);
+}
+
+#[test]
+fn a_marker_in_right_to_left_text_takes_the_footprint_by_where_the_glyphs_are() {
+    let system = text_system();
+    let source = "\u{5e9}\u{5dc}\u{5d5}\u{5dd} [TODO] \u{5e2}\u{5d5}\u{5dc}\u{5dd}";
+    let start = source.find('[').unwrap();
+    let marker = start..start + 6;
+    let spaced = body_line(&system, &blanked(source, std::slice::from_ref(&marker)));
+    let patched = make_room(&spaced, std::slice::from_ref(&marker));
+    let (before, after) = (xs(&spaced), xs(&patched));
+    // The marker's glyphs share one place, and the distance between the glyph
+    // of the letter on either side of it grew or shrank to the footprint.
+    let marker_x = at(&after, start);
+    for index in start..start + 6 {
+        near(at(&after, index), marker_x);
+    }
+    let next = marker.end + 1;
+    let (left, right) = (at(&after, start - 1), at(&after, next));
+    // In right-to-left text the letter before the marker is on its right.
+    let (low, high) = (left.min(right), left.max(right));
+    assert!(
+        high - low > FOOTPRINT,
+        "the letters stand apart: {low} {high}"
+    );
+    // Nothing overlaps: the line is as wide as the glyphs say.
+    let delta = f32::from(patched.width()) - f32::from(spaced.width());
+    near(delta, FOOTPRINT - natural_room(&before, &spaced, &marker));
+    // Whatever stood to the right of the marker's room moved by the same
+    // difference, and what stood to its left did not.
+    let room_ends = before
+        .iter()
+        .map(|&(_, x)| x)
+        .filter(|&x| x > marker_x_before(&before, &marker) + 0.01 + room_of(&before, &marker))
+        .fold(f32::MAX, f32::min);
+    for (&(index, was), &(_, now)) in before.iter().zip(&after) {
+        if marker.contains(&index) {
+            continue;
+        }
+        if was >= room_ends - 0.01 {
+            near(now, was + delta);
+        } else {
+            near(now, was);
+        }
+    }
+}
+
+/// The width the marker's spaces took in the line as it was shaped.
+fn natural_room(
+    before: &[(usize, f32)],
+    line: &ShapedLine,
+    marker: &std::ops::Range<usize>,
+) -> f32 {
+    let xs: Vec<f32> = before.iter().map(|&(_, x)| x).collect();
+    let low = xs_of(before, marker).into_iter().fold(f32::MAX, f32::min);
+    let high = xs_of(before, marker).into_iter().fold(f32::MIN, f32::max);
+    let to = xs
+        .iter()
+        .copied()
+        .filter(|&x| x > high + 0.01)
+        .fold(f32::from(line.width()), f32::min);
+    to - low
+}
+
+fn xs_of(glyphs: &[(usize, f32)], marker: &std::ops::Range<usize>) -> Vec<f32> {
+    glyphs
+        .iter()
+        .filter(|(index, _)| marker.contains(index))
+        .map(|&(_, x)| x)
+        .collect()
+}
+
+fn marker_x_before(before: &[(usize, f32)], marker: &std::ops::Range<usize>) -> f32 {
+    xs_of(before, marker).into_iter().fold(f32::MAX, f32::min)
+}
+
+/// How far apart the marker's own glyphs stand.
+fn room_of(before: &[(usize, f32)], marker: &std::ops::Range<usize>) -> f32 {
+    let xs = xs_of(before, marker);
+    xs.iter().copied().fold(f32::MIN, f32::max) - xs.iter().copied().fold(f32::MAX, f32::min)
+}
+
+// The page: keys, the pointer, states and where pins are drawn ---------------
+
+use estel_ui::prose::frame::PaintItem;
+use estel_ui::prose::geometry::RowPoints;
+use estel_ui::prose::layout::VisualRow;
+use estel_ui::prose::pins::{
+    BAR_HEIGHT, BAR_WIDTH, HEAD_DIAMETER, Side, bar_device_pixels, pin_shape,
+};
+
+use super::caret::{head, key, open};
+use super::common::activate;
+use super::edit::{blocks, type_text};
+use super::page::Page;
+use super::pointer::{down, point_of, up};
+
+const WIDE: f32 = 100_000.0;
+
+fn with_text(text: &str) -> Page {
+    let mut page = open(&[("a.md".into(), text.to_owned())]);
+    activate(&mut page);
+    page
+}
+
+/// What the page is editing: the marker's bytes, when one is open.
+fn editing(page: &Page) -> Option<std::ops::Range<usize>> {
+    page.view.read_with(&page.cx, |window, cx| {
+        window.prose().read(cx).editing(cx).map(|(_, range)| range)
+    })
+}
+
+fn history(page: &Page) -> usize {
+    page.view.read_with(&page.cx, |window, cx| {
+        window.session().read(cx).history().transactions().len()
+    })
+}
+
+fn rows_laid(page: &Page) -> Vec<std::rc::Rc<estel_ui::prose::layout::BlockLayout>> {
+    page.view.read_with(&page.cx, |window, cx| {
+        window.prose().read(cx).cached_layouts()
+    })
+}
+
+fn visual_rows(page: &Page) -> Vec<VisualRow> {
+    rows_laid(page)
+        .iter()
+        .flat_map(|layout| layout.rows.iter().cloned())
+        .collect()
+}
+
+fn pins_of(page: &Page) -> Vec<(std::ops::Range<usize>, bool)> {
+    visual_rows(page)
+        .iter()
+        .flat_map(|row| {
+            row.pins
+                .iter()
+                .map(|pin| (pin.range.clone(), pin.collapsed))
+        })
+        .collect()
+}
+
+fn pin_items(page: &Page) -> Vec<(f32, Hsla)> {
+    page.view.read_with(&page.cx, |window, cx| {
+        window
+            .prose()
+            .read(cx)
+            .paint_items()
+            .iter()
+            .filter_map(|item| match item {
+                PaintItem::Pin { left, color, .. } => Some((*left, *color)),
+                _ => None,
+            })
+            .collect()
+    })
+}
+
+use gpui_kit::Hsla;
+
+#[test]
+fn a_collapsed_marker_is_one_pin_ten_pixels_wide_and_its_bytes_are_never_cut() {
+    let page = with_text("Alpha [TODO: a long note] beta [Retcon] gamma.\n");
+    let rows = visual_rows(&page);
+    assert_eq!(rows.len(), 1);
+    let points = RowPoints::new(&rows[0]);
+    for (range, collapsed) in pins_of(&page) {
+        assert!(collapsed);
+        let wide = points.caret_x(range.end, WIDE) - points.caret_x(range.start, WIDE);
+        near(wide, FOOTPRINT);
+        // No place of the row lies inside the marker.
+        assert!(
+            points
+                .bytes()
+                .iter()
+                .all(|&byte| byte <= range.start || byte >= range.end),
+            "a caret stop inside {range:?}"
+        );
+    }
+    assert_eq!(pin_items(&page).len(), 2);
+}
+
+#[test]
+fn a_pin_changes_no_row_pitch_row_position_or_block_height() {
+    let plain = with_text("Alpha beta gamma.\n\nSecond paragraph here.\n\nThird.\n");
+    let pinned = with_text("Alpha [TODO] gamma.\n\nSecond [Retcon: x] here.\n\nThird.\n");
+    let ys = |page: &Page| -> Vec<(f32, f32)> {
+        page.view.read_with(&page.cx, |window, cx| {
+            window
+                .prose()
+                .read(cx)
+                .rows()
+                .iter()
+                .map(|row| (row.y, row.height))
+                .collect()
+        })
+    };
+    assert_eq!(ys(&plain), ys(&pinned));
+}
+
+#[test]
+fn a_pin_that_would_cross_the_end_of_a_row_moves_down_whole() {
+    let mut page = with_text("Alpha beta gamma [Retcon: an unusually long note] delta epsilon.\n");
+    for width in (260..700).step_by(7) {
+        page.resize(width as f32 + 60.0, 600.0);
+        for row in visual_rows(&page) {
+            for pin in &row.pins {
+                assert!(
+                    row.range.start <= pin.range.start && pin.range.end <= row.range.end,
+                    "{:?} is cut by the row {:?} at {width}",
+                    pin.range,
+                    row.range
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn right_before_a_pin_opens_it_after_its_bracket_and_left_after_it_opens_it_before_the_bracket() {
+    let mut page = with_text("a [TODO] b\n");
+    key(&mut page, "right right");
+    assert_eq!(head(&page), (0, 0, 2));
+    assert_eq!(
+        editing(&page),
+        None,
+        "a caret before the pin does not open it"
+    );
+    key(&mut page, "right");
+    assert_eq!(head(&page), (0, 0, 3), "after the bracket");
+    assert_eq!(editing(&page), Some(2..8));
+    key(&mut page, "escape");
+    assert_eq!(head(&page), (0, 0, 8));
+    assert_eq!(editing(&page), None);
+    key(&mut page, "left");
+    assert_eq!(head(&page), (0, 0, 7), "before the closing bracket");
+    assert_eq!(editing(&page), Some(2..8));
+    assert_eq!(history(&page), 0, "opening and closing write nothing");
+}
+
+#[test]
+fn the_keys_that_are_not_the_plain_arrows_go_past_a_pin_and_never_open_it() {
+    for keys in [
+        "end",
+        "home",
+        "ctrl-right",
+        "ctrl-left",
+        "ctrl-end",
+        "ctrl-home",
+        "down",
+        "up",
+    ] {
+        let mut page = with_text("a [TODO] b [Retcon: c] d\n");
+        key(&mut page, "right right");
+        key(&mut page, keys);
+        key(&mut page, keys);
+        assert_eq!(editing(&page), None, "{keys}");
+        let (_, _, byte) = head(&page);
+        for (range, _) in pins_of(&page) {
+            assert!(
+                byte <= range.start || byte >= range.end,
+                "{keys} stopped in {range:?} at {byte}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_word_step_over_a_pin_lands_on_its_edge() {
+    let mut page = with_text("one [TODO] two\n");
+    key(&mut page, "ctrl-right ctrl-right");
+    let (_, _, byte) = head(&page);
+    assert!(byte <= 4 || byte >= 10, "{byte}");
+    key(&mut page, "end ctrl-left ctrl-left");
+    let (_, _, byte) = head(&page);
+    assert!(byte <= 4 || byte >= 10, "{byte}");
+    assert_eq!(editing(&page), None);
+}
+
+#[test]
+fn a_selection_grown_with_shift_crosses_a_pin_as_a_whole() {
+    let mut page = with_text("a [TODO] b\n");
+    key(&mut page, "right right shift-right");
+    assert_eq!(editing(&page), None);
+    assert_eq!(head(&page), (0, 0, 8));
+    key(&mut page, "shift-left");
+    assert_eq!(head(&page), (0, 0, 2));
+}
+
+#[test]
+fn backspace_and_delete_next_to_a_pin_open_it_and_delete_nothing() {
+    let mut page = with_text("a [TODO] b\n");
+    key(&mut page, "end left left");
+    assert_eq!(head(&page), (0, 0, 8));
+    assert_eq!(editing(&page), None);
+    key(&mut page, "backspace");
+    assert_eq!(blocks(&page, 0), ["p:a [TODO] b"]);
+    assert_eq!(editing(&page), Some(2..8));
+    assert_eq!(head(&page), (0, 0, 7));
+    assert_eq!(history(&page), 0);
+    key(&mut page, "escape");
+    key(&mut page, "left");
+    key(&mut page, "escape");
+    // The caret is after the pin: Backspace again, with the word key too.
+    key(&mut page, "ctrl-backspace");
+    assert_eq!(blocks(&page, 0), ["p:a [TODO] b"]);
+    assert_eq!(editing(&page), Some(2..8));
+    key(&mut page, "escape home right right");
+    assert_eq!(head(&page), (0, 0, 2));
+    key(&mut page, "delete");
+    assert_eq!(blocks(&page, 0), ["p:a [TODO] b"]);
+    assert_eq!(editing(&page), Some(2..8));
+    assert_eq!(head(&page), (0, 0, 3));
+    key(&mut page, "escape home right right ctrl-delete");
+    assert_eq!(blocks(&page, 0), ["p:a [TODO] b"]);
+    assert_eq!(editing(&page), Some(2..8));
+    assert_eq!(history(&page), 0);
+}
+
+#[test]
+fn a_word_delete_stops_at_a_pin_and_never_removes_one() {
+    let mut page = with_text("[TODO] word\n");
+    key(&mut page, "end ctrl-backspace");
+    assert_eq!(blocks(&page, 0), ["p:[TODO] "]);
+    key(&mut page, "ctrl-backspace");
+    assert_eq!(blocks(&page, 0), ["p:[TODO]"]);
+    assert_eq!(editing(&page), None);
+    let mut page = with_text("word [TODO]\n");
+    key(&mut page, "home ctrl-delete");
+    assert_eq!(blocks(&page, 0), ["p: [TODO]"]);
+    key(&mut page, "ctrl-delete");
+    assert_eq!(blocks(&page, 0), ["p:[TODO]"]);
+    assert_eq!(editing(&page), None);
+}
+
+#[test]
+fn a_selection_over_a_pin_is_deleted_with_it() {
+    let mut page = with_text("a [TODO] b\n");
+    key(&mut page, "right right shift-right backspace");
+    assert_eq!(blocks(&page, 0), ["p:a  b"]);
+}
+
+#[test]
+fn typing_the_closing_bracket_opens_the_marker_and_space_closes_it_after_its_own_step() {
+    let mut page = with_text("");
+    type_text(&mut page, "x [TODO :");
+    assert_eq!(editing(&page), None);
+    type_text(&mut page, "]");
+    assert_eq!(blocks(&page, 0), ["p:x [TODO :]"]);
+    assert_eq!(editing(&page), Some(2..10), "the closing bracket opens it");
+    let before = history(&page);
+    type_text(&mut page, " ");
+    assert_eq!(editing(&page), None);
+    assert_eq!(
+        blocks(&page, 0),
+        ["p:x [TODO] "],
+        "normalised, then the space"
+    );
+    assert_eq!(history(&page), before + 2, "a step for each");
+    key(&mut page, "ctrl-z");
+    assert_eq!(blocks(&page, 0), ["p:x [TODO]"]);
+    key(&mut page, "ctrl-z");
+    assert_eq!(blocks(&page, 0), ["p:x [TODO :]"]);
+    assert_eq!(editing(&page), None, "undo clears the open marker");
+}
+
+#[test]
+fn enter_after_the_closing_bracket_closes_the_marker_and_then_splits() {
+    let mut page = with_text("");
+    type_text(&mut page, "[TODO: note]");
+    assert_eq!(editing(&page), Some(0..12));
+    key(&mut page, "enter");
+    assert_eq!(blocks(&page, 0), ["p:[TODO: note]", "p:"]);
+    assert_eq!(editing(&page), None);
+}
+
+#[test]
+fn escape_closes_an_open_marker_with_the_caret_after_it_and_does_nothing_otherwise() {
+    let mut page = with_text("a [Todo: x] b\n");
+    key(&mut page, "escape");
+    assert_eq!(head(&page), (0, 0, 0));
+    assert_eq!(history(&page), 0);
+    key(&mut page, "right right right");
+    assert_eq!(editing(&page), Some(2..11));
+    key(&mut page, "escape");
+    assert_eq!(editing(&page), None);
+    assert_eq!(head(&page), (0, 0, 11));
+    assert_eq!(history(&page), 0, "a marker with a note needs no step");
+}
+
+#[test]
+fn a_marker_with_an_empty_note_loses_its_colon_in_a_step_of_its_own_when_it_closes() {
+    let mut page = with_text("a [Todo : ] b\n");
+    key(&mut page, "right right right");
+    assert_eq!(editing(&page), Some(2..11));
+    key(&mut page, "escape");
+    assert_eq!(blocks(&page, 0), ["p:a [Todo] b"]);
+    assert_eq!(head(&page), (0, 0, 8));
+    assert_eq!(history(&page), 1);
+    key(&mut page, "ctrl-z");
+    assert_eq!(blocks(&page, 0), ["p:a [Todo : ] b"]);
+    assert_eq!(editing(&page), None);
+}
+
+#[test]
+fn the_caret_leaving_an_open_marker_closes_it_and_carries_the_caret_through_the_step() {
+    let mut page = with_text("a [TODO:] b\n");
+    key(&mut page, "right right right");
+    assert_eq!(editing(&page), Some(2..9));
+    key(&mut page, "end");
+    assert_eq!(editing(&page), None);
+    assert_eq!(blocks(&page, 0), ["p:a [TODO] b"]);
+    assert_eq!(head(&page), (0, 0, 12 - 2));
+    let mut page = with_text("a [TODO: note] b\n");
+    key(&mut page, "right right right home");
+    assert_eq!(editing(&page), None);
+    assert_eq!(history(&page), 0);
+}
+
+#[test]
+fn an_arrow_that_leaves_the_marker_by_its_edge_closes_it_and_one_that_stays_does_not() {
+    let mut page = with_text("a [TODO: note] b\n");
+    key(&mut page, "right right right");
+    key(&mut page, "left");
+    assert_eq!(head(&page), (0, 0, 2));
+    assert_eq!(
+        editing(&page),
+        Some(2..14),
+        "the edge is still the marker's"
+    );
+    key(&mut page, "left");
+    assert_eq!(editing(&page), None);
+    assert_eq!(head(&page), (0, 0, 1));
+}
+
+#[test]
+fn a_selection_grown_out_of_an_open_marker_closes_it_and_its_inner_end_moves_to_the_edge() {
+    let mut page = with_text("a [TODO: note] b\n");
+    key(&mut page, "right right right right");
+    key(&mut page, "shift-home");
+    assert_eq!(editing(&page), None);
+    let ends = super::caret::ends(&page);
+    assert_eq!(ends.head, (0, 0, 0));
+    assert_eq!(
+        ends.anchor,
+        (0, 0, 2),
+        "the end left inside went to the edge"
+    );
+    let mut page = with_text("a [TODO: note] b\n");
+    key(&mut page, "right right right right");
+    key(&mut page, "shift-end");
+    let ends = super::caret::ends(&page);
+    assert_eq!(ends.anchor, (0, 0, 14));
+    assert_eq!(ends.head, (0, 0, 16));
+}
+
+#[test]
+fn undo_and_redo_clear_the_open_marker_without_a_step_of_their_own() {
+    let mut page = with_text("a b\n");
+    type_text(&mut page, "[TODO:]");
+    assert_eq!(editing(&page), Some(0..7));
+    let steps = history(&page);
+    key(&mut page, "ctrl-z");
+    assert_eq!(editing(&page), None);
+    assert_eq!(
+        history(&page),
+        steps,
+        "undo moves in the history and adds nothing"
+    );
+    key(&mut page, "ctrl-y");
+    assert_eq!(editing(&page), None);
+    assert_eq!(blocks(&page, 0), ["p:[TODO:]a b"]);
+}
+
+#[test]
+fn format_keys_do_nothing_in_an_open_marker() {
+    let mut page = with_text("a [TODO: note] b\n");
+    key(&mut page, &"right ".repeat(9));
+    key(&mut page, "ctrl-b");
+    type_text(&mut page, "x");
+    assert_eq!(blocks(&page, 0), ["p:a [TODO: xnote] b"]);
+    key(&mut page, "ctrl-s");
+    let saved = std::fs::read_to_string(page.folder.path().join("a.md")).expect("the file");
+    assert_eq!(saved, "a [TODO: xnote] b\n");
+}
+
+#[test]
+fn a_click_on_a_pin_opens_it_with_the_caret_before_the_closing_bracket() {
+    let mut page = with_text("a [TODO] b\n");
+    let (x, y) = pin_point(&page);
+    down(&mut page, (x, y), 1);
+    up(&mut page, (x, y), 1);
+    assert_eq!(editing(&page), Some(2..8));
+    assert_eq!(head(&page), (0, 0, 7));
+    assert_eq!(history(&page), 0);
+    // A click elsewhere closes it.
+    let away = point_of(&page, 0, 0, 0);
+    down(&mut page, away, 1);
+    up(&mut page, away, 1);
+    assert_eq!(editing(&page), None);
+}
+
+/// The middle of the first pin's bar, in the pane.
+fn pin_point(page: &Page) -> (f32, f32) {
+    page.view.read_with(&page.cx, |window, cx| {
+        let prose = window.prose().read(cx);
+        let layouts = prose.cached_layouts();
+        let geometry = prose.rows().first().expect("a row");
+        let visual = layouts
+            .iter()
+            .flat_map(|layout| layout.rows.iter())
+            .find(|row| !row.pins.is_empty())
+            .expect("a row with a pin");
+        let pin = &visual.pins[0];
+        (
+            geometry.x - visual.x + pin.x + 5.0,
+            geometry.y + geometry.height / 2.0,
+        )
+    })
+}
+
+#[test]
+fn a_pin_is_drawn_brighter_under_the_pointer_and_as_it_was_after() {
+    let mut page = with_text("a [TODO] b\n");
+    let (x, y) = pin_point(&page);
+    let plain = pin_items(&page)[0].1;
+    hover(&mut page, (x, y));
+    let over = pin_items(&page)[0].1;
+    assert_ne!(plain, over);
+    assert!(over.l >= plain.l, "brighter");
+    hover(&mut page, (x + 300.0, y));
+    assert_eq!(pin_items(&page)[0].1, plain);
+}
+
+fn hover(page: &mut Page, at: (f32, f32)) {
+    use gpui_kit::test::TestWindowExt;
+    let (ox, oy) = page.with_window(|window, _| {
+        let bounds = window.find("prose-editor").bounds();
+        (f32::from(bounds.origin.x), f32::from(bounds.origin.y))
+    });
+    let position = gpui_kit::point(gpui_kit::px(ox + at.0), gpui_kit::px(oy + at.1));
+    page.with_window(|window, cx| {
+        use gpui_kit::InputEvent;
+        window.dispatch_event(
+            gpui_kit::MouseMoveEvent {
+                position,
+                pressed_button: None,
+                modifiers: gpui_kit::Modifiers::default(),
+            }
+            .to_platform_input(),
+            cx,
+        );
+    });
+    page.frame();
+}
+
+#[test]
+fn an_open_marker_shows_its_source_on_a_tint_and_no_pin() {
+    let mut page = with_text("a [TODO: note] b\n");
+    assert_eq!(pin_items(&page).len(), 1);
+    key(&mut page, "right right right");
+    page.frame();
+    assert!(pin_items(&page).is_empty(), "no pin while it is open");
+    let rows = page.rows_text();
+    assert!(rows.contains("[TODO: note]"), "{rows}");
+    assert_eq!(pins_of(&page), [(2..14, false)]);
+    let tints = page.view.read_with(&page.cx, |window, cx| {
+        window
+            .prose()
+            .read(cx)
+            .paint_items()
+            .iter()
+            .filter(|item| matches!(item, PaintItem::Fill { .. }))
+            .count()
+    });
+    assert_eq!(tints, 1, "the tint behind the source");
+    key(&mut page, "escape");
+    page.frame();
+    assert_eq!(pin_items(&page).len(), 1);
+}
+
+#[test]
+fn the_pin_is_the_shape_of_the_design_at_every_scale() {
+    for scale in [1.0_f32, 1.25, 1.5, 2.0] {
+        let mut widths = Vec::new();
+        for left in [0.0_f32, 13.37, 101.3, 640.9] {
+            let shape = pin_shape(left, 100.0, 28.875, 16.5, scale, Side::Right);
+            let [x0, x1, y0, y1] = shape.bar;
+            for edge in [x0, x1, y0, y1] {
+                assert_eq!(edge, edge.round(), "{edge} is on a device pixel at {scale}");
+            }
+            widths.push(x1 - x0);
+            near(y1 - y0, (BAR_HEIGHT * scale).round());
+            // The head is a round dot centred on the top of the bar.
+            let (cx, cy, radius) = shape.head;
+            near(radius * 2.0, HEAD_DIAMETER);
+            near(cx * scale, (x0 + x1) / 2.0);
+            near(cy * scale, y0);
+            // The head, the nib and the bar move together: every outline point
+            // lies in the bar's own device-pixel frame.
+            for (px_x, px_y) in &shape.outline {
+                assert!(px_x * scale >= x0 - 0.5 - 0.0001 * scale);
+                assert!(px_y * scale >= y0 - 0.0001 * scale);
+            }
+        }
+        assert!(
+            widths.windows(2).all(|pair| pair[0] == pair[1]),
+            "one bar width at {scale}: {widths:?}"
+        );
+        assert_eq!(widths[0], bar_device_pixels(scale));
+        assert_eq!(widths[0], (BAR_WIDTH * scale).floor().max(1.0));
+    }
+}
+
+#[test]
+fn the_left_pin_is_the_right_one_mirrored() {
+    for scale in [1.0_f32, 1.25, 1.5, 2.0] {
+        let right = pin_shape(10.0, 50.0, 28.875, 16.5, scale, Side::Right);
+        let left = pin_shape(10.0, 50.0, 28.875, 16.5, scale, Side::Left);
+        assert_eq!(right.bar, left.bar);
+        assert_eq!(right.head, left.head);
+        let centre = (right.bar[0] + right.bar[1]) / 2.0 / scale;
+        let mut mirrored: Vec<(f32, f32)> = right
+            .outline
+            .iter()
+            .map(|&(x, y)| (2.0 * centre - x, y))
+            .collect();
+        let mut own = left.outline.clone();
+        let key = |a: &(f32, f32), b: &(f32, f32)| a.partial_cmp(b).expect("numbers");
+        mirrored.sort_by(key);
+        own.sort_by(key);
+        for (a, b) in mirrored.iter().zip(&own) {
+            near(a.0, b.0);
+            near(a.1, b.1);
+        }
+    }
+}
+
+#[test]
+fn the_hit_area_of_a_pin_is_twelve_pixels_wide_and_twenty_tall() {
+    let (left, top, right, bottom) = estel_ui::prose::pins::hit_area(100.0, 0.0, 28.875, 16.5);
+    near(right - left, 12.0);
+    near(bottom - top, 20.0);
+}
+
+fn typed(page: &mut Page, text: &str) {
+    use gpui_kit::ElementInputHandler;
+    use gpui_kit::test::{TestInput, TestWindowExt};
+    let prose = page
+        .view
+        .read_with(&page.cx, |window, _| window.prose().clone());
+    page.with_window(|window, cx| {
+        let bounds = window.find("prose-editor").bounds();
+        let mut input = TestInput::new(ElementInputHandler::new(bounds, prose), window);
+        for c in text.chars() {
+            input.commit_text(&c.to_string(), cx);
+        }
+    });
+    page.cx.run_until_parked();
+    page.frame();
+}
+
+#[test]
+fn characters_typed_one_by_one_open_the_marker_at_its_closing_bracket_and_close_it_after_it() {
+    let mut page = with_text("");
+    typed(&mut page, "[TODO: a note]");
+    assert_eq!(editing(&page), Some(0..14));
+    assert!(pin_items(&page).is_empty());
+    typed(&mut page, " ");
+    assert_eq!(editing(&page), None);
+    assert_eq!(pin_items(&page).len(), 1);
+    assert_eq!(blocks(&page, 0), ["p:[TODO: a note] "]);
+    typed(&mut page, "and [QUERY]");
+    assert_eq!(editing(&page), None, "an unregistered name is prose");
+    assert_eq!(pin_items(&page).len(), 1);
+}
+
+#[test]
+fn a_backslash_typed_before_a_marker_keeps_it_plain_text_with_no_pin() {
+    let mut page = with_text("");
+    typed(&mut page, "\\[TODO]");
+    assert_eq!(editing(&page), None);
+    assert!(pin_items(&page).is_empty());
+    assert_eq!(pins_of(&page), [] as [(std::ops::Range<usize>, bool); 0]);
+}

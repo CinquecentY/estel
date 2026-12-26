@@ -164,6 +164,15 @@ impl ProseView {
         self.begin_action(cx);
         self.hide_ring();
         self.touch_caret(cx);
+        if count == 1
+            && !shift
+            && let Some(pin) = self.pin_at(x, y)
+            && self.open_pin(pin, true, cx)
+        {
+            self.caret.dragging = false;
+            self.caret.base = None;
+            return;
+        }
         if let Some(hit) = self.hit(x, y) {
             let current = self.caret.selection;
             let made = self.with_page(cx, |live, _| {
@@ -205,6 +214,7 @@ impl ProseView {
                 self.caret.dragging = true;
                 self.caret.goal_x = None;
                 self.caret_moved(cx);
+                self.settle_marker(cx);
             }
         }
         cx.notify();
@@ -238,6 +248,7 @@ impl ProseView {
             self.caret.selection = Some(selection);
             self.caret.goal_x = None;
             self.caret_moved(cx);
+            self.settle_marker(cx);
         }
     }
 

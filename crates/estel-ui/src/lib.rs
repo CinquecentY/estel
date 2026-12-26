@@ -23,7 +23,7 @@ use prose::typography::ParagraphStyle;
 use prose::view::ProseView;
 
 pub use actions::{
-    CopySelection, CutSelection, DeleteBackward, DeleteForward, DeleteWordBackward,
+    CollapseMarker, CopySelection, CutSelection, DeleteBackward, DeleteForward, DeleteWordBackward,
     DeleteWordForward, IndentItem, InsertNewline, InsertSoftBreak, MoveCaret, OutdentItem, Paste,
     PasteAsPlainText, Redo, SaveAll, SelectAll, SetParagraphStyle, SetTheme, ToggleBold,
     ToggleItalic, ToggleStrike, Undo,
@@ -86,6 +86,11 @@ fn bind_caret_keys(cx: &mut App) {
         ));
     }
     bindings.push(KeyBinding::new("ctrl-a", SelectAll, Some(EDITOR_CONTEXT)));
+    bindings.push(KeyBinding::new(
+        "escape",
+        CollapseMarker,
+        Some(EDITOR_CONTEXT),
+    ));
     bindings.push(KeyBinding::new(
         "ctrl-c",
         CopySelection,

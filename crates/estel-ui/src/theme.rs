@@ -4,7 +4,7 @@
 //! One table holds all of it: a row per token with its name, then its value in
 //! Slate Dark, Warm Light and Sepia Dark.
 
-use gpui_kit::{Global, Rgba};
+use gpui_kit::{Global, Hsla, Rgba};
 
 /// A colour with its opacity.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -213,3 +213,22 @@ impl Theme {
 pub struct ActiveTheme(pub Theme);
 
 impl Global for ActiveTheme {}
+/// `color` with each channel scaled by `factor`, no channel above full.
+pub fn brightened(color: Hsla, factor: f32) -> Hsla {
+    let rgb = color.to_rgb();
+    let up = |channel: f32| (channel * factor).min(1.0);
+    Hsla::from(Rgba {
+        r: up(rgb.r),
+        g: up(rgb.g),
+        b: up(rgb.b),
+        a: rgb.a,
+    })
+}
+
+/// `color` with its opacity scaled by `alpha`.
+pub fn tinted(color: Hsla, alpha: f32) -> Hsla {
+    Hsla {
+        a: color.a * alpha,
+        ..color
+    }
+}

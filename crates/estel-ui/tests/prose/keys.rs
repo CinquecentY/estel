@@ -159,15 +159,15 @@ fn other_keys_do_not_reach_the_page() {
     let mut page: Page = open(&scenes());
     key(&mut page, "right right");
     let before = (ends(&page), head(&page));
-    for typed in ["escape", "ctrl-k", "ctrl-f"] {
+    for typed in ["ctrl-k", "ctrl-f"] {
         key(&mut page, typed);
         assert_eq!((ends(&page), head(&page)), before, "{typed}");
     }
 }
 
-/// The eighteen keys of the editing contract, each with the action it must
+/// The nineteen keys of the editing contract, each with the action it must
 /// reach first, in the chain from the window down to the page.
-const EDIT_KEYS: [(&str, &str); 18] = [
+const EDIT_KEYS: [(&str, &str); 19] = [
     ("enter", "estel::InsertNewline"),
     ("shift-enter", "estel::InsertSoftBreak"),
     ("backspace", "estel::DeleteBackward"),
@@ -186,6 +186,7 @@ const EDIT_KEYS: [(&str, &str); 18] = [
     ("ctrl-y", "estel::Redo"),
     ("ctrl-shift-z", "estel::Redo"),
     ("ctrl-s", "estel::SaveAll"),
+    ("escape", "estel::CollapseMarker"),
 ];
 
 /// The toolkit's own bindings that the page's keys sit in front of, as the
@@ -252,7 +253,7 @@ fn saving_has_its_key_in_the_window_and_the_editing_keys_only_in_the_page() {
                 .any(|binding| binding.action().name() == action);
             assert_eq!(ours, typed == "ctrl-s", "{typed} outside the page");
         }
-        for typed in ["escape", "ctrl-k", "ctrl-f"] {
+        for typed in ["ctrl-k", "ctrl-f"] {
             let stroke = Keystroke::parse(typed).expect("a key");
             let (found, _) = keymap.bindings_for_input(&[stroke], &chain());
             assert!(

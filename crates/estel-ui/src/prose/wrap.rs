@@ -751,6 +751,20 @@ pub fn rows_of(
     first_limit: f32,
     limit: f32,
 ) -> Vec<Cut> {
+    rows_of_atoms(line, source, struck, first_limit, limit, &[])
+}
+
+/// As `rows_of`, with `atoms`: byte ranges of the line that are never cut,
+/// neither at a line-break opportunity nor between graphemes inside them.
+/// A collapsed marker is one.
+pub fn rows_of_atoms(
+    line: &ShapedLine,
+    source: &str,
+    struck: &[Range<usize>],
+    first_limit: f32,
+    limit: f32,
+    atoms: &[Range<usize>],
+) -> Vec<Cut> {
     let len = source.len();
     if len == 0 {
         return vec![Cut {
@@ -777,8 +791,11 @@ pub fn rows_of(
         covering.text = SharedString::from(source.to_owned());
         covering
     };
-    let graphemes = grapheme_starts(source);
-    let breaks = break_opportunities(source);
+    let outside_atoms = |at: &usize| !atoms.iter().any(|atom| *at > atom.start && *at < atom.end);
+    let mut graphemes = grapheme_starts(source);
+    graphemes.retain(outside_atoms);
+    let mut breaks = break_opportunities(source);
+    breaks.retain(outside_atoms);
     // The cursor below splits the line by whether its glyphs are in the order
     // of its bytes as the shaper gave them.
     let in_byte_order = line

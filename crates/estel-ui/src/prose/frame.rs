@@ -10,10 +10,11 @@ use super::flow::SceneLayout;
 use super::geometry::RowPoints;
 use super::layout::{LayoutContext, RowKind, VisualRow, token_colour};
 use super::nav::{Pos, row_of};
+use super::pins::{self, Hovered, Side};
 use super::place::Selection;
 use super::scene_break;
 use super::typography::Typography;
-use crate::theme::Token;
+use crate::theme::{Token, brightened, tinted};
 
 /// One row of the last frame, in pane coordinates: logical pixels from the
 /// pane's top-left corner.
@@ -77,6 +78,18 @@ pub enum PaintItem {
         top: f32,
         right: f32,
         bottom: f32,
+        color: Hsla,
+    },
+    /// A collapsed marker. Its edges are put on device pixels where it is
+    /// drawn, because only the canvas knows the display scale.
+    Pin {
+        /// Where the pin's room starts, and the row's line box it stands in.
+        left: f32,
+        top: f32,
+        height: f32,
+        /// The text size of the row.
+        size: f32,
+        side: Side,
         color: Hsla,
     },
 }
@@ -153,6 +166,8 @@ struct Marks {
     /// The text an input method is composing: the scene's place on the page,
     /// the block and the bytes of its text.
     composing: Option<(usize, usize, Range<usize>)>,
+    /// The pin the pointer is over.
+    hovered: Option<Hovered>,
 }
 
 /// Collects the scenes of a frame.
@@ -179,13 +194,20 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
     /// the scenes added from now on. Either is left out when none.
     pub fn mark(&mut self, selection: Option<Selection<Pos>>, caret: Option<Pos>) {
         let composing = self.marks.composing.take();
+        let hovered = self.marks.hovered;
         self.marks = Marks {
             composing,
+            hovered,
             selection: selection
                 .filter(|selection| !selection.is_empty())
                 .map(|selection| (selection.start_by(Pos::order), selection.end_by(Pos::order))),
             caret,
         };
+    }
+
+    /// Draws the pin the pointer is over brighter.
+    pub fn hover(&mut self, hovered: Option<Hovered>) {
+        self.marks.hovered = hovered;
     }
 
     /// Underlines the text that is being composed: bytes `range` of block
@@ -404,6 +426,31 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
                         block.kind == RowKind::SceneBreak,
                     );
                 }
+                for pin in row.pins.iter().filter(|pin| !pin.collapsed) {
+                    // The source of the marker being edited, on a tint of its
+                    // own colour.
+                    let tint = tinted(
+                        token_colour(self.ctx.theme, pins::token_of(pin.kind)),
+                        pins::TINT_ALPHA,
+                    );
+                    let top = block_top + row_index as f32 * row.height;
+                    let bottom = block_top + (row_index + 1) as f32 * row.height;
+                    let (from, to) = (
+                        pin.range.start.max(row.range.start),
+                        pin.range.end.min(row.range.end),
+                    );
+                    if from < to {
+                        for (left, right) in RowPoints::new(row).spans(from, to, self.ctx.column) {
+                            self.frame.items.push(PaintItem::Fill {
+                                left: self.column_left + left,
+                                top,
+                                right: self.column_left + right,
+                                bottom,
+                                color: tint,
+                            });
+                        }
+                    }
+                }
                 if row_index == 0
                     && let Some(marker) = &block.marker
                 {
@@ -443,6 +490,27 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
                                 color: row.color,
                             })
                             .collect(),
+                    });
+                }
+                for pin in row.pins.iter().filter(|pin| pin.collapsed) {
+                    let base = token_colour(self.ctx.theme, pins::token_of(pin.kind));
+                    let over = self.marks.hovered
+                        == Some(Hovered {
+                            scene: slot,
+                            block: index,
+                            start: pin.range.start,
+                        });
+                    self.frame.items.push(PaintItem::Pin {
+                        left: left + pin.x,
+                        top: y,
+                        height: row.height,
+                        size: row.size,
+                        side: Side::Right,
+                        color: if over {
+                            brightened(base, pins::HOVER_BRIGHTNESS)
+                        } else {
+                            base
+                        },
                     });
                 }
                 if let Some(composed) = &composed {

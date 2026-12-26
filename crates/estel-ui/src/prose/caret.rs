@@ -17,6 +17,7 @@ use super::flow::SceneLayout;
 use super::geometry::RowPoints;
 use super::layout::{LayoutContext, RowKind};
 use super::nav::{self, Page, Pos, Step};
+use super::pins::EditingMarker;
 use super::place::{Affinity, Granularity, Place, Selection};
 use super::scene_break;
 use super::typography::Typography;
@@ -125,6 +126,7 @@ pub struct LivePage<'a> {
     hash: u64,
     cache: RefCell<&'a mut LayoutCache>,
     scenes: RefCell<HashMap<usize, Rc<SceneLayout>>>,
+    editing: Option<EditingMarker>,
 }
 
 impl<'a> LivePage<'a> {
@@ -142,7 +144,14 @@ impl<'a> LivePage<'a> {
             hash,
             cache: RefCell::new(cache),
             scenes: RefCell::new(HashMap::new()),
+            editing: None,
         }
+    }
+
+    /// The page with the marker that is being edited shown as its source.
+    pub fn with_editing(mut self, editing: Option<EditingMarker>) -> Self {
+        self.editing = editing;
+        self
     }
 
     /// The scene laid out.
@@ -157,6 +166,7 @@ impl<'a> LivePage<'a> {
             scene,
             &self.ctx,
             self.hash,
+            self.editing,
         )
         .unwrap_or_else(|| SceneLayout {
             blocks: Vec::new(),
@@ -271,6 +281,33 @@ impl Page for LivePage<'_> {
         self.scene(scene).height
     }
 
+    fn atoms(&self, scene: usize, block: usize) -> Vec<Range<usize>> {
+        // The markers the page draws as pins, from the text alone: no layout
+        // is needed to know where a pin is.
+        let doc = self.slots[scene].doc;
+        let Some(block) = self
+            .session
+            .store()
+            .get(doc)
+            .and_then(|open| open.doc.blocks.get(block))
+        else {
+            return Vec::new();
+        };
+        block
+            .markers()
+            .into_iter()
+            .filter(|marker| !marker.escaped)
+            .filter(|marker| {
+                self.editing.is_none_or(|open| {
+                    !(open.doc == doc
+                        && open.block == block.id
+                        && open.start == marker.found.range.start)
+                })
+            })
+            .map(|marker| marker.found.range)
+            .collect()
+    }
+
     fn is_break(&self, scene: usize, block: usize) -> bool {
         self.session
             .store()
@@ -278,6 +315,12 @@ impl Page for LivePage<'_> {
             .and_then(|open| open.doc.blocks.get(block))
             .is_some_and(|block| block.kind() == BlockKind::SceneDivider)
     }
+}
+
+/// Whether the step is the plain arrow that opens a collapsed marker it
+/// goes into.
+fn step_into_marker(step: Step, extend: bool) -> bool {
+    !extend && matches!(step, Step::Left | Step::Right)
 }
 
 /// What decides how far a key scrolls the page to keep the caret in view, in
@@ -334,7 +377,8 @@ impl ProseView {
         };
         let hash = typography.hash(self.style(), theme.name());
         let session = self.session.read(cx);
-        let live = LivePage::new(session, self.page.slots(), ctx, hash, &mut self.cache);
+        let live = LivePage::new(session, self.page.slots(), ctx, hash, &mut self.cache)
+            .with_editing(self.editing);
         Some(body(&live, &self.page))
     }
 
@@ -371,6 +415,10 @@ impl ProseView {
         self.caret.selection = Some(selection);
         self.caret.goal_x = goal;
         self.caret_moved(cx);
+        if step_into_marker(step, extend) {
+            self.open_marker_under_caret(cx);
+        }
+        self.settle_marker(cx);
         if travelled != 0.0 {
             // A page key moves the page as far as the caret went, so the
             // caret stays where it was on the screen.
@@ -441,6 +489,7 @@ impl ProseView {
             self.caret.selection = Some(all);
             self.caret.goal_x = None;
             self.caret_moved(cx);
+            self.settle_marker(cx);
             cx.notify();
         }
     }

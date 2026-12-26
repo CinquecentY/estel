@@ -6,11 +6,12 @@ use std::panic::Location;
 use gpui_kit::{
     App, BorderStyle, Bounds, ContentMask, DispatchPhase, Element, ElementId, ElementInputHandler,
     Entity, FocusHandle, GlobalElementId, Hsla, InspectorElementId, LayoutId, MouseButton,
-    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ShapedLine,
-    StrikethroughStyle, Style, TextAlign, Window, fill, outline, point, px, relative,
+    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point,
+    ShapedLine, StrikethroughStyle, Style, TextAlign, Window, fill, outline, point, px, relative,
 };
 
 use super::frame::{PaintItem, Strike};
+use super::pins;
 use super::typography::Typography;
 use super::view::ProseView;
 
@@ -74,6 +75,33 @@ fn paint_strike(
             color: Some(strike.color),
         },
     );
+}
+
+/// A pin: the bar with its pen nib as one path, and the round head over it.
+fn paint_pin(window: &mut Window, shape: &pins::PinShape, color: Hsla) {
+    let mut path = PathBuilder::fill();
+    for (at, (x, y)) in shape.outline.iter().enumerate() {
+        let to = point(px(*x), px(*y));
+        if at == 0 {
+            path.move_to(to);
+        } else {
+            path.line_to(to);
+        }
+    }
+    path.close();
+    if let Ok(path) = path.build() {
+        window.paint_path(path, color);
+    }
+    let (x, y, radius) = shape.head;
+    let mut head = fill(
+        Bounds::from_corners(
+            point(px(x - radius), px(y - radius)),
+            point(px(x + radius), px(y + radius)),
+        ),
+        color,
+    );
+    head.corner_radii = px(radius).into();
+    window.paint_quad(head);
 }
 
 /// A frame around the pane, drawn just inside its edge.
@@ -153,6 +181,7 @@ impl ProseCanvasElement {
                         view.drag_to(x, y, cx);
                     } else {
                         view.release(cx);
+                        view.hover_at(x, y, cx);
                     }
                 });
             }
@@ -169,7 +198,10 @@ impl ProseCanvasElement {
             let view = view.clone();
             move |_: &MouseExitEvent, phase, _, cx| {
                 if phase == DispatchPhase::Bubble {
-                    view.update(cx, |view, _| view.stop_auto_scroll());
+                    view.update(cx, |view, cx| {
+                        view.stop_auto_scroll();
+                        view.hover_off(cx);
+                    });
                 }
             }
         });
@@ -263,6 +295,25 @@ impl Element for ProseCanvasElement {
                             ),
                             *color,
                         ));
+                    }
+                    PaintItem::Pin {
+                        left,
+                        top,
+                        height,
+                        size,
+                        side,
+                        color,
+                    } => {
+                        let scale = window.scale_factor();
+                        let shape = pins::pin_shape(
+                            f32::from(bounds.origin.x) + left,
+                            f32::from(bounds.origin.y) + top,
+                            *height,
+                            *size,
+                            scale,
+                            *side,
+                        );
+                        paint_pin(window, &shape, *color);
                     }
                     PaintItem::Rect {
                         x,

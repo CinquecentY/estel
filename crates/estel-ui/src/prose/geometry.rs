@@ -275,6 +275,9 @@ pub struct RowPoints {
     /// How wide the spaces at the end of the row are, when the row says.
     hang: Option<f32>,
     pieces: Vec<(Range<usize>, GlyphPoints)>,
+    /// The bytes of the collapsed markers of the row. A caret never stops
+    /// inside one: a pin is one place wide.
+    atoms: Vec<Range<usize>>,
 }
 
 impl RowPoints {
@@ -290,7 +293,24 @@ impl RowPoints {
                 (piece.range.clone(), GlyphPoints::of(piece, own))
             })
             .collect();
-        Self::from_pieces(row.x, row.range.clone(), text, pieces).with_hang(row.hang)
+        let mut points =
+            Self::from_pieces(row.x, row.range.clone(), text, pieces).with_hang(row.hang);
+        points.atoms = row
+            .pins
+            .iter()
+            .filter(|pin| pin.collapsed)
+            .map(|pin| pin.range.clone())
+            .collect();
+        points
+    }
+
+    /// The byte a caret at `byte` is drawn at: a byte inside a collapsed
+    /// marker is the marker's start.
+    fn outside_atoms(&self, byte: usize) -> usize {
+        self.atoms
+            .iter()
+            .find(|atom| atom.start < byte && byte < atom.end)
+            .map_or(byte, |atom| atom.start)
     }
 
     /// The row with the room its end spaces take given, which is read from the
@@ -315,6 +335,7 @@ impl RowPoints {
             range,
             hang: None,
             pieces,
+            atoms: Vec::new(),
         }
     }
 
@@ -336,7 +357,7 @@ impl RowPoints {
     /// the room of the spaces before it; after text that runs right to left
     /// it is at the end of the text.
     pub fn caret_x(&self, byte: usize, right: f32) -> f32 {
-        let byte = byte.clamp(self.range.start, self.range.end);
+        let byte = self.outside_atoms(byte.clamp(self.range.start, self.range.end));
         let after_text = byte > self.text_end
             && self
                 .piece_of(self.text_end.saturating_sub(1))
@@ -373,6 +394,7 @@ impl RowPoints {
                     .map(move |(byte, _)| range.start + byte)
             })
             .filter(|byte| self.range.contains(byte) || *byte == self.range.end)
+            .filter(|byte| self.outside_atoms(*byte) == *byte)
             .collect();
         bytes.sort_unstable();
         bytes.dedup();

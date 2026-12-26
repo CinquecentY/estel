@@ -230,6 +230,25 @@ impl Typography {
     }
 }
 
+/// The outline of the pen nib on a bar of width 2 and a box of height 16: each
+/// point is a place along the bar's width (0 to 2) and down from its top.
+pub const NIB_RIGHT: [(f32, f32); 6] = [
+    (0.0, 0.0),
+    (2.0, 0.0),
+    (2.0, 9.5),
+    (2.45, 11.5),
+    (1.0, 16.0),
+    (0.0, 13.0),
+];
+pub const NIB_LEFT: [(f32, f32); 6] = [
+    (0.0, 0.0),
+    (2.0, 0.0),
+    (2.0, 13.0),
+    (1.0, 16.0),
+    (-0.45, 11.5),
+    (0.0, 9.5),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

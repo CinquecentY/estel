@@ -106,7 +106,7 @@ fn a_scene_after_the_first_shows_its_divider_with_two_lines_and_a_title() {
                 height,
                 ..
             } => Some((*x, *y, *width, *height)),
-            PaintItem::Text { .. } | PaintItem::Fill { .. } => None,
+            PaintItem::Text { .. } | PaintItem::Fill { .. } | PaintItem::Pin { .. } => None,
         })
         .collect();
     assert_eq!(lines.len(), 2);
@@ -132,7 +132,7 @@ fn a_quote_has_a_rule_over_all_its_rows_at_the_columns_left_edge() {
                 height,
                 ..
             } => Some((*x, *y, *width, *height)),
-            PaintItem::Text { .. } | PaintItem::Fill { .. } => None,
+            PaintItem::Text { .. } | PaintItem::Fill { .. } | PaintItem::Pin { .. } => None,
         })
         .collect();
     assert_eq!(rules.len(), 1);
@@ -186,7 +186,7 @@ fn glyph_starts(frame: &FrameRows) -> Vec<Vec<f32>> {
                         .collect(),
                 )
             }
-            PaintItem::Rect { .. } | PaintItem::Fill { .. } => None,
+            PaintItem::Rect { .. } | PaintItem::Fill { .. } | PaintItem::Pin { .. } => None,
         })
         .collect()
 }
@@ -243,7 +243,7 @@ fn rows_of_left_to_right_text_are_drawn_exactly_where_they_always_were() {
         .iter()
         .filter_map(|item| match item {
             PaintItem::Text { x, .. } => Some(*x),
-            PaintItem::Rect { .. } | PaintItem::Fill { .. } => None,
+            PaintItem::Rect { .. } | PaintItem::Fill { .. } | PaintItem::Pin { .. } => None,
         })
         .collect();
     for (row, x) in frame.rows().iter().zip(drawn) {

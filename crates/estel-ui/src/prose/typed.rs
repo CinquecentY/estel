@@ -34,6 +34,7 @@ impl ProseView {
         if self.composition.is_some() {
             return false;
         }
+        self.leave_marker_before_key(cx);
         let Some(selection) = self.caret.selection else {
             return false;
         };
@@ -91,6 +92,9 @@ impl ProseView {
         });
         self.dash = typed.dash;
         self.put_caret(after, cx);
+        if c == ']' {
+            self.open_marker_just_closed(cx);
+        }
         true
     }
 }

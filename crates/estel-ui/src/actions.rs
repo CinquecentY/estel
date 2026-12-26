@@ -47,5 +47,6 @@ gpui_kit::actions!(
         ToggleStrike,
         Undo,
         Redo,
+        CollapseMarker,
     ]
 );

@@ -1,0 +1,286 @@
+//! Marker pins: the room a collapsed marker takes in a line, and the shape it
+//! is drawn as.
+//!
+//! A marker's bytes are shaped as spaces of the same lengths, so every offset
+//! in the line stays the writer's. The shaped line is then patched: the
+//! marker's glyphs are put at one place and every glyph to the right of it
+//! moves so that the marker is exactly [`FOOTPRINT`] wide. The patch works on
+//! where glyphs are, not on the order of the list they are in, so it holds
+//! for text in either direction and for a line that mixes them.
+
+use std::borrow::Cow;
+use std::ops::Range;
+use std::sync::Arc;
+
+use gpui_kit::{LineLayout, ShapedGlyphs, ShapedLine, ShapedRun, px};
+
+/// How wide a collapsed pin is in the line: the 2 px bar and 4 px of room on
+/// each side of it.
+pub const FOOTPRINT: f32 = 10.0;
+
+/// Two glyph places closer than this are one place.
+const SAME_PLACE: f32 = 0.01;
+
+/// `source` with the bytes of each range replaced by spaces of the same length
+/// in bytes, so that a marker takes the room of spaces when it is shaped.
+pub fn blanked<'a>(source: &'a str, markers: &[Range<usize>]) -> Cow<'a, str> {
+    if markers.is_empty() {
+        return Cow::Borrowed(source);
+    }
+    let mut out = String::with_capacity(source.len());
+    for (at, ch) in source.char_indices() {
+        if markers.iter().any(|marker| marker.contains(&at)) {
+            out.extend(std::iter::repeat_n(' ', ch.len_utf8()));
+        } else {
+            out.push(ch);
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// One marker's place in the line as it was shaped.
+struct Gap {
+    /// Where the marker's glyphs start and where the next glyph does.
+    from: f32,
+    to: f32,
+}
+
+impl Gap {
+    fn delta(&self) -> f32 {
+        FOOTPRINT - (self.to - self.from)
+    }
+}
+
+/// `line` with each of `markers` (byte ranges of the line, apart, in order)
+/// made [`FOOTPRINT`] wide. The marker's glyphs all sit at the left edge of its
+/// room, the glyphs after it move by the difference and the line's width
+/// follows. A marker the line has no glyph for is left out.
+pub fn make_room(line: &ShapedLine, markers: &[Range<usize>]) -> ShapedLine {
+    if markers.is_empty() {
+        return line.clone();
+    }
+    let places: Vec<f32> = line
+        .runs
+        .iter()
+        .flat_map(|run| run.glyphs.iter())
+        .map(|glyph| f32::from(glyph.position.x))
+        .collect();
+    let width = f32::from(line.width());
+    let in_marker = |index: usize| markers.iter().position(|m| m.contains(&index));
+    let mut gaps: Vec<Option<Gap>> = markers.iter().map(|_| None).collect();
+    for (marker, gap) in markers.iter().zip(gaps.iter_mut()) {
+        let ours: Vec<f32> = line
+            .runs
+            .iter()
+            .flat_map(|run| run.glyphs.iter())
+            .filter(|glyph| marker.contains(&glyph.index))
+            .map(|glyph| f32::from(glyph.position.x))
+            .collect();
+        let (Some(&from), Some(&last)) = (
+            ours.iter().min_by(|a, b| a.total_cmp(b)),
+            ours.iter().max_by(|a, b| a.total_cmp(b)),
+        ) else {
+            continue;
+        };
+        // The room ends at the next place to the right of the marker's glyphs.
+        let to = places
+            .iter()
+            .copied()
+            .filter(|&x| x > last + SAME_PLACE)
+            .fold(width.max(last), f32::min);
+        *gap = Some(Gap { from, to });
+    }
+    let gaps: Vec<(usize, Gap)> = gaps
+        .into_iter()
+        .enumerate()
+        .filter_map(|(at, gap)| gap.map(|gap| (at, gap)))
+        .collect();
+    // How far a glyph at `x` moves: by the difference of every marker whose
+    // room lies wholly to its left.
+    let shift_at = |x: f32| -> f32 {
+        gaps.iter()
+            .filter(|(_, gap)| gap.to <= x + SAME_PLACE)
+            .map(|(_, gap)| gap.delta())
+            .sum()
+    };
+    let runs: Vec<ShapedRun> = line
+        .runs
+        .iter()
+        .map(|run| {
+            let mut glyphs = run.glyphs.clone().into_vec();
+            for glyph in &mut glyphs {
+                let x = f32::from(glyph.position.x);
+                let new = match in_marker(glyph.index).and_then(|at| {
+                    gaps.iter()
+                        .find(|(marker, _)| *marker == at)
+                        .map(|(_, g)| g)
+                }) {
+                    Some(gap) => gap.from + shift_at(gap.from),
+                    None => x + shift_at(x),
+                };
+                glyph.position.x = px(new);
+            }
+            ShapedRun {
+                font_id: run.font_id,
+                glyphs: ShapedGlyphs::from_vec(glyphs),
+            }
+        })
+        .collect();
+    let total: f32 = gaps.iter().map(|(_, gap)| gap.delta()).sum();
+    let mut patched = line.clone();
+    *patched = Arc::new(LineLayout {
+        font_size: line.font_size,
+        width: px(width + total),
+        ascent: line.ascent,
+        descent: line.descent,
+        runs,
+        len: line.len(),
+    });
+    patched
+}
+
+// The shape of a pin ---------------------------------------------------------
+
+use estel_core::BlockId;
+use estel_workspace::DocId;
+
+use super::typography::{NIB_LEFT, NIB_RIGHT};
+use crate::theme::Token;
+
+/// The side the note of a marker opens to, which is the side the pen nib
+/// swells to. The page always asks for the right side for now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Right,
+    Left,
+}
+
+/// The marker the writer is editing: shown unfolded as source until the caret
+/// leaves it. A fact of the page; it is never saved and never a step of the
+/// history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct EditingMarker {
+    pub doc: DocId,
+    pub block: BlockId,
+    /// The byte of the block's text the marker's `[` is at.
+    pub start: usize,
+}
+
+/// The colour token of a registered marker, by its place in the registry.
+pub fn token_of(kind: usize) -> Token {
+    if kind == 0 {
+        Token::MarkerTodo
+    } else {
+        Token::MarkerRetcon
+    }
+}
+
+/// How wide the bar is and how much room is on each side of it.
+pub const BAR_WIDTH: f32 = 2.0;
+pub const BAR_LEFT: f32 = 4.0;
+/// How tall the bar is, without the point of the nib.
+pub const BAR_HEIGHT: f32 = 14.0;
+/// The head of the pin: a round dot centred on the top of the bar.
+pub const HEAD_DIAMETER: f32 = 6.0;
+/// How far a click may be from the bar and still be on the pin.
+pub const HIT_BEYOND: f32 = 5.0;
+/// How tall the area that takes a click is, up from the bottom of the bar.
+const HIT_HEIGHT: f32 = 20.0;
+/// A fifth of the text size, and one pixel less, is how far above the bottom of
+/// the row the bar's foot stands once the room of the line is taken off.
+const FOOT_EM: f32 = 0.2;
+const FOOT_TRIM: f32 = 1.0;
+/// How much of a marker's colour tints its source while it is edited.
+pub const TINT_ALPHA: f32 = 0.14;
+/// The most a colour channel can be.
+const FULL: f32 = 1.0;
+/// How much brighter a pin is when the pointer is over it.
+pub const HOVER_BRIGHTNESS: f32 = 1.25;
+
+/// A pin as it is drawn, in logical pixels of the pane. Every value that has
+/// to lie on a device pixel does.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PinShape {
+    /// The bar, as the device pixels it covers: left and right, top and bottom.
+    pub bar: [f32; 4],
+    /// The bar in logical pixels: left, top, right, bottom.
+    pub bar_logical: [f32; 4],
+    /// The centre of the round head and its radius.
+    pub head: (f32, f32, f32),
+    /// The outline of the bar with the nib, left to right in drawing order.
+    pub outline: Vec<(f32, f32)>,
+}
+
+/// How many device pixels thick the bar is at `scale`: its width, rounded down
+/// and never less than one.
+pub fn bar_device_pixels(scale: f32) -> f32 {
+    (BAR_WIDTH * scale).floor().max(FULL)
+}
+
+/// Where the pin is drawn. `left` is where its room starts in the pane, `top`
+/// and `height` the row's line box and `size` the text size of the row; the
+/// bar's bottom stands where the board has it: half the room of the line above
+/// and below the text, a fifth of the text size up, less one pixel, from the
+/// bottom of the row.
+pub fn pin_shape(left: f32, top: f32, height: f32, size: f32, scale: f32, side: Side) -> PinShape {
+    let rise = (height - size) / 2.0 + FOOT_EM * size - FOOT_TRIM;
+    let bar_top = top + height - rise - BAR_HEIGHT;
+    let left_device = ((left + BAR_LEFT) * scale).round();
+    let top_device = (bar_top * scale).round();
+    let width_device = bar_device_pixels(scale);
+    let bottom_device = top_device + (BAR_HEIGHT * scale).round();
+    let outline = match side {
+        Side::Right => NIB_RIGHT,
+        Side::Left => NIB_LEFT,
+    }
+    .iter()
+    .map(|&(along, down)| {
+        let x = left_device + along / BAR_WIDTH * width_device;
+        let y = top_device + down * scale;
+        (x / scale, y / scale)
+    })
+    .collect();
+    PinShape {
+        bar: [
+            left_device,
+            left_device + width_device,
+            top_device,
+            bottom_device,
+        ],
+        bar_logical: [
+            left_device / scale,
+            top_device / scale,
+            (left_device + width_device) / scale,
+            bottom_device / scale,
+        ],
+        head: (
+            (left_device + width_device / 2.0) / scale,
+            top_device / scale,
+            HEAD_DIAMETER / 2.0,
+        ),
+        outline,
+    }
+}
+
+/// The area that takes a click on the pin whose room starts at `left`, as
+/// `(left, top, right, bottom)` in the pane: 5 px beyond each side of the bar,
+/// 12 px wide, from the bottom of the bar up.
+pub fn hit_area(left: f32, top: f32, height: f32, size: f32) -> (f32, f32, f32, f32) {
+    let rise = (height - size) / 2.0 + FOOT_EM * size - FOOT_TRIM;
+    let bottom = top + height - rise;
+    (
+        left + BAR_LEFT - HIT_BEYOND,
+        bottom - HIT_HEIGHT,
+        left + BAR_LEFT + BAR_WIDTH + HIT_BEYOND,
+        bottom,
+    )
+}
+
+/// The pin the pointer is over: the scene's place on the page, the block's
+/// index in it, and where the marker starts in the block's text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hovered {
+    pub scene: usize,
+    pub block: usize,
+    pub start: usize,
+}

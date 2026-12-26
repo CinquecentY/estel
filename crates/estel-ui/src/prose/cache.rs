@@ -25,6 +25,9 @@ pub struct LayoutKey {
     /// Whether the block shows its Markdown symbols. Always false until a
     /// later slice shows them.
     pub markers_expanded: bool,
+    /// The byte of the block's text where the marker that is being edited
+    /// starts, when one is: the block shows its source and not a pin.
+    pub editing: Option<usize>,
 }
 
 /// Laid-out blocks by key. After every frame it keeps only what that frame
@@ -114,6 +117,7 @@ mod tests {
             width: 700.0_f32.to_bits(),
             typography_hash: 1,
             markers_expanded: false,
+            editing: None,
         }
     }
 
@@ -155,13 +159,17 @@ mod tests {
                 ..base
             },
             LayoutKey {
+                editing: Some(3),
+                ..base
+            },
+            LayoutKey {
                 block: BlockId(1),
                 ..base
             },
         ] {
             assert!(ask(&mut cache, changed), "{changed:?}");
         }
-        assert_eq!(cache.len(), 6);
+        assert_eq!(cache.len(), 7);
     }
 
     #[test]

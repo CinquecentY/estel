@@ -22,14 +22,15 @@ use super::cache::{LayoutCache, LayoutKey};
 use super::caret::{Caret, first_place, pos_of};
 use super::flow::{SceneLayout, layout_scene};
 use super::frame::{FrameBuilder, FrameRows, RowGeometry};
-use super::layout::{LayoutContext, PROSE_FONT, layout_block, token_colour};
+use super::layout::{LayoutContext, PROSE_FONT, layout_block_with, token_colour};
 use super::nav::{Pos, row_of};
 use super::paint::{ProseCanvasElement, Ring};
+use super::pins::EditingMarker;
 use super::place::Selection;
 use super::typography::{ParagraphStyle, Typography};
 use crate::theme::{ActiveTheme, Theme, Token};
 use crate::{
-    CopySelection, CutSelection, DeleteBackward, DeleteForward, DeleteWordBackward,
+    CollapseMarker, CopySelection, CutSelection, DeleteBackward, DeleteForward, DeleteWordBackward,
     DeleteWordForward, IndentItem, InsertNewline, InsertSoftBreak, MoveCaret, OutdentItem, Paste,
     PasteAsPlainText, Redo, SelectAll, ToggleBold, ToggleItalic, ToggleStrike, Undo,
 };
@@ -136,6 +137,7 @@ pub(super) fn lay_out_scene(
     slot: usize,
     ctx: &LayoutContext,
     hash: u64,
+    editing: Option<EditingMarker>,
 ) -> Option<SceneLayout> {
     let doc = slots.get(slot)?.doc;
     let open = session.store().get(doc)?;
@@ -153,6 +155,9 @@ pub(super) fn lay_out_scene(
     let blocks = shown
         .iter()
         .map(|block| {
+            let open = editing
+                .filter(|marker| marker.doc == doc && marker.block == block.id)
+                .map(|marker| marker.start);
             let key = LayoutKey {
                 doc,
                 block: block.id,
@@ -160,8 +165,9 @@ pub(super) fn lay_out_scene(
                 width: ctx.column.to_bits(),
                 typography_hash: hash,
                 markers_expanded: false,
+                editing: open,
             };
-            cache.get_or_layout(key, || layout_block(block, ctx))
+            cache.get_or_layout(key, || layout_block_with(block, ctx, open))
         })
         .collect();
     let before_divider = slot + 1 < slots.len();
@@ -243,6 +249,11 @@ pub struct ProseView {
     /// The em dash the last keystroke made, while it is still the thing just
     /// before the caret.
     pub(super) dash: Option<estel_core::edit::DashFact>,
+    /// The marker shown as its source because the writer is editing it. A
+    /// fact of this page only: never saved, never a step of the history.
+    pub(super) editing: Option<EditingMarker>,
+    /// The pin the pointer is over.
+    pub(super) hovered_pin: Option<super::pins::Hovered>,
     /// Where the caret was when the window was last told, so it is told when
     /// it moves.
     reported_caret: Option<Selection<super::place::Place>>,
@@ -298,6 +309,8 @@ impl ProseView {
             committing_frames: 0,
             smart_typography: true,
             dash: None,
+            editing: None,
+            hovered_pin: None,
             reported_caret: None,
             _subscriptions: vec![watch],
         }
@@ -491,6 +504,13 @@ impl ProseView {
             column,
         };
         let hash = typography.hash(self.style, theme.name());
+        // A marker is only open while its scene is on the page.
+        if self
+            .editing
+            .is_some_and(|open| !self.page.slots().iter().any(|slot| slot.doc == open.doc))
+        {
+            self.editing = None;
+        }
 
         let column_changed = self
             .last_column
@@ -558,6 +578,7 @@ impl ProseView {
                     slot,
                     &ctx,
                     hash,
+                    self.editing,
                 ) else {
                     continue;
                 };
@@ -607,6 +628,7 @@ impl ProseView {
                 .filter(|_| self.blink.caret_shown()),
         );
         builder.mark_composition(self.composing_range(session));
+        builder.hover(self.hovered_pin);
         for (slot, top) in visible {
             if !layouts.contains_key(&slot)
                 && let Some(scene) = lay_out_scene(
@@ -616,6 +638,7 @@ impl ProseView {
                     slot,
                     &ctx,
                     hash,
+                    self.editing,
                 )
             {
                 layouts.insert(slot, scene);
@@ -775,6 +798,11 @@ impl Render for ProseView {
             .on_action(
                 cx.listener(|this: &mut ProseView, _: &ToggleStrike, _, cx| {
                     this.toggle_format(MarkFlags::STRIKE, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this: &mut ProseView, _: &CollapseMarker, _, cx| {
+                    this.collapse_marker_key(cx);
                 }),
             )
             .on_action(cx.listener(|this: &mut ProseView, _: &Undo, _, cx| {

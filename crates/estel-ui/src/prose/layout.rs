@@ -13,8 +13,9 @@ use gpui_kit::{
     WindowTextSystem, font, px,
 };
 
+use super::pins::{blanked, make_room, token_of};
 use super::typography::{ParagraphStyle, Typography};
-use super::wrap::{Piece, rows_of, text_to_shape};
+use super::wrap::{Piece, rows_of_atoms, text_to_shape};
 use crate::theme::{Theme, Token};
 
 /// The family body text is set in.
@@ -85,6 +86,23 @@ pub struct VisualRow {
     pub size: f32,
     /// The colour the row's text is set in.
     pub color: Hsla,
+    /// The markers of the block that this row shows, or part of.
+    pub pins: Vec<PinPlace>,
+}
+
+/// A marker of a block as one of its rows shows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PinPlace {
+    /// The bytes of the block's text the whole marker takes.
+    pub range: Range<usize>,
+    /// The marker's place in the registry.
+    pub kind: usize,
+    /// Whether the marker is a pin. When it is not, it is being edited and the
+    /// row shows its source, tinted.
+    pub collapsed: bool,
+    /// Where the pin's room starts, from the left edge of the column. Only a
+    /// collapsed pin has one.
+    pub x: f32,
 }
 
 /// The bullet or the number of a list item.
@@ -165,6 +183,21 @@ impl Face {
         }
     }
 
+    /// A run for the source of a marker that is being edited: the monospace
+    /// family in the marker's colour, never bold, italic or struck.
+    pub(super) fn marker_run(&self, len: usize, color: Hsla, weight: f32) -> TextRun {
+        let mut requested = font(MONO_FONT);
+        requested.weight = FontWeight(weight);
+        TextRun {
+            len,
+            font: requested,
+            color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        }
+    }
+
     pub(super) fn shape(
         &self,
         system: &WindowTextSystem,
@@ -214,23 +247,59 @@ fn segments_for(
     segments
 }
 
-/// Runs for the line `segments` were made for. The run lengths add up to the
+/// How a stretch of a line is set: with the marks that hold for it, or as the
+/// source of the marker that is being edited, in that marker's colour.
+#[derive(Clone, Copy, PartialEq)]
+enum Look {
+    Marked(MarkFlags),
+    Marker(Hsla),
+}
+
+/// `segments` with the stretch of the marker being edited, if it is in the
+/// line, set apart: marks do not apply to its bytes.
+fn looks_for(
+    segments: &[(Range<usize>, MarkFlags)],
+    editing: Option<(&Range<usize>, Hsla)>,
+) -> Vec<(Range<usize>, Look)> {
+    let mut looks: Vec<(Range<usize>, Look)> = Vec::new();
+    for (range, flags) in segments {
+        match editing {
+            Some((marker, color)) if marker.start < range.end && range.start < marker.end => {
+                let (inside_start, inside_end) =
+                    (range.start.max(marker.start), range.end.min(marker.end));
+                if range.start < inside_start {
+                    looks.push((range.start..inside_start, Look::Marked(*flags)));
+                }
+                looks.push((inside_start..inside_end, Look::Marker(color)));
+                if inside_end < range.end {
+                    looks.push((inside_end..range.end, Look::Marked(*flags)));
+                }
+            }
+            _ => looks.push((range.clone(), Look::Marked(*flags))),
+        }
+    }
+    looks
+}
+
+/// Runs for the line `looks` were made for. The run lengths add up to the
 /// line's length.
-fn runs_for(face: &Face, segments: &[(Range<usize>, MarkFlags)]) -> Vec<TextRun> {
-    segments
+fn runs_for(face: &Face, looks: &[(Range<usize>, Look)], raw_weight: f32) -> Vec<TextRun> {
+    looks
         .iter()
-        .map(|(range, flags)| face.run(range.len(), *flags))
+        .map(|(range, look)| match look {
+            Look::Marked(flags) => face.run(range.len(), *flags),
+            Look::Marker(color) => face.marker_run(range.len(), *color, raw_weight),
+        })
         .collect()
 }
 
 /// The bytes of the line that are struck through, counted from the start of
 /// the line, in order and apart.
-fn struck_in(segments: &[(Range<usize>, MarkFlags)], line_start: usize) -> Vec<Range<usize>> {
+fn struck_in(looks: &[(Range<usize>, Look)], line_start: usize) -> Vec<Range<usize>> {
     let mut struck: Vec<Range<usize>> = Vec::new();
-    for (range, _) in segments
-        .iter()
-        .filter(|(_, flags)| flags.contains(MarkFlags::STRIKE))
-    {
+    for (range, _) in looks.iter().filter(
+        |(_, look)| matches!(look, Look::Marked(flags) if flags.contains(MarkFlags::STRIKE)),
+    ) {
         let range = range.start - line_start..range.end - line_start;
         match struck.last_mut() {
             Some(last) if last.end == range.start => last.end = range.end,
@@ -272,29 +341,79 @@ struct Column {
     first_indent: f32,
 }
 
-/// Shapes each line of `text` once and cuts it into rows.
+/// A marker of a block as the layout sets it.
+#[derive(Clone)]
+struct Shown {
+    range: Range<usize>,
+    kind: usize,
+    /// A pin, or (when it is the one being edited) its source.
+    collapsed: bool,
+    color: Hsla,
+}
+
+/// The markers of `block` as they are set when `editing` is the start of the
+/// one being edited: an escaped marker is plain text and none are in a block
+/// that holds none.
+fn markers_shown(block: &Block, theme: &Theme, editing: Option<usize>) -> Vec<Shown> {
+    block
+        .markers()
+        .into_iter()
+        .filter(|marker| !marker.escaped)
+        .map(|marker| Shown {
+            collapsed: editing != Some(marker.found.range.start),
+            color: token_colour(theme, token_of(marker.found.kind)),
+            kind: marker.found.kind,
+            range: marker.found.range,
+        })
+        .collect()
+}
+
+/// Shapes each line of `text` once and cuts it into rows. A collapsed marker
+/// is shaped as spaces and then given the room of a pin; it is never cut.
 fn text_rows(
     ctx: &LayoutContext,
     face: &Face,
     text: &str,
     marks: &[Mark],
     column: &Column,
+    markers: &[Shown],
 ) -> Vec<VisualRow> {
     let mut rows: Vec<VisualRow> = Vec::new();
     for line in logical_lines(text) {
         let source = &text[line.clone()];
+        let here: Vec<&Shown> = markers
+            .iter()
+            .filter(|marker| marker.range.start >= line.start && marker.range.end <= line.end)
+            .collect();
+        let local = |marker: &Shown| marker.range.start - line.start..marker.range.end - line.start;
+        let collapsed: Vec<Range<usize>> = here
+            .iter()
+            .filter(|marker| marker.collapsed)
+            .map(|marker| local(marker))
+            .collect();
+        let open = here.iter().find(|marker| !marker.collapsed);
         let shaped_source = text_to_shape(source);
+        let spaced = blanked(&shaped_source, &collapsed);
         let segments = segments_for(text, &line, marks);
-        let shaped = face.shape(ctx.text, &shaped_source, &runs_for(face, &segments));
-        let struck = struck_in(&segments, line.start);
+        let looks = looks_for(&segments, open.map(|marker| (&marker.range, marker.color)));
+        let shaped = make_room(
+            &face.shape(
+                ctx.text,
+                &spaced,
+                &runs_for(face, &looks, ctx.typography.raw_weight),
+            ),
+            &collapsed,
+        );
+        let struck = struck_in(&looks, line.start);
         let first_row = rows.is_empty();
         let indent = if first_row { column.first_indent } else { 0.0 };
-        for (index, cut) in rows_of(
+        for (index, cut) in rows_of_atoms(
             &shaped,
             source,
             &struck,
             column.width - indent,
             column.width,
+            &collapsed,
         )
         .into_iter()
         .enumerate()
@@ -305,28 +424,67 @@ fn text_rows(
                 0.0
             };
             let range = line.start + cut.range.start..line.start + cut.range.end;
+            let pieces: Vec<Piece> = cut
+                .pieces
+                .into_iter()
+                .map(|piece| Piece {
+                    range: line.start + piece.range.start..line.start + piece.range.end,
+                    ..piece
+                })
+                .collect();
+            let x = column.x + indent;
+            let pins = here
+                .iter()
+                .filter(|marker| {
+                    marker.range.start < range.end.max(range.start + 1)
+                        && range.start < marker.range.end
+                })
+                .map(|marker| PinPlace {
+                    range: marker.range.clone(),
+                    kind: marker.kind,
+                    collapsed: marker.collapsed,
+                    x: if marker.collapsed {
+                        x + pin_left(&pieces, marker.range.start)
+                    } else {
+                        0.0
+                    },
+                })
+                .collect();
             rows.push(VisualRow {
                 text: SharedString::from(text[range.clone()].to_owned()),
-                pieces: cut
-                    .pieces
-                    .into_iter()
-                    .map(|piece| Piece {
-                        range: line.start + piece.range.start..line.start + piece.range.end,
-                        ..piece
-                    })
-                    .collect(),
+                pieces,
                 range,
-                x: column.x + indent,
+                x,
                 y: rows.len() as f32 * face.line_height,
                 width: cut.width,
                 hang: cut.hang,
                 height: face.line_height,
                 size: face.size,
                 color: face.color,
+                pins,
             });
         }
     }
     rows
+}
+
+/// Where the room of the pin that starts at `byte` begins, from the row's
+/// origin: where the glyph of its first byte is drawn.
+fn pin_left(pieces: &[Piece], byte: usize) -> f32 {
+    pieces
+        .iter()
+        .find(|piece| piece.range.start <= byte && byte < piece.range.end)
+        .and_then(|piece| {
+            let index = byte - piece.range.start;
+            piece
+                .line
+                .runs
+                .iter()
+                .flat_map(|run| run.glyphs.iter())
+                .find(|glyph| glyph.index == index)
+                .map(|glyph| piece.x - piece.shift + f32::from(glyph.position.x))
+        })
+        .unwrap_or(0.0)
 }
 
 pub(super) fn finish(
@@ -360,8 +518,19 @@ fn body_face(ctx: &LayoutContext) -> Face {
     }
 }
 
-/// Lays out one block.
+/// Lays out one block, every marker in it a pin.
 pub fn layout_block(block: &Block, ctx: &LayoutContext) -> BlockLayout {
+    layout_block_with(block, ctx, None)
+}
+
+/// Lays out one block with the marker that starts at byte `editing` shown as
+/// its source, tinted, and every other marker a pin.
+pub fn layout_block_with(
+    block: &Block,
+    ctx: &LayoutContext,
+    editing: Option<usize>,
+) -> BlockLayout {
+    let markers = markers_shown(block, ctx.theme, editing);
     let t = ctx.typography;
     let gap = t.paragraph_gap(ctx.style);
     let width = ctx.column;
@@ -377,7 +546,7 @@ pub fn layout_block(block: &Block, ctx: &LayoutContext) -> BlockLayout {
                 width,
                 first_indent,
             };
-            let rows = text_rows(ctx, &face, block.text(), block.marks(), &column);
+            let rows = text_rows(ctx, &face, block.text(), block.marks(), &column, &markers);
             finish(RowKind::Paragraph, rows, face.line_height, 0.0, gap)
         }
         BlockKind::Heading(level) => {
@@ -396,7 +565,7 @@ pub fn layout_block(block: &Block, ctx: &LayoutContext) -> BlockLayout {
                 width,
                 first_indent: 0.0,
             };
-            let rows = text_rows(ctx, &face, block.text(), block.marks(), &column);
+            let rows = text_rows(ctx, &face, block.text(), block.marks(), &column, &markers);
             finish(
                 RowKind::Heading(level),
                 rows,
@@ -421,7 +590,7 @@ pub fn layout_block(block: &Block, ctx: &LayoutContext) -> BlockLayout {
                 width: width - x,
                 first_indent: 0.0,
             };
-            let rows = text_rows(ctx, &face, block.text(), block.marks(), &column);
+            let rows = text_rows(ctx, &face, block.text(), block.marks(), &column, &markers);
             let mut layout = finish(RowKind::Quote, rows, face.line_height, 0.0, gap);
             layout.rule = true;
             layout
@@ -438,7 +607,7 @@ pub fn layout_block(block: &Block, ctx: &LayoutContext) -> BlockLayout {
                 width: width - x,
                 first_indent: 0.0,
             };
-            let rows = text_rows(ctx, &face, block.text(), block.marks(), &column);
+            let rows = text_rows(ctx, &face, block.text(), block.marks(), &column, &markers);
             let label = if ordered {
                 format!("{index}.")
             } else {
@@ -478,7 +647,7 @@ pub fn layout_block(block: &Block, ctx: &LayoutContext) -> BlockLayout {
                 first_indent: 0.0,
             };
             // The source is shown as it is: no marks apply to it.
-            let rows = text_rows(ctx, &face, block.text(), &[], &column);
+            let rows = text_rows(ctx, &face, block.text(), &[], &column, &[]);
             finish(RowKind::Raw, rows, face.line_height, 0.0, gap)
         }
     }

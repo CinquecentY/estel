@@ -11,6 +11,7 @@ use estel_workspace::{DocId, DocSelection, Intent, SessionEvent, Stamp};
 use gpui_kit::{App, Context};
 
 use super::caret::Pending;
+use super::marker_edit::{stopped_word_back, stopped_word_forward};
 use super::nav::Page;
 use super::place::{Affinity, Place, Selection};
 use super::view::ProseView;
@@ -111,6 +112,7 @@ impl ProseView {
             anchor: place_of(at.doc, at.anchor),
             head: place_of(at.doc, at.head),
         });
+        self.settle_marker(cx);
         self.caret.goal_x = None;
         self.show_head(cx);
         self.touch_caret(cx);
@@ -125,10 +127,15 @@ impl ProseView {
         if text.is_empty() {
             return;
         }
+        self.leave_marker_before_key(cx);
         let flags = self.pending_flags();
+        let closes = text.ends_with(']');
         self.run_edit(Intent::Typing, cx, |blocks, selection| {
             edit::splice(blocks, selection, &text, flags)
         });
+        if closes {
+            self.open_marker_just_closed(cx);
+        }
     }
 
     /// The format that was toggled for the next letter, if the caret is still
@@ -147,14 +154,20 @@ impl ProseView {
     }
 
     pub fn insert_newline(&mut self, cx: &mut Context<Self>) {
+        self.leave_marker_before_key(cx);
         self.run_edit(Intent::Atomic, cx, edit::enter);
     }
 
     pub fn insert_soft_break(&mut self, cx: &mut Context<Self>) {
+        self.leave_marker_before_key(cx);
         self.run_edit(Intent::Atomic, cx, edit::soft_break);
     }
 
     pub fn delete_backward(&mut self, cx: &mut Context<Self>) {
+        if let Some(pin) = self.pin_at_caret(true, cx) {
+            self.open_pin(pin, true, cx);
+            return;
+        }
         let intent = if self.caret_only() {
             Intent::Backspace
         } else {
@@ -164,6 +177,10 @@ impl ProseView {
     }
 
     pub fn delete_forward(&mut self, cx: &mut Context<Self>) {
+        if let Some(pin) = self.pin_at_caret(false, cx) {
+            self.open_pin(pin, false, cx);
+            return;
+        }
         let intent = if self.caret_only() {
             Intent::DeleteForward
         } else {
@@ -173,11 +190,31 @@ impl ProseView {
     }
 
     pub fn delete_word_backward(&mut self, cx: &mut Context<Self>) {
-        self.run_edit(Intent::Atomic, cx, edit::delete_word_back);
+        if let Some(pin) = self.pin_at_caret(true, cx) {
+            self.open_pin(pin, true, cx);
+            return;
+        }
+        let stops = self.pins_at_caret_block(cx);
+        self.run_edit(Intent::Atomic, cx, |blocks, selection| {
+            if let Some(range) = stopped_word_back(blocks, selection, &stops) {
+                return edit::splice(blocks, range, "", None);
+            }
+            edit::delete_word_back(blocks, selection)
+        });
     }
 
     pub fn delete_word_forward(&mut self, cx: &mut Context<Self>) {
-        self.run_edit(Intent::Atomic, cx, edit::delete_word_forward);
+        if let Some(pin) = self.pin_at_caret(false, cx) {
+            self.open_pin(pin, false, cx);
+            return;
+        }
+        let stops = self.pins_at_caret_block(cx);
+        self.run_edit(Intent::Atomic, cx, |blocks, selection| {
+            if let Some(range) = stopped_word_forward(blocks, selection, &stops) {
+                return edit::splice(blocks, range, "", None);
+            }
+            edit::delete_word_forward(blocks, selection)
+        });
     }
 
     pub fn indent_item(&mut self, cx: &mut Context<Self>) {
@@ -195,6 +232,10 @@ impl ProseView {
         let Some(selection) = self.caret.selection else {
             return;
         };
+        // A marker's source takes no format, and none is armed in it.
+        if self.editing(cx).is_some() {
+            return;
+        }
         if !selection.is_empty() {
             self.run_edit(Intent::Atomic, cx, |blocks, selection| {
                 edit::toggle_mark(blocks, selection, flag)
@@ -274,6 +315,7 @@ impl ProseView {
             .update(cx, |session, cx| session.undo(&visible, Some(origin), cx));
         if let Some(at) = done {
             self.caret.pending = None;
+            self.editing = None;
             self.put_caret(at, cx);
         }
     }
@@ -289,6 +331,7 @@ impl ProseView {
             .update(cx, |session, cx| session.redo(&visible, Some(origin), cx));
         if let Some(at) = done {
             self.caret.pending = None;
+            self.editing = None;
             self.put_caret(at, cx);
         }
     }

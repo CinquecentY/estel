@@ -19,6 +19,7 @@ mod orders;
 mod page;
 mod paint;
 mod paste;
+mod pins;
 mod places;
 mod pointer;
 mod scroll;

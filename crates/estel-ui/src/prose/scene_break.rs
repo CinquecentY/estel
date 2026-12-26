@@ -45,6 +45,7 @@ pub(super) fn layout(ctx: &LayoutContext, body: &Face, gap: f32) -> BlockLayout 
         height: face.line_height,
         size: face.size,
         color: face.color,
+        pins: Vec::new(),
         pieces: vec![Piece {
             range: 0..0,
             x: 0.0,
