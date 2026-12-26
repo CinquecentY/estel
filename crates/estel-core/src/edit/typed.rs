@@ -45,6 +45,9 @@ pub enum Conversion {
     Bullet,
     Numbered,
     Inline(MarkFlags),
+    /// A typed `]` closed a marker that a typed backslash stood before: the
+    /// backslash went and the marker is escaped plain text.
+    EscapeMarker,
 }
 
 /// A typed character as edits.
@@ -89,7 +92,7 @@ pub fn type_char(
         dash: None,
         kinds: Vec::new(),
     };
-    if !matches!(c, '"' | '\'' | '-' | '.' | ' ' | '*' | '~') {
+    if !matches!(c, '"' | '\'' | '-' | '.' | ' ' | '*' | '~' | ']') {
         return Some(plain(literal));
     }
     // The block the character went into, as the typing left it.
@@ -135,6 +138,9 @@ pub fn type_char(
             flag,
             opener,
         } => scratch.inline_form(&mut edits, index, open, close, flag, opener, &mut typed),
+        Plan::EscapeMarker { backslash } => {
+            scratch.escape_marker(&mut edits, index, backslash, caret, &mut typed)
+        }
     };
     if done.is_none() {
         return Some(plain(literal));
@@ -229,6 +235,9 @@ enum Plan {
         /// The marks of the opening delimiter.
         opener: MarkFlags,
     },
+    /// The backslash at `backslash` goes and the marker that follows it is
+    /// escaped.
+    EscapeMarker { backslash: usize },
 }
 
 fn text_kind(block: &Block) -> bool {
@@ -325,6 +334,19 @@ fn plan(block: &Block, caret: usize, c: char, typing: &Typing) -> Option<Plan> {
             Some(Plan::BlockForm { kind, conversion })
         }
         '*' | '~' => inline_plan(block, caret, c),
+        ']' => {
+            let marker = crate::marker::markers_in(text)
+                .into_iter()
+                .find(|marker| marker.range.end == caret)?;
+            let slashes = text[..marker.range.start]
+                .bytes()
+                .rev()
+                .take_while(|&byte| byte == b'\\')
+                .count();
+            (slashes % 2 == 1).then(|| Plan::EscapeMarker {
+                backslash: marker.range.start - 1,
+            })
+        }
         _ => None,
     }
 }
@@ -416,6 +438,13 @@ fn inline_plan(block: &Block, caret: usize, c: char) -> Option<Plan> {
         at -= step;
     }
     let open = found?;
+    // Marker bytes never take a mark, so a form that would mark them is text.
+    if crate::marker::markers_in(text)
+        .iter()
+        .any(|marker| marker.range.start < close.end && open.start < marker.range.end)
+    {
+        return None;
+    }
     let inside = &text[open.end..close.start];
     let first = inside.chars().next()?;
     let last = inside.chars().next_back()?;
@@ -552,7 +581,8 @@ impl Scratch {
         let new_text = text[caret..].to_owned();
         let mut draft = Draft::window(&self.blocks, index, index, true);
         let w = draft.at(index);
-        draft.new[w].set_text(new_text, new_marks);
+        let gone = 0..caret;
+        draft.new[w].set_text_removing(new_text, new_marks, std::slice::from_ref(&gone));
         draft.new[w].set_kind(kind);
         let edit = draft.finish((w, 0), (w, 0))?;
         self.finish(edits, edit);
@@ -592,12 +622,51 @@ impl Scratch {
         let flagged = marks::with_flag(new_text.len(), &after_open, content.clone(), flag, true);
         let mut draft = Draft::window(&self.blocks, index, index, false);
         let w = draft.at(index);
-        draft.new[w].set_text(new_text, flagged);
+        draft.new[w].set_text_removing(new_text, flagged, &[open.clone(), close.clone()]);
         let caret = (w, content.end);
         let edit = draft.finish(caret, caret)?;
         self.finish(edits, edit);
         typed.kinds.push(Conversion::Inline(flag));
         typed.pending = Some(opener);
+        Some(())
+    }
+
+    /// The backslash at `backslash` of block `index` goes, and the marker that
+    /// follows it is escaped. The caret keeps its place after the `]`.
+    fn escape_marker(
+        &mut self,
+        edits: &mut Vec<Edit>,
+        index: usize,
+        backslash: usize,
+        caret: usize,
+        typed: &mut Typed,
+    ) -> Option<()> {
+        let block = self.blocks.get(index)?;
+        let text = block.text();
+        if text.as_bytes().get(backslash) != Some(&b'\\') {
+            return None;
+        }
+        let mut new_text = text.to_owned();
+        new_text.remove(backslash);
+        let new_marks = marks::replace(
+            text.len(),
+            block.marks(),
+            backslash..backslash + 1,
+            0,
+            MarkFlags::NONE,
+        );
+        let mut draft = Draft::window(&self.blocks, index, index, true);
+        let w = draft.at(index);
+        let block = &mut draft.new[w];
+        let gone = backslash..backslash + 1;
+        block.set_text_removing(new_text, new_marks, std::slice::from_ref(&gone));
+        let mut escaped = block.escaped().to_vec();
+        escaped.push(backslash);
+        block.set_escaped(escaped);
+        let caret = (w, caret - 1);
+        let edit = draft.finish(caret, caret)?;
+        self.finish(edits, edit);
+        typed.kinds.push(Conversion::EscapeMarker);
         Some(())
     }
 

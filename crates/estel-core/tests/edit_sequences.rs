@@ -272,6 +272,61 @@ const MORE_FRAGMENTS: [&str; 8] = [
     "Some words of a longer line to type in",
 ];
 
+/// Pieces of a file that the mix with markers also draws: markers in the kinds
+/// of block that hold them, escaped ones, a marker beside a definition of its
+/// label (the reader matches the case-folded label), the odd twin that the
+/// reader does not match, and a marker next to a link of another form.
+const MARKER_FRAGMENTS: [&str; 16] = [
+    "A [TODO] in a paragraph",
+    "Words [Retcon: a new name] and more",
+    "# A heading [todo: fix]",
+    "> a quote [TODO: later] here",
+    "- item one [TODO]\n- item two [RETCON: x]",
+    "1. first [Todo]\n2. second",
+    "Escaped \\[TODO] stays text",
+    "\\[Retcon: note] first",
+    "[TODO:] with an empty note",
+    "[Todo : spaced] colon",
+    "[todo]: http://example.com/todo",
+    "[todo: note]: http://example.com/note",
+    "A [TODO] and [todo: note] and [TODO: note] together",
+    "A [TODO] and [TODO][ref] mixed",
+    "[QUERY] and [REDACTED] and [b] stay prose",
+    "**bold [TODO] bold** and ~~[Retcon: n]~~",
+];
+
+/// Text typed one character at a time that makes, breaks and escapes markers.
+const MARKER_TYPED: [&str; 16] = [
+    "[TODO]",
+    "[Retcon: a note]",
+    "\\[TODO]",
+    "\\[todo: x]",
+    "[TODO:]",
+    "[Todo : x]",
+    "a [todo] b",
+    "[TODO",
+    "TODO]",
+    "[TODO: a [TODO]",
+    "[QUERY]",
+    "[TODO] ",
+    "x [RETCON] y [TODO: z] w",
+    "*a [TODO] b*",
+    "[TODO ]",
+    "\\x[TODO]",
+];
+
+/// Plain text with markers that a writer pastes.
+const MARKER_PASTED: [&str; 8] = [
+    "[TODO]",
+    "one [Retcon: x] two",
+    "[TODO: a\nb]",
+    "line\n[TODO]\nline",
+    "\\[TODO]",
+    "[TODO",
+    "# [TODO]",
+    "- [Retcon] item",
+];
+
 /// Frontmatter, now and then.
 const HEAD: [&str; 3] = [
     "",
@@ -440,12 +495,20 @@ const PASTED_HTML: [&str; 20] = [
     "<p><b>a</b><b>b</b> <i>c</i> <b>d</b></p>",
 ];
 
-fn document(rng: &mut Rng, wide: bool) -> String {
+fn document(rng: &mut Rng, wide: bool, markers: bool) -> String {
     let mut text = rng.pick(&HEAD).to_owned();
     let count = 1 + rng.below(7);
     let parts: Vec<&str> = (0..count)
         .map(|_| {
-            if wide {
+            if markers {
+                let at = rng.below(FRAGMENTS.len() + MORE_FRAGMENTS.len() + MARKER_FRAGMENTS.len());
+                FRAGMENTS
+                    .get(at)
+                    .or_else(|| MORE_FRAGMENTS.get(at - FRAGMENTS.len()))
+                    .unwrap_or_else(|| {
+                        &MARKER_FRAGMENTS[at - FRAGMENTS.len() - MORE_FRAGMENTS.len()]
+                    })
+            } else if wide {
                 let at = rng.below(FRAGMENTS.len() + MORE_FRAGMENTS.len());
                 FRAGMENTS
                     .get(at)
@@ -466,6 +529,8 @@ struct Writer {
     wide: bool,
     /// Whether the steps that type for conversions and paste are drawn.
     typed: bool,
+    /// Whether the steps that type, paste and take back markers are drawn.
+    markers: bool,
     /// The em dash the last typed character made, while it stands.
     dash: Option<DashFact>,
     /// The marks the next typed text carries, set by an inline form.
@@ -514,6 +579,7 @@ impl Writer {
             .expect("an edit applies to the blocks it was made from");
         untouched_blocks_keep_their_state(&before, &self.blocks, wanted, structural)
             .map_err(|why| format!("{why}; {}", self.log))?;
+        escapes_survive(&before, &self.blocks).map_err(|why| format!("{why}; {}", self.log))?;
         let anchor = Point {
             index: self.index_of(edit.anchor),
             byte: edit.anchor.byte,
@@ -639,11 +705,12 @@ impl Writer {
 
     fn step(&mut self, rng: &mut Rng) -> Result<(), String> {
         let key = rng.below(match (self.wide, self.typed) {
+            (_, true) if self.markers => 31,
             (_, true) => 28,
             (true, false) => 23,
             (false, false) => 21,
         });
-        if !matches!(key, 23..=27) {
+        if !matches!(key, 23..=30) {
             self.dash = None;
             self.pending = None;
         }
@@ -719,6 +786,19 @@ impl Writer {
                 let text = rng.pick(&PASTED_HTML);
                 let tidy = rng.below(2) == 0;
                 return self.paste_source(text, tidy, true);
+            }
+            28 => {
+                let text = rng.pick(&MARKER_TYPED);
+                return self.type_text(text, rng);
+            }
+            29 => {
+                let text = rng.pick(&MARKER_TYPED);
+                return self.type_and_take_back(text, rng);
+            }
+            30 => {
+                let text = rng.pick(&MARKER_PASTED);
+                let tidy = rng.below(2) == 0;
+                return self.paste_text(text, tidy);
             }
             _ => {
                 // Move the caret, or select.
@@ -849,6 +929,70 @@ impl Writer {
             head: fix(selection.head),
         }
     }
+}
+
+/// The text of `blocks` as one run of bytes, a zero after each block, and the
+/// ranges of the escaped markers in it.
+fn flat_text(blocks: &[Block]) -> (Vec<u8>, Vec<std::ops::Range<usize>>) {
+    let mut text = Vec::new();
+    let mut escaped = Vec::new();
+    for block in blocks {
+        let start = text.len();
+        text.extend_from_slice(block.text().as_bytes());
+        text.push(0);
+        for marker in block.markers().into_iter().filter(|m| m.escaped) {
+            escaped.push(start + marker.found.range.start..start + marker.found.range.end);
+        }
+    }
+    (text, escaped)
+}
+
+/// After a key, an escaped marker whose bytes lie outside the range the key
+/// changed is still escaped. The range is found from the text before and after
+/// (a block boundary counts as a byte), by lining the two up from the start
+/// and from the end; a marker the two ways place differently is not asked
+/// about. An escape dropped on both sides of a reload would pass the
+/// comparison with the file, so this asks memory before and after the key.
+fn escapes_survive(before: &[Block], after: &[Block]) -> Result<(), String> {
+    let ((old, was), (new, now)) = (flat_text(before), flat_text(after));
+    if was.is_empty() {
+        return Ok(());
+    }
+    let shortest = old.len().min(new.len());
+    let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let suffix = old
+        .iter()
+        .rev()
+        .zip(new.iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let place = |range: &std::ops::Range<usize>, prefix: usize, suffix: usize| {
+        if range.end <= prefix {
+            Some(range.start)
+        } else if range.start >= old.len() - suffix {
+            Some(range.start + new.len() - old.len())
+        } else {
+            None
+        }
+    };
+    for range in &was {
+        let one = place(range, prefix, suffix.min(shortest - prefix));
+        let two = place(range, prefix.min(shortest - suffix), suffix);
+        let (Some(one), Some(two)) = (one, two) else {
+            continue;
+        };
+        if one != two {
+            continue;
+        }
+        let moved = one..one + range.len();
+        if !now.contains(&moved) {
+            return Err(format!(
+                "the escaped marker {:?} lies outside what the key changed and is not escaped after it",
+                String::from_utf8_lossy(&old[range.clone()])
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// What a key may change is the blocks of the selection, and for a key that
@@ -984,6 +1128,9 @@ struct Shape {
     /// For each non-whitespace character, with the flags it carries and the
     /// flags it may lose (difference 6).
     marks: Vec<(char, u8, u8)>,
+    /// The markers of the block as written, and whether each is escaped: the
+    /// page and the file must agree on which text is a pin.
+    pins: Vec<(String, bool)>,
     /// The block this is the shape of, when it came from the scene in memory.
     origin: Origin,
 }
@@ -1090,10 +1237,16 @@ fn shape(block: &Block) -> Shape {
         lines.retain(|line| !line.is_empty());
         lines
     };
+    let pins = block
+        .markers()
+        .into_iter()
+        .map(|marker| (text[marker.found.range].to_owned(), marker.escaped))
+        .collect();
     Shape {
         kind: block.kind(),
         lines,
         marks,
+        pins,
         origin: Origin(Some(block.clone())),
     }
 }
@@ -1104,6 +1257,7 @@ fn shape(block: &Block) -> Shape {
 fn mark_loss(wanted: &Shape, have: &Shape) -> Option<(Vec<(usize, u8)>, bool)> {
     if wanted.kind != have.kind
         || wanted.lines != have.lines
+        || wanted.pins != have.pins
         || wanted.marks.len() != have.marks.len()
     {
         return None;
@@ -1294,11 +1448,15 @@ fn reader_finds_a_link_in(blocks: &[Block], at: usize) -> bool {
     pulldown_cmark::Parser::new_ext(&file, pulldown_cmark::Options::ENABLE_STRIKETHROUGH)
         .into_offset_iter()
         .any(|(event, at)| {
-            matches!(
-                event,
-                pulldown_cmark::Event::Start(pulldown_cmark::Tag::Link { .. })
-            ) && range.start <= at.start
-                && at.end <= range.end
+            let pulldown_cmark::Event::Start(pulldown_cmark::Tag::Link { link_type, .. }) = event
+            else {
+                return false;
+            };
+            // A shortcut link that is only a marker as it is written is no
+            // link: the marker wins over a definition of the same label.
+            let marker = link_type == pulldown_cmark::LinkType::Shortcut
+                && estel_core::marker::plain_source(&file[at.clone()]);
+            !marker && range.start <= at.start && at.end <= range.end
         })
 }
 
@@ -3110,26 +3268,32 @@ fn one_edit_leaves_the_other_blocks_alone(doc: &SceneDoc, mut rng: Rng) -> Resul
 }
 
 fn run(rng: &mut Rng) -> Result<(), String> {
-    run_with(rng, true, false)
+    run_with(rng, true, false, false)
+}
+
+/// The wide generator with the keys of the typed one and the keys that type,
+/// paste and take back markers, on files that hold markers.
+fn run_markers(rng: &mut Rng) -> Result<(), String> {
+    run_with(rng, true, true, true)
 }
 
 /// The wide generator with the keys that type for conversions and paste.
 fn run_typed(rng: &mut Rng) -> Result<(), String> {
-    run_with(rng, true, true)
+    run_with(rng, true, true, false)
 }
 
 /// A document of the generator as it was when the fixed ones failed.
 fn run_old(rng: &mut Rng) -> Result<(), String> {
-    run_with(rng, false, false)
+    run_with(rng, false, false, false)
 }
 
-fn run_with(rng: &mut Rng, wide: bool, typed: bool) -> Result<(), String> {
+fn run_with(rng: &mut Rng, wide: bool, typed: bool, markers: bool) -> Result<(), String> {
     USED.with(|used| used.set([false; 6]));
     ACROSS.with(|across| across.set(false));
     ABOVE.with(|above| above.set(false));
     NOT_COUNTED.with(|not| not.set(false));
     STOPPED.with(|stopped| stopped.set(false));
-    let outcome = generated_document(rng, wide, typed);
+    let outcome = generated_document(rng, wide, typed, markers);
     if outcome.is_ok() {
         USED.with(|used| {
             for (count, used) in NEEDED.iter().zip(used.get()) {
@@ -3146,8 +3310,8 @@ fn run_with(rng: &mut Rng, wide: bool, typed: bool) -> Result<(), String> {
     outcome
 }
 
-fn generated_document(rng: &mut Rng, wide: bool, typed: bool) -> Result<(), String> {
-    let source = document(rng, wide);
+fn generated_document(rng: &mut Rng, wide: bool, typed: bool, markers: bool) -> Result<(), String> {
+    let source = document(rng, wide, markers);
     // A generated file that is not a scene file (a first line of dashes with no
     // end) is not a case.
     let Ok(doc) = SceneDoc::parse(&source) else {
@@ -3159,6 +3323,7 @@ fn generated_document(rng: &mut Rng, wide: bool, typed: bool) -> Result<(), Stri
     let mut writer = Writer {
         wide,
         typed,
+        markers,
         dash: None,
         pending: None,
         blocks: doc.blocks.clone(),
@@ -3313,6 +3478,27 @@ fn print_needed(documents: usize) {
 fn typed_conversions_and_pastes_write_and_read_back_as_the_same_words() {
     let before = stopped_here();
     let failures = sweep_with(&SEEDS, DOCUMENTS_PER_SEED, 8, run_typed);
+    print_needed(SEEDS.len() * DOCUMENTS_PER_SEED);
+    assert_eq!(
+        stopped_here() - before,
+        0,
+        "documents where the writer stopped searching"
+    );
+    assert!(
+        failures.is_empty(),
+        "{} failures:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+/// The same sequences on files that hold markers, with keys that type, paste
+/// and take back markers; page and file agree on which text is a pin, and an
+/// escaped marker the key did not touch is still escaped after it.
+#[test]
+fn markers_typed_pasted_and_read_stay_as_the_page_has_them_after_a_save() {
+    let before = stopped_here();
+    let failures = sweep_with(&SEEDS, DOCUMENTS_PER_SEED, 8, run_markers);
     print_needed(SEEDS.len() * DOCUMENTS_PER_SEED);
     assert_eq!(
         stopped_here() - before,
@@ -3799,7 +3985,9 @@ fn the_wide_run() {
         .unwrap_or((100, 140));
     let documents = var("ESTEL_WIDE_DOCUMENTS", 500) as usize;
     let seeds: Vec<u64> = (from..to).collect();
-    let run = if std::env::var("ESTEL_WIDE_TYPED").is_ok() {
+    let run = if std::env::var("ESTEL_WIDE_MARKERS").is_ok() {
+        run_markers
+    } else if std::env::var("ESTEL_WIDE_TYPED").is_ok() {
         run_typed
     } else {
         run
@@ -3824,6 +4012,8 @@ fn one_case() {
         .expect("a number");
     let outcome = if std::env::var("ESTEL_CASE_OLD").is_ok() {
         run_old(&mut Rng(state))
+    } else if std::env::var("ESTEL_CASE_MARKERS").is_ok() {
+        run_markers(&mut Rng(state))
     } else if std::env::var("ESTEL_CASE_TYPED").is_ok() {
         run_typed(&mut Rng(state))
     } else {

@@ -139,6 +139,7 @@ fn escape_defined_labels(written: String, labels: &Labels) -> String {
             }
             '[' => {
                 if let Some(word) = bracketed_word(&written[at + 1..])
+                    && !crate::marker::plain_source(&written[at..at + word.len() + 2])
                     && labels.make_a_link(word)
                 {
                     out.push('\\');
@@ -437,6 +438,10 @@ fn tidy(block: &Block) -> std::borrow::Cow<'_, Block> {
         map.push((range.clone(), new_text.len()));
         new_text.push_str(&text[range]);
     }
+    let mut escaped: Vec<usize> = Vec::new();
+    for (range, start) in &map {
+        escaped.extend(block.escapes_in(range.clone(), *start));
+    }
     let mut marks: Vec<Mark> = Vec::new();
     for mark in block.marks() {
         for (range, start) in &map {
@@ -457,7 +462,7 @@ fn tidy(block: &Block) -> std::borrow::Cow<'_, Block> {
             }
         }
     }
-    Cow::Owned(Block::from_parts(block.id, block.kind(), new_text, marks))
+    Cow::Owned(Block::from_parts(block.id, block.kind(), new_text, marks).with_escaped(escaped))
 }
 
 /// A block in the serializer's own style. With `check` off the inline text is
@@ -474,7 +479,8 @@ pub(crate) fn canonical(block: &Block, check: bool, defined: &Defined) -> String
                 block.kind(),
                 block.text().replace('\n', " "),
                 block.marks().to_vec(),
-            );
+            )
+            .with_escaped(block.escaped().to_vec());
             format!(
                 "{} {}",
                 "#".repeat(usize::from(level)),
@@ -624,7 +630,8 @@ fn inline_within(
         block.kind(),
         block.text().to_owned(),
         read.marks().to_vec(),
-    );
+    )
+    .with_escaped(block.escaped().to_vec());
     // (With a search of its own: what the first one counted stays counted.)
     let own = Search::within(search.most_tries, search.most_orders);
     let again = inline_fitted(&carried, heading, check, labels, &own);
@@ -642,7 +649,7 @@ fn inline_fitted(
     search: &Search,
 ) -> String {
     let all: Vec<Placed> = block.marks().iter().cloned().map(Placed::plain).collect();
-    let out = inline_with_marks(block.text(), &all, heading, labels);
+    let out = inline_with_marks(block.text(), block.escaped(), &all, heading, labels);
     if !check || super::load::reads_back(&out, block, heading) {
         return out;
     }
@@ -668,7 +675,7 @@ fn inline_fitted(
     {
         return whole;
     }
-    inline_with_marks(block.text(), &kept, heading, labels)
+    inline_with_marks(block.text(), block.escaped(), &kept, heading, labels)
 }
 
 /// How far the search for a way to write the marks of one block goes. The
@@ -803,8 +810,9 @@ fn marks_as_a_whole(
     }
     // The groups were each read with the ones before them; the whole is read
     // once more, for the ones that were not found one by one.
-    let out = inline_with_marks(block.text(), &decided, heading, labels);
-    let whole = Block::from_parts(block.id, block.kind(), block.text().to_owned(), chosen);
+    let out = inline_with_marks(block.text(), block.escaped(), &decided, heading, labels);
+    let whole = Block::from_parts(block.id, block.kind(), block.text().to_owned(), chosen)
+        .with_escaped(block.escaped().to_vec());
     super::load::reads_back(&out, &whole, heading).then_some(out)
 }
 
@@ -964,7 +972,8 @@ fn the_best_way_to_write(
                     .map(|p| p.mark.clone())
                     .chain(narrowed_marks.iter().cloned())
                     .collect(),
-            );
+            )
+            .with_escaped(block.escaped().to_vec());
             let choices: Vec<Vec<Vec<usize>>> = narrowed_marks
                 .iter()
                 .map(|mark| orders(&delimiters_of(mark.flags)))
@@ -980,7 +989,8 @@ fn the_best_way_to_write(
                         order: options[*pick].clone(),
                     },
                 ));
-                let out = inline_with_marks(block.text(), &placed, heading, labels);
+                let out =
+                    inline_with_marks(block.text(), block.escaped(), &placed, heading, labels);
                 if super::load::reads_back(&out, &trial, heading) {
                     let ours = placed.split_off(decided.len());
                     let kept: Vec<Mark> = ours.iter().map(|p| p.mark.clone()).collect();
@@ -1214,8 +1224,9 @@ fn fit(
                     block.kind(),
                     text.to_owned(),
                     placed.iter().map(|p| p.mark.clone()).collect(),
-                );
-                let written = inline_with_marks(text, &placed, heading, labels);
+                )
+                .with_escaped(block.escaped().to_vec());
+                let written = inline_with_marks(text, block.escaped(), &placed, heading, labels);
                 if super::load::reads_back(&written, &trial, heading) {
                     return Some(candidate);
                 }
@@ -1225,7 +1236,13 @@ fn fit(
     None
 }
 
-fn inline_with_marks(text: &str, marks: &[Placed], heading: bool, labels: &Labels) -> String {
+fn inline_with_marks(
+    text: &str,
+    escaped: &[usize],
+    marks: &[Placed],
+    heading: bool,
+    labels: &Labels,
+) -> String {
     let mut pieces: Vec<(std::ops::Range<usize>, Vec<usize>)> = Vec::new();
     let mut position = 0;
     for Placed {
@@ -1267,7 +1284,7 @@ fn inline_with_marks(text: &str, marks: &[Placed], heading: bool, labels: &Label
             delimiter(&mut out, DELIMITERS[at].1);
             open.push(at);
         }
-        escape(&mut out, text, range, heading);
+        escape(&mut out, text, escaped, range, heading);
     }
     for at in open.into_iter().rev() {
         delimiter(&mut out, DELIMITERS[at].1);
@@ -1286,10 +1303,16 @@ fn delimiter(out: &mut String, delimiter: &str) {
 }
 
 /// Appends `text[range]`, escaping what Markdown would take for syntax.
-/// `[` and a lone `]` stay as they are: a bracketed word is not a link, and
-/// one a definition would make a link is given its backslash after, from what
-/// is written.
-fn escape(out: &mut String, text: &str, range: std::ops::Range<usize>, heading: bool) {
+/// `[` and a lone `]` stay as they are, except the `[` of an escaped marker:
+/// a bracketed word is not a link, and one a definition would make a link is
+/// given its backslash after, from what is written.
+fn escape(
+    out: &mut String,
+    text: &str,
+    escaped: &[usize],
+    range: std::ops::Range<usize>,
+    heading: bool,
+) {
     for (offset, ch) in text[range.clone()].char_indices() {
         let at = range.start + offset;
         let before = text[..at].chars().next_back();
@@ -1300,6 +1323,9 @@ fn escape(out: &mut String, text: &str, range: std::ops::Range<usize>, heading: 
         let blank_after = matches!(after, None | Some('\n' | ' ' | '\t'));
         let escaped = match ch {
             '`' | '*' | '~' => true,
+            // A marker the block holds as plain text is written with its
+            // backslash, so that it reads back as it is.
+            '[' => escaped.binary_search(&at).is_ok(),
             '\\' => after.is_none_or(|next| next == '\n' || next.is_ascii_punctuation()),
             '_' => {
                 !(before.is_some_and(char::is_alphanumeric)

@@ -99,15 +99,19 @@ pub(super) fn replace_range(
         let offset = head_text.len();
         head_text.push_str(tail_text);
         let joined = marks::joined(&head_marks, &tail_marks, offset);
-        draft.new[first].set_text(head_text, joined);
+        let mut escaped = head.escapes_in(0..start_byte, 0);
+        escaped.extend(tail.escapes_in(end_byte..tail.text().len(), offset));
+        draft.new[first].set_text_with_escapes(head_text, joined, escaped);
         draft.new.drain(first + 1..=last);
     } else {
         if head.kind() == BlockKind::SceneDivider {
             // Cannot happen: a scene break at the start was removed above.
             return None;
         }
-        draft.new[first].set_text(head_text, head_marks);
-        draft.new[last].set_text(tail_text, tail_marks);
+        let head_escapes = head.escapes_in(0..start_byte, 0);
+        let tail_escapes = tail.escapes_in(end_byte..tail.text().len(), 0);
+        draft.new[first].set_text_with_escapes(head_text, head_marks, head_escapes);
+        draft.new[last].set_text_with_escapes(tail_text, tail_marks, tail_escapes);
         draft.new.drain(first + 1..last);
     }
     let caret = (first, start_byte + text.len());
@@ -159,7 +163,7 @@ fn replace_in_block(
     new_text.push_str(text);
     new_text.push_str(&block.text()[end_byte..]);
     let block = &mut draft.new[at];
-    block.set_text(new_text, new_marks);
+    block.set_text_at(new_text, new_marks, start_byte..end_byte, text.len());
     if is_raw(block) && block.text().is_empty() {
         block.set_kind(BlockKind::Paragraph);
     }
@@ -245,6 +249,8 @@ fn clean_breaks(block: &mut Block, index: usize, carets: &mut [&mut (usize, usiz
     }
     let mut new_text = text.to_owned();
     let mut new_marks = block.marks().to_vec();
+    let mut taken: Vec<std::ops::Range<usize>> = remove.iter().map(|&at| at..at + 1).collect();
+    taken.sort_by_key(|range| range.start);
     for &at in turn.iter() {
         new_text.replace_range(at..at + 1, " ");
     }
@@ -258,7 +264,7 @@ fn clean_breaks(block: &mut Block, index: usize, carets: &mut [&mut (usize, usiz
             caret.1 -= remove.iter().filter(|&&at| at < caret.1).count();
         }
     }
-    block.set_text(new_text, new_marks);
+    block.set_text_removing(new_text, new_marks, &taken);
 }
 
 /// Runs of list items as Markdown reads them: the first of a run is at depth

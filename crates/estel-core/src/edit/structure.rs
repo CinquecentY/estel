@@ -90,7 +90,7 @@ fn delete_back(blocks: &[Block], selection: Selection, word: bool) -> Option<Edi
             } else {
                 let joined = join(&previous, &draft.new[w]);
                 let at_join = previous.text().len();
-                draft.new[w - 1].set_text(joined.0, joined.1);
+                draft.new[w - 1].set_text_with_escapes(joined.0, joined.1, joined.2);
                 draft.new.remove(w);
                 (w - 1, at_join)
             }
@@ -152,19 +152,25 @@ fn delete_ahead(blocks: &[Block], selection: Selection, word: bool) -> Option<Ed
     } else {
         let at_join = draft.new[w].text().len();
         let joined = join(&draft.new[w], &next);
-        draft.new[w].set_text(joined.0, joined.1);
+        draft.new[w].set_text_with_escapes(joined.0, joined.1, joined.2);
         draft.new.remove(w + 1);
         (w, at_join)
     };
     draft.finish(caret, caret)
 }
 
-/// The text and marks of `first` followed by those of `second`.
-fn join(first: &Block, second: &Block) -> (String, Vec<crate::scene::Mark>) {
+/// The text, marks and escapes of `first` followed by those of `second`.
+fn join(first: &Block, second: &Block) -> (String, Vec<crate::scene::Mark>, Vec<usize>) {
     let mut text = first.text().to_owned();
     let offset = text.len();
     text.push_str(second.text());
-    (text, marks::joined(first.marks(), second.marks(), offset))
+    let mut escaped = first.escaped().to_vec();
+    escaped.extend(second.escapes_in(0..second.text().len(), offset));
+    (
+        text,
+        marks::joined(first.marks(), second.marks(), offset),
+        escaped,
+    )
 }
 
 fn end_of(draft: &Draft, at: usize) -> (usize, usize) {
@@ -300,11 +306,14 @@ fn enter_at(draft: &mut Draft, w: usize, byte: usize) -> Option<(usize, usize)> 
                 let len = block.text().len();
                 let left_marks = marks::slice(block.marks(), 0..left.len());
                 let right_marks = marks::slice(block.marks(), byte..len);
-                draft.new[w].set_text(left, left_marks);
+                let left_escapes = block.escapes_in(0..left.len(), 0);
+                let right_escapes = block.escapes_in(byte..len, 0);
+                draft.new[w].set_text_with_escapes(left, left_marks, left_escapes);
                 let id = draft.fresh_id();
                 draft.new.insert(
                     w + 1,
-                    Block::created(id, next_kind(continued), right, right_marks),
+                    Block::created(id, next_kind(continued), right, right_marks)
+                        .with_escaped(right_escapes),
                 );
                 Some((w + 1, 0))
             }
@@ -348,6 +357,27 @@ fn next_kind(kind: BlockKind) -> BlockKind {
     }
 }
 
+/// The parts of `range` that lie outside the markers of `block` that are not
+/// escaped (an escaped marker is ordinary text).
+fn outside_markers(block: &Block, range: std::ops::Range<usize>) -> Vec<std::ops::Range<usize>> {
+    let mut pieces = Vec::new();
+    let mut from = range.start;
+    for marker in block.markers().into_iter().filter(|m| !m.escaped) {
+        let found = marker.found.range;
+        if found.end <= from || found.start >= range.end {
+            continue;
+        }
+        if from < found.start {
+            pieces.push(from..found.start);
+        }
+        from = from.max(found.end);
+    }
+    if from < range.end {
+        pieces.push(from..range.end);
+    }
+    pieces
+}
+
 /// `Shift+Enter`: a line break inside the block, not at its start, not next to
 /// another break and not in a heading or on a scene break.
 pub fn soft_break(blocks: &[Block], selection: Selection) -> Option<Edit> {
@@ -375,7 +405,7 @@ pub fn soft_break(blocks: &[Block], selection: Selection) -> Option<Edit> {
     let mut text = block.text().to_owned();
     text.insert(byte, '\n');
     let new_marks = marks::replace(len, block.marks(), byte..byte, 1, inherit);
-    draft.new[index].set_text(text, new_marks);
+    draft.new[index].set_text_at(text, new_marks, byte..byte, 1);
     let caret = (index, byte + 1);
     draft.finish(caret, caret)
 }
@@ -466,8 +496,10 @@ pub fn toggle_mark(blocks: &[Block], selection: Selection, flag: MarkFlags) -> O
         } else {
             len
         };
-        if from < to {
-            ranges.push((w, from..to));
+        // Marker bytes never take or lose a mark: only what lies outside
+        // every marker is marked.
+        for piece in outside_markers(block, from..to) {
+            ranges.push((w, piece));
         }
     }
     if ranges.is_empty() {

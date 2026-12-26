@@ -8,6 +8,7 @@
 //! touch the scene themselves.
 
 mod map;
+mod markers;
 pub(crate) mod marks;
 mod paste;
 mod structure;
@@ -17,6 +18,7 @@ mod typed;
 use crate::scene::{Block, BlockId, BlockKind};
 
 pub use map::map_cursor;
+pub use markers::collapse_edit;
 pub use paste::{char_before, make_scene_breaks, paste};
 pub use structure::{
     backspace, delete_forward, delete_word_back, delete_word_forward, enter, indent, outdent,
@@ -252,7 +254,8 @@ impl<'a> Draft<'a> {
             let id = self.fresh_id();
             let old = &self.new[index];
             self.new[index] =
-                Block::created(id, old.kind(), old.text().to_owned(), old.marks().to_vec());
+                Block::created(id, old.kind(), old.text().to_owned(), old.marks().to_vec())
+                    .with_escaped(old.escaped().to_vec());
         }
         let old = &self.all[self.lo..self.hi];
         if old == self.new.as_slice() {

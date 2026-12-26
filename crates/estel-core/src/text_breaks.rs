@@ -73,6 +73,11 @@ fn words(text: &str) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
         .map(|(offset, segment)| offset..offset + segment.len())
 }
 
+/// How many words `text` holds.
+pub(crate) fn word_count(text: &str) -> usize {
+    words(text).count()
+}
+
 /// Where the current word ends, or the next one when `byte` is not inside a
 /// word: the first word end after `byte`. When no word ends after it, the end
 /// of the text.

@@ -120,6 +120,10 @@ pub struct Block {
     text: String,
     /// Sorted and not overlapping.
     marks: Vec<Mark>,
+    /// The byte offsets of the `[` of the markers that are escaped (`\[TODO]`
+    /// in the file): they are plain text and never pins. Sorted, and each is
+    /// the start of a marker of `text`.
+    escaped: Vec<usize>,
     /// The block's own Markdown, kept when the file wrote it in a style the
     /// serializer does not use (`__bold__`, an underlined heading). It holds
     /// what the block was when it was read, and the writer uses it only
@@ -134,6 +138,19 @@ struct Verbatim {
     kind: BlockKind,
     text: String,
     marks: Vec<Mark>,
+    escaped: Vec<usize>,
+}
+
+/// A marker of a block's text, and whether the block holds it escaped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Marker {
+    pub found: crate::marker::Found,
+    pub escaped: bool,
+}
+
+/// Whether blocks of this kind can hold markers.
+fn holds_markers(kind: BlockKind) -> bool {
+    !matches!(kind, BlockKind::SceneDivider | BlockKind::RawPassthrough)
 }
 
 /// The last revision number handed out. A block as it was read has 0, so the
@@ -167,7 +184,59 @@ impl Block {
             kind,
             text,
             marks,
+            escaped: Vec::new(),
             verbatim: None,
+        }
+    }
+
+    /// The block with these markers escaped. An offset that does not start a
+    /// marker of the text is dropped.
+    pub fn with_escaped(mut self, escaped: Vec<usize>) -> Self {
+        self.escaped = self.valid_escapes(escaped);
+        self
+    }
+
+    /// Keeps the offsets that start a marker of this block's text.
+    fn valid_escapes(&self, mut escaped: Vec<usize>) -> Vec<usize> {
+        if escaped.is_empty() || !holds_markers(self.kind) {
+            return Vec::new();
+        }
+        escaped.sort_unstable();
+        escaped.dedup();
+        let starts: Vec<usize> = crate::marker::markers_in(&self.text)
+            .iter()
+            .map(|found| found.range.start)
+            .collect();
+        escaped.retain(|offset| starts.contains(offset));
+        escaped
+    }
+
+    /// The offsets of the `[` of the escaped markers.
+    pub fn escaped(&self) -> &[usize] {
+        &self.escaped
+    }
+
+    /// The markers of the block's text, none for source text and scene breaks.
+    pub fn markers(&self) -> Vec<Marker> {
+        if !holds_markers(self.kind) {
+            return Vec::new();
+        }
+        crate::marker::markers_in(&self.text)
+            .into_iter()
+            .map(|found| Marker {
+                escaped: self.escaped.binary_search(&found.range.start).is_ok(),
+                found,
+            })
+            .collect()
+    }
+
+    /// Replaces which markers are escaped. Takes a new revision unless it is
+    /// that already.
+    pub fn set_escaped(&mut self, escaped: Vec<usize>) {
+        let escaped = self.valid_escapes(escaped);
+        if self.escaped != escaped {
+            self.escaped = escaped;
+            self.rev = fresh_revision();
         }
     }
 
@@ -192,18 +261,140 @@ impl Block {
     /// Whether `other` is the same kind with the same words and marks. Ids,
     /// revisions and the kept source text do not count.
     pub fn same_content(&self, other: &Self) -> bool {
-        self.kind == other.kind && self.text == other.text && self.marks == other.marks
+        self.kind == other.kind
+            && self.text == other.text
+            && self.marks == other.marks
+            && self.escaped == other.escaped
     }
 
     /// Replaces the text and the marks. Takes a new revision unless both are
     /// what they were.
+    ///
+    /// The escaped markers are carried over by what the two texts share at
+    /// their ends. An escape is kept only when both ways of lining the texts
+    /// up put its `[` in the same place; a doubtful one is dropped. A caller
+    /// that knows what it changed uses `set_text_at`.
     pub fn set_text(&mut self, text: impl Into<String>, marks: Vec<Mark>) {
         let text = text.into();
-        if self.text != text || self.marks != marks {
-            self.text = text;
+        let escaped = self.carried_by_alignment(&text);
+        self.put(text, marks, escaped);
+    }
+
+    /// As `set_text`, for an edit that replaced `removed` (offsets of the old
+    /// text) with `inserted_len` bytes. An escape before the edit stays, one
+    /// after it moves with the text, one inside it is gone.
+    pub fn set_text_at(
+        &mut self,
+        text: impl Into<String>,
+        marks: Vec<Mark>,
+        removed: Range<usize>,
+        inserted_len: usize,
+    ) {
+        let escaped = self
+            .escaped
+            .iter()
+            .filter_map(|&offset| {
+                if offset < removed.start {
+                    Some(offset)
+                } else if offset >= removed.end {
+                    Some(offset - removed.len() + inserted_len)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        self.put(text.into(), marks, escaped);
+    }
+
+    /// The escapes whose `[` lies in `range`, as offsets from `new_start`.
+    pub(crate) fn escapes_in(&self, range: Range<usize>, new_start: usize) -> Vec<usize> {
+        self.escaped
+            .iter()
+            .filter(|offset| range.contains(offset))
+            .map(|offset| offset - range.start + new_start)
+            .collect()
+    }
+
+    /// Replaces the text, the marks and the escapes together, for an edit that
+    /// cut or joined blocks and so knows where each escape went.
+    pub(crate) fn set_text_with_escapes(
+        &mut self,
+        text: impl Into<String>,
+        marks: Vec<Mark>,
+        escaped: Vec<usize>,
+    ) {
+        self.put(text.into(), marks, escaped);
+    }
+
+    /// As `set_text_at`, for an edit that took out several ranges (sorted, not
+    /// overlapping, offsets of the old text) and put nothing in.
+    pub(crate) fn set_text_removing(
+        &mut self,
+        text: impl Into<String>,
+        marks: Vec<Mark>,
+        removed: &[Range<usize>],
+    ) {
+        let escaped = self
+            .escaped
+            .iter()
+            .filter_map(|&offset| {
+                if removed.iter().any(|range| range.contains(&offset)) {
+                    return None;
+                }
+                let gone: usize = removed
+                    .iter()
+                    .filter(|range| range.end <= offset)
+                    .map(|range| range.len())
+                    .sum();
+                Some(offset - gone)
+            })
+            .collect();
+        self.put(text.into(), marks, escaped);
+    }
+
+    fn put(&mut self, text: String, marks: Vec<Mark>, escaped: Vec<usize>) {
+        let changed = self.text != text;
+        self.text = text;
+        let escaped = self.valid_escapes(escaped);
+        if changed || self.marks != marks || self.escaped != escaped {
             self.marks = marks;
+            self.escaped = escaped;
             self.rev = fresh_revision();
         }
+    }
+
+    fn carried_by_alignment(&self, new: &str) -> Vec<usize> {
+        if self.escaped.is_empty() {
+            return Vec::new();
+        }
+        let (old, new) = (self.text.as_bytes(), new.as_bytes());
+        let shortest = old.len().min(new.len());
+        let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+        let suffix = old
+            .iter()
+            .rev()
+            .zip(new.iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let shift = |offset: usize, prefix: usize, suffix: usize| -> Option<usize> {
+            if offset < prefix {
+                Some(offset)
+            } else if offset >= old.len() - suffix {
+                Some(offset + new.len() - old.len())
+            } else {
+                None
+            }
+        };
+        let (first_prefix, first_suffix) = (prefix, suffix.min(shortest - prefix));
+        let (second_suffix, second_prefix) = (suffix, prefix.min(shortest - suffix));
+        self.escaped
+            .iter()
+            .filter_map(|&offset| {
+                let one = shift(offset, first_prefix, first_suffix)?;
+                let two = shift(offset, second_prefix, second_suffix)?;
+                (one == two && new.get(one) == Some(&b'[')).then_some(one)
+            })
+            .collect()
     }
 
     /// Replaces the marks. Takes a new revision unless they are what they were.
@@ -218,6 +409,8 @@ impl Block {
     pub fn set_kind(&mut self, kind: BlockKind) {
         if self.kind != kind {
             self.kind = kind;
+            let kept = std::mem::take(&mut self.escaped);
+            self.escaped = self.valid_escapes(kept);
             self.rev = fresh_revision();
         }
     }
@@ -230,6 +423,7 @@ impl Block {
             kind: self.kind,
             text: self.text.clone(),
             marks: self.marks.clone(),
+            escaped: self.escaped.clone(),
         });
     }
 
@@ -239,7 +433,10 @@ impl Block {
         self.verbatim
             .as_ref()
             .filter(|kept| {
-                kept.kind == self.kind && kept.text == self.text && kept.marks == self.marks
+                kept.kind == self.kind
+                    && kept.text == self.text
+                    && kept.marks == self.marks
+                    && kept.escaped == self.escaped
             })
             .map(|kept| kept.source.as_str())
     }
@@ -306,5 +503,95 @@ impl SceneDoc {
     /// The scene's `id` from its frontmatter, if it has one.
     pub fn id(&self) -> Option<&str> {
         self.frontmatter.as_ref()?.meta.id.as_deref()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn escaped_block(text: &str) -> Block {
+        let at = crate::marker::markers_in(text)[0].range.start;
+        Block::new(BlockId(1), BlockKind::Paragraph, text).with_escaped(vec![at])
+    }
+
+    #[test]
+    fn an_escape_belongs_to_the_start_of_a_marker_only() {
+        let block = Block::new(BlockId(1), BlockKind::Paragraph, "a [TODO] [x]")
+            .with_escaped(vec![2, 9, 40]);
+        assert_eq!(block.escaped(), &[2]);
+        let divider =
+            Block::new(BlockId(1), BlockKind::SceneDivider, "[TODO]").with_escaped(vec![0]);
+        assert!(divider.escaped().is_empty() && divider.markers().is_empty());
+    }
+
+    #[test]
+    fn markers_tell_whether_they_are_escaped() {
+        let block =
+            Block::new(BlockId(1), BlockKind::Paragraph, "[TODO] [RETCON]").with_escaped(vec![7]);
+        let marks: Vec<bool> = block.markers().iter().map(|m| m.escaped).collect();
+        assert_eq!(marks, [false, true]);
+    }
+
+    #[test]
+    fn an_edit_before_or_after_an_escaped_marker_keeps_it() {
+        let mut block = escaped_block("ab [TODO] cd");
+        block.set_text_at("abXY [TODO] cd", Vec::new(), 2..2, 2);
+        assert_eq!(block.escaped(), &[5]);
+        block.set_text_at("abXY [TODO] c", Vec::new(), 12..13, 0);
+        assert_eq!(block.escaped(), &[5]);
+        block.set_text_at("b [TODO] c", Vec::new(), 0..3, 0);
+        assert_eq!(block.escaped(), &[2]);
+    }
+
+    #[test]
+    fn an_edit_inside_an_escaped_marker_ends_the_escape() {
+        let mut block = escaped_block("a [TODO] b");
+        block.set_text_at("a [TOD] b", Vec::new(), 6..7, 0);
+        assert!(block.escaped().is_empty());
+        let mut block = escaped_block("a [TODO] b");
+        block.set_text_at("a [TODO: x] b", Vec::new(), 7..7, 3);
+        assert_eq!(
+            block.escaped(),
+            &[2],
+            "a note typed in keeps the marker's escape"
+        );
+        let mut block = escaped_block("a [TODO] b");
+        block.set_text_at("a TODO] b", Vec::new(), 2..3, 0);
+        assert!(
+            block.escaped().is_empty(),
+            "the bracket gone, the escape gone"
+        );
+    }
+
+    #[test]
+    fn the_unranged_form_keeps_an_escape_only_when_it_is_sure() {
+        let mut block = escaped_block("ab [TODO] cd");
+        block.set_text("abc [TODO] cd", Vec::new());
+        assert_eq!(block.escaped(), &[4]);
+        let mut block = escaped_block("ab [TODO] cd");
+        block.set_text("ab [TODO] cdx", Vec::new());
+        assert_eq!(block.escaped(), &[3]);
+        // A bracket typed beside the escaped one is a doubtful alignment.
+        let mut block = escaped_block("a [TODO]");
+        block.set_text("a [[TODO]", Vec::new());
+        assert!(block.escaped().is_empty());
+        let mut block = escaped_block("a [TODO] b");
+        block.set_text("a b", Vec::new());
+        assert!(block.escaped().is_empty());
+    }
+
+    #[test]
+    fn an_escape_changes_the_content_and_the_revision() {
+        let a = Block::new(BlockId(1), BlockKind::Paragraph, "[TODO]");
+        let mut b = a.clone();
+        assert!(a.same_content(&b));
+        b.set_escaped(vec![0]);
+        assert!(!a.same_content(&b));
+        assert_ne!(a.rev(), b.rev());
+        let mut c = escaped_block("[TODO]");
+        let rev = c.rev();
+        c.set_escaped(vec![0]);
+        assert_eq!(c.rev(), rev, "no change, no new revision");
     }
 }

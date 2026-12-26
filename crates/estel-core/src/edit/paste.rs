@@ -34,6 +34,7 @@ struct Item {
     kind: BlockKind,
     text: String,
     marks: Vec<Mark>,
+    escaped: Vec<usize>,
     id: Option<BlockId>,
 }
 
@@ -43,6 +44,7 @@ impl Item {
             kind: block.kind(),
             text: block.text().to_owned(),
             marks: block.marks().to_vec(),
+            escaped: block.escaped().to_vec(),
             id: None,
         }
     }
@@ -113,12 +115,15 @@ fn split(destination: &Block, byte: usize, pasted: &[Block]) -> (Vec<Item>, (usi
     let head_marks = marks::slice(destination.marks(), 0..byte);
     let tail_marks = marks::slice(destination.marks(), byte..text.len());
     let kind = destination.kind();
-    let own = |text: &str, marks: Vec<Mark>, id: Option<BlockId>| Item {
+    let own = |text: &str, marks: Vec<Mark>, escaped: Vec<usize>, id: Option<BlockId>| Item {
         kind,
         text: text.to_owned(),
         marks,
+        escaped,
         id,
     };
+    let head_escapes = destination.escapes_in(0..byte, 0);
+    let tail_escapes = destination.escapes_in(byte..text.len(), 0);
     let (n, first, last) = (pasted.len(), &pasted[0], &pasted[pasted.len() - 1]);
 
     // One pasted paragraph, or one text block with text on the destination's
@@ -128,9 +133,13 @@ fn split(destination: &Block, byte: usize, pasted: &[Block]) -> (Vec<Item>, (usi
         let joined = marks::joined(&head_marks, first.marks(), head.len());
         let at = head.len() + first.text().len();
         let all = marks::joined(&joined, &tail_marks, at);
+        let mut escaped = head_escapes;
+        escaped.extend(first.escapes_in(0..first.text().len(), head.len()));
+        escaped.extend(tail_escapes.iter().map(|offset| offset + at));
         let item = own(
             &format!("{head}{}{tail}", first.text()),
             all,
+            escaped,
             Some(destination.id),
         );
         return (vec![item], (0, at));
@@ -142,24 +151,29 @@ fn split(destination: &Block, byte: usize, pasted: &[Block]) -> (Vec<Item>, (usi
     let tail_has = !tail.is_empty();
     if head_has && is_text(first.kind()) {
         let marks = marks::joined(&head_marks, first.marks(), head.len());
+        let mut escaped = head_escapes;
+        escaped.extend(first.escapes_in(0..first.text().len(), head.len()));
         items.push(own(
             &format!("{head}{}", first.text()),
             marks,
+            escaped,
             Some(destination.id),
         ));
         rest = &pasted[1..];
     } else if head_has {
-        items.push(own(head, head_marks, Some(destination.id)));
+        items.push(own(head, head_marks, head_escapes, Some(destination.id)));
     }
     let mut tail_item: Option<Item> = None;
     let mut joined_tail = false;
     if tail_has && n > 1 && rest.last().is_some_and(|b| is_text(b.kind())) {
         let marks = marks::joined(last.marks(), &tail_marks, last.text().len());
-        tail_item = Some(own(&format!("{}{tail}", last.text()), marks, None));
+        let mut escaped = last.escapes_in(0..last.text().len(), 0);
+        escaped.extend(tail_escapes.iter().map(|offset| offset + last.text().len()));
+        tail_item = Some(own(&format!("{}{tail}", last.text()), marks, escaped, None));
         rest = &rest[..rest.len() - 1];
         joined_tail = true;
     } else if tail_has {
-        tail_item = Some(own(tail, tail_marks, None));
+        tail_item = Some(own(tail, tail_marks, tail_escapes, None));
     }
     items.extend(rest.iter().map(Item::of));
     let tail_at = items.len();
@@ -201,7 +215,7 @@ fn place(
     draft.new.drain(at..(at + replaced).min(draft.new.len()));
     for (offset, item) in items.into_iter().enumerate() {
         let id = item.id.unwrap_or_else(|| draft.fresh_id());
-        let block = Block::created(id, item.kind, item.text, item.marks);
+        let block = Block::created(id, item.kind, item.text, item.marks).with_escaped(item.escaped);
         draft.new.insert(at + offset, block);
     }
     (at + caret.0, caret.1)

@@ -9,7 +9,7 @@ use std::ops::Range;
 
 use estel_io::frontmatter::{Frontmatter, split};
 use estel_io::text::{is_blank, normalize};
-use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd};
 
 use super::write;
 use crate::scene::{Block, BlockId, BlockKind, Mark, MarkFlags, SceneDoc, SceneError};
@@ -82,6 +82,8 @@ struct Piece {
     kind: BlockKind,
     text: String,
     marks: Vec<Mark>,
+    /// Where the escaped markers start in `text`.
+    escaped: Vec<usize>,
 }
 
 pub(super) fn body_blocks(body: &str) -> Vec<Block> {
@@ -115,7 +117,8 @@ fn read_blocks(body: &str, defined: &write::Defined, check: bool) -> Vec<Block> 
     let mut blocks: Vec<Block> = Vec::new();
     let mut next_id = 0;
     let mut push = |blocks: &mut Vec<Block>, piece: Piece, verbatim: Option<String>| {
-        let mut block = Block::from_parts(BlockId(next_id), piece.kind, piece.text, piece.marks);
+        let mut block = Block::from_parts(BlockId(next_id), piece.kind, piece.text, piece.marks)
+            .with_escaped(piece.escaped);
         if let Some(source) = verbatim {
             block.keep_source(source);
         }
@@ -126,6 +129,7 @@ fn read_blocks(body: &str, defined: &write::Defined, check: bool) -> Vec<Block> 
         kind: BlockKind::RawPassthrough,
         text: source.to_owned(),
         marks: Vec::new(),
+        escaped: Vec::new(),
     };
 
     let mut covered = 0;
@@ -157,7 +161,7 @@ fn read_blocks(body: &str, defined: &write::Defined, check: bool) -> Vec<Block> 
         let is_list = matches!(events[index].0, Event::Start(Tag::List(_)));
         let ordered = matches!(events[index].0, Event::Start(Tag::List(Some(_))));
         let mut items_now: Option<bool> = None;
-        match convert(&events[index..=last]) {
+        match convert(&events[index..=last], body) {
             Some(pieces) if is_list => {
                 let items: Vec<Block> = pieces.iter().map(trial_block).collect();
                 // A list straight after a list is source text, unless the
@@ -245,6 +249,7 @@ fn trial_block(piece: &Piece) -> Block {
         piece.text.clone(),
         piece.marks.clone(),
     )
+    .with_escaped(piece.escaped.clone())
 }
 
 /// Drops the blank lines in front and behind; see `trim_trailing_blank_lines`.
@@ -301,20 +306,22 @@ fn block_end(events: &Events, from: usize) -> usize {
 
 /// Turns the events of one top-level block into pieces, or `None` when the
 /// block is not something the model writes back faithfully.
-fn convert(events: &Events) -> Option<Vec<Piece>> {
-    let inner = |from: usize, to: usize| inline(events[from..to].iter().map(|(event, _)| event));
+fn convert(events: &Events, body: &str) -> Option<Vec<Piece>> {
+    let inner = |from: usize, to: usize| inline(&events[from..to], body);
     match &events[0].0 {
         Event::Rule => Some(vec![Piece {
             kind: BlockKind::SceneDivider,
             text: String::new(),
             marks: Vec::new(),
+            escaped: Vec::new(),
         }]),
         Event::Start(Tag::Paragraph) => {
-            let (text, marks) = inner(1, events.len() - 1)?;
+            let (text, marks, escaped) = inner(1, events.len() - 1)?;
             Some(vec![Piece {
                 kind: BlockKind::Paragraph,
                 text,
                 marks,
+                escaped,
             }])
         }
         Event::Start(Tag::Heading { level, .. }) => {
@@ -324,7 +331,7 @@ fn convert(events: &Events) -> Option<Vec<Piece>> {
                 HeadingLevel::H3 => 3,
                 _ => return None,
             };
-            let (text, marks) = inner(1, events.len() - 1)?;
+            let (text, marks, escaped) = inner(1, events.len() - 1)?;
             if text.contains('\n') {
                 return None;
             }
@@ -332,9 +339,11 @@ fn convert(events: &Events) -> Option<Vec<Piece>> {
                 kind: BlockKind::Heading(level),
                 text,
                 marks,
+                escaped,
             }])
         }
         Event::Start(Tag::BlockQuote(_)) => {
+            let source = body;
             let body = &events[1..events.len() - 1];
             let single = matches!(
                 (body.first(), body.last()),
@@ -346,16 +355,17 @@ fn convert(events: &Events) -> Option<Vec<Piece>> {
             if !single {
                 return None;
             }
-            let (text, marks) = inline(body[1..body.len() - 1].iter().map(|(event, _)| event))?;
+            let (text, marks, escaped) = inline(&body[1..body.len() - 1], source)?;
             Some(vec![Piece {
                 kind: BlockKind::Blockquote,
                 text,
                 marks,
+                escaped,
             }])
         }
         Event::Start(Tag::List(_)) => {
             let mut pieces = Vec::new();
-            list_at(events, 0, 0, &mut pieces)?;
+            list_at(events, body, 0, 0, &mut pieces)?;
             Some(pieces)
         }
         _ => None,
@@ -364,7 +374,13 @@ fn convert(events: &Events) -> Option<Vec<Piece>> {
 
 /// Reads the list that starts at `events[from]` and the lists inside it, and
 /// returns the index of its last event.
-fn list_at(events: &Events, from: usize, depth: u8, pieces: &mut Vec<Piece>) -> Option<usize> {
+fn list_at(
+    events: &Events,
+    body: &str,
+    from: usize,
+    depth: u8,
+    pieces: &mut Vec<Piece>,
+) -> Option<usize> {
     if depth > 2 {
         return None;
     }
@@ -386,7 +402,7 @@ fn list_at(events: &Events, from: usize, depth: u8, pieces: &mut Vec<Piece>) -> 
         ) {
             at += 1;
         }
-        let (text, marks) = inline(events[text_from..at].iter().map(|(event, _)| event))?;
+        let (text, marks, escaped) = inline(&events[text_from..at], body)?;
         pieces.push(Piece {
             kind: BlockKind::ListItem {
                 ordered: start.is_some(),
@@ -395,9 +411,10 @@ fn list_at(events: &Events, from: usize, depth: u8, pieces: &mut Vec<Piece>) -> 
             },
             text,
             marks,
+            escaped,
         });
         if matches!(events[at].0, Event::Start(Tag::List(_))) {
-            at = list_at(events, at, depth + 1, pieces)? + 1;
+            at = list_at(events, body, at, depth + 1, pieces)? + 1;
             if !matches!(events[at].0, Event::End(TagEnd::Item)) {
                 return None;
             }
@@ -408,11 +425,20 @@ fn list_at(events: &Events, from: usize, depth: u8, pieces: &mut Vec<Piece>) -> 
     Some(at)
 }
 
-/// The visible text and marks of inline events, or `None` when they hold
-/// anything but text, line breaks, bold, italic and strikethrough.
-fn inline<'a>(events: impl Iterator<Item = &'a Event<'a>>) -> Option<(String, Vec<Mark>)> {
+/// The visible text, marks and escaped markers of inline events, or `None`
+/// when they hold anything but text, line breaks, bold, italic, strikethrough
+/// and a link that is only a marker written as it is. `body` is the source the
+/// events' ranges point into.
+///
+/// A `[` that a backslash escapes (an odd number of them right before it)
+/// starts an escaped marker when a marker starts there. A shortcut link whose
+/// source is exactly a registered marker is no link: the marker wins over a
+/// definition that has the same label. Any other link makes the block source
+/// text.
+fn inline(events: &Events, body: &str) -> Option<(String, Vec<Mark>, Vec<usize>)> {
     let mut text = String::new();
     let mut marks: Vec<Mark> = Vec::new();
+    let mut escaped: Vec<usize> = Vec::new();
     let mut open = [0_u32; 3];
     let flags = |open: &[u32; 3]| {
         [MarkFlags::BOLD, MarkFlags::ITALIC, MarkFlags::STRIKE]
@@ -438,9 +464,22 @@ fn inline<'a>(events: impl Iterator<Item = &'a Event<'a>>) -> Option<(String, Ve
             }),
         }
     };
-    for event in events {
+    let mut at = 0;
+    while at < events.len() {
+        let (event, range) = &events[at];
         match event {
-            Event::Text(piece) => add(&mut text, piece, &open),
+            Event::Text(piece) => {
+                if body.get(range.clone()) == Some(piece.as_ref()) {
+                    for (offset, _) in piece.match_indices('[') {
+                        let before = &body.as_bytes()[..range.start + offset];
+                        let slashes = before.iter().rev().take_while(|&&b| b == b'\\').count();
+                        if slashes % 2 == 1 {
+                            escaped.push(text.len() + offset);
+                        }
+                    }
+                }
+                add(&mut text, piece, &open);
+            }
             Event::SoftBreak => add(&mut text, "\n", &open),
             Event::Start(Tag::Strong) => open[0] += 1,
             Event::Start(Tag::Emphasis) => open[1] += 1,
@@ -448,10 +487,31 @@ fn inline<'a>(events: impl Iterator<Item = &'a Event<'a>>) -> Option<(String, Ve
             Event::End(TagEnd::Strong) => open[0] -= 1,
             Event::End(TagEnd::Emphasis) => open[1] -= 1,
             Event::End(TagEnd::Strikethrough) => open[2] -= 1,
+            Event::Start(Tag::Link {
+                link_type: LinkType::Shortcut,
+                ..
+            }) => {
+                let end = (at + 1..events.len())
+                    .find(|&i| matches!(events[i].0, Event::End(TagEnd::Link)))?;
+                let mut label = String::new();
+                for (inner, _) in &events[at + 1..end] {
+                    let Event::Text(piece) = inner else {
+                        return None;
+                    };
+                    label.push_str(piece);
+                }
+                let source = body.get(range.clone())?;
+                if source != format!("[{label}]") || !crate::marker::plain_source(source) {
+                    return None;
+                }
+                add(&mut text, source, &open);
+                at = end;
+            }
             _ => return None,
         }
+        at += 1;
     }
-    Some((text, marks))
+    Some((text, marks, escaped))
 }
 
 #[cfg(test)]

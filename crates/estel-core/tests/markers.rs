@@ -1,0 +1,378 @@
+//! Markers in the file: what a scene file says about `[TODO]`, `\[TODO]` and
+//! `[Retcon: note]` is read, written, read again and written again with the
+//! same bytes, beside a definition of the same label or not.
+
+mod common;
+
+use common::Page;
+use estel_core::edit::Conversion;
+use estel_core::{Block, BlockId, BlockKind, SceneDoc};
+
+fn read(file: &str) -> Vec<Block> {
+    SceneDoc::parse(file).expect("the file is read").blocks
+}
+
+fn write(blocks: Vec<Block>) -> String {
+    SceneDoc {
+        frontmatter: None,
+        blocks,
+    }
+    .to_markdown()
+    .expect("the scene is written")
+}
+
+/// Loads, saves, reloads and saves again; the two saves are one text.
+fn round(file: &str) -> (Vec<Block>, String) {
+    let blocks = read(file);
+    let first = write(blocks.clone());
+    let again = write(read(&first));
+    assert_eq!(
+        first, again,
+        "a second save writes the same bytes: {file:?}"
+    );
+    (blocks, first)
+}
+
+fn sources(block: &Block) -> Vec<(String, bool)> {
+    block
+        .markers()
+        .into_iter()
+        .map(|m| (block.text()[m.found.range].to_owned(), m.escaped))
+        .collect()
+}
+
+/// The first block with a letter typed at its very start, so the writer has to
+/// write the block and cannot keep its bytes.
+fn edited(blocks: &[Block]) -> Vec<Block> {
+    let mut blocks = blocks.to_vec();
+    let first = &mut blocks[0];
+    let text = format!("x{}", first.text());
+    let marks = first.marks().to_vec();
+    first.set_text_at(text, marks, 0..0, 1);
+    blocks
+}
+
+const NO_DEFINITIONS: &str = "";
+const DEFINITIONS: &str = "\n[todo]: http://example.com\n\n[todo: note]: http://example.com\n\n[retcon]: /r\n\n[retcon: new name]: /r\n";
+const SHELLS: [(&str, &str); 4] = [("", ""), ("# ", ""), ("> ", ""), ("- ", "")];
+const BODIES: [&str; 5] = [
+    "a [TODO] b",
+    "a [Retcon: new name] b",
+    "a [TODO:] b",
+    "a [todo: note] b",
+    "a [Todo : note] b",
+];
+
+fn shelled(prefix: &str, body: &str, definitions: &str) -> String {
+    format!("{prefix}{body}\n{definitions}")
+}
+
+#[test]
+fn an_unedited_marker_keeps_its_bytes_and_is_a_marker_in_every_block_kind() {
+    for definitions in [NO_DEFINITIONS, DEFINITIONS] {
+        for (prefix, _) in SHELLS {
+            for body in BODIES {
+                let file = shelled(prefix, body, definitions);
+                let (blocks, saved) = round(&file);
+                assert!(
+                    saved.starts_with(&format!("{prefix}{body}\n")),
+                    "{file:?} saved as {saved:?}"
+                );
+                assert_ne!(blocks[0].kind(), BlockKind::RawPassthrough, "{file:?}");
+                let found = sources(&blocks[0]);
+                assert_eq!(found.len(), 1, "{file:?}");
+                assert!(!found[0].1, "{file:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_edit_elsewhere_writes_the_marker_as_typed_never_with_a_backslash() {
+    for definitions in [NO_DEFINITIONS, DEFINITIONS] {
+        for (prefix, _) in SHELLS {
+            for body in BODIES {
+                let file = shelled(prefix, body, definitions);
+                let blocks = read(&file);
+                let saved = write(edited(&blocks));
+                assert!(
+                    saved.starts_with(&format!("{prefix}x{body}\n")),
+                    "{file:?} saved as {saved:?}"
+                );
+                let back = read(&saved);
+                assert_eq!(sources(&back[0]), sources(&edited(&blocks)[0]), "{file:?}");
+                assert_eq!(write(back), saved, "{file:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_marker_wins_over_a_definition_with_a_label_that_differs_in_case() {
+    let (blocks, saved) = round("a [TODO] b\n\n[todo]: /u\n");
+    assert_eq!(sources(&blocks[0]), [("[TODO]".to_owned(), false)]);
+    assert_eq!(saved, "a [TODO] b\n\n[todo]: /u\n");
+}
+
+#[test]
+fn a_blank_before_the_colon_is_not_a_label_match_and_is_a_marker_with_no_link() {
+    let (blocks, saved) = round("[Todo : note] x\n\n[todo: note]: /u\n");
+    assert_eq!(sources(&blocks[0]), [("[Todo : note]".to_owned(), false)]);
+    assert_eq!(saved, "[Todo : note] x\n\n[todo: note]: /u\n");
+}
+
+#[test]
+fn an_escaped_marker_is_plain_text_that_keeps_its_escape_through_an_edit_elsewhere() {
+    for definitions in [NO_DEFINITIONS, DEFINITIONS] {
+        for (prefix, _) in SHELLS {
+            let file = shelled(prefix, "a \\[TODO] b", definitions);
+            let (blocks, saved) = round(&file);
+            assert_eq!(saved, file.replace("\n\n\n", "\n\n"), "{file:?}");
+            assert_eq!(blocks[0].text(), "a [TODO] b");
+            assert_eq!(sources(&blocks[0]), [("[TODO]".to_owned(), true)]);
+            let again = write(edited(&blocks));
+            assert!(
+                again.starts_with(&format!("{prefix}xa \\[TODO] b\n")),
+                "{again:?}"
+            );
+            assert_eq!(sources(&read(&again)[0]), [("[TODO]".to_owned(), true)]);
+        }
+    }
+}
+
+#[test]
+fn a_backslash_before_a_backslash_does_not_escape_the_marker() {
+    let (blocks, saved) = round("a \\\\[TODO] b\n");
+    assert_eq!(blocks[0].text(), "a \\[TODO] b");
+    assert_eq!(sources(&blocks[0]), [("[TODO]".to_owned(), false)]);
+    assert_eq!(saved, "a \\\\[TODO] b\n");
+}
+
+#[test]
+fn a_link_of_another_form_keeps_the_whole_block_as_source_text() {
+    for file in [
+        "a [TODO] and [TODO][x]\n\n[x]: /u\n",
+        "a [TODO](http://x) b\n",
+        "a [TODO] [text][todo]\n\n[todo]: /u\n",
+        "[TODO: a*b]\n\n[todo: a*b]: /u\n",
+    ] {
+        let (blocks, saved) = round(file);
+        assert_eq!(blocks[0].kind(), BlockKind::RawPassthrough, "{file:?}");
+        assert_eq!(saved, file, "{file:?}");
+    }
+}
+
+#[test]
+fn a_marker_with_markdown_in_it_beside_a_definition_of_exactly_that_label_is_written_with_a_backslash()
+ {
+    // The known limit: the marker is a pin in memory and, once saved and
+    // read, the backslash makes it plain text. (An asterisk in the note moves
+    // the label out of a match, so the corner needs a character that stays.)
+    let file = "x\n\n[TODO: a_b]: /u\n";
+    let mut blocks = read(file);
+    let mut note = Block::created(
+        BlockId(50),
+        BlockKind::Paragraph,
+        "[TODO: a_b]".to_owned(),
+        vec![],
+    );
+    note.set_escaped(vec![]);
+    blocks.insert(0, note);
+    let saved = write(blocks);
+    assert!(saved.starts_with("\\[TODO: a_b]\n"), "{saved:?}");
+}
+
+#[test]
+fn a_marker_only_the_note_of_which_differs_is_never_a_link() {
+    let (blocks, _) = round("[TODO: one] and [TODO: two]\n\n[todo: one]: /u\n");
+    assert_eq!(
+        sources(&blocks[0]),
+        [
+            ("[TODO: one]".to_owned(), false),
+            ("[TODO: two]".to_owned(), false)
+        ]
+    );
+}
+
+#[test]
+fn unregistered_names_stay_prose() {
+    for body in [
+        "[QUERY] x",
+        "[REDACTED] x",
+        "[b] x",
+        "[TODO2] x",
+        "[to do] x",
+        "[TODO ] x",
+        "[ TODO] x",
+    ] {
+        let (blocks, saved) = round(&format!("{body}\n"));
+        assert!(blocks[0].markers().is_empty(), "{body}");
+        assert_eq!(saved, format!("{body}\n"), "{body}");
+    }
+}
+
+#[test]
+fn a_marker_in_source_text_and_in_a_scene_break_is_not_a_marker() {
+    let blocks = read("```\n[TODO]\n```\n");
+    assert_eq!(blocks[0].kind(), BlockKind::RawPassthrough);
+    assert!(blocks[0].markers().is_empty());
+}
+
+#[test]
+fn typing_a_backslash_then_a_marker_makes_an_escaped_marker_on_the_closing_bracket() {
+    let mut page = Page::empty();
+    page.type_str("\\[TODO");
+    assert!(page.blocks[0].markers().is_empty());
+    page.key(']');
+    assert_eq!(page.text(), "[TODO]");
+    assert_eq!(page.blocks[0].escaped(), &[0]);
+    assert_eq!(
+        page.last.as_ref().map(|typed| typed.kinds.clone()),
+        Some(vec![Conversion::EscapeMarker])
+    );
+    assert_eq!(write(page.blocks.clone()), "\\[TODO]\n");
+    // The caret is after the closing bracket.
+    assert_eq!(page.selection.head.byte, 6);
+}
+
+#[test]
+fn undo_of_a_typed_escape_gives_the_literal_characters_then_the_text_before() {
+    let mut page = Page::empty();
+    page.type_str("\\[TODO]");
+    page.undo();
+    assert_eq!(page.text(), "\\[TODO]");
+    assert!(page.blocks[0].escaped().is_empty());
+    assert_eq!(page.blocks[0].markers().len(), 1);
+    page.undo();
+    assert_eq!(page.text(), "\\[TODO");
+}
+
+#[test]
+fn an_edit_elsewhere_in_the_block_keeps_the_escape() {
+    let mut page = Page::empty();
+    page.type_str("a \\[TODO]");
+    page.caret(0, 0);
+    page.type_str("ab");
+    assert_eq!(page.text(), "aba [TODO]");
+    assert_eq!(page.blocks[0].escaped(), &[4]);
+    page.caret(0, page.blocks[0].text().len());
+    page.type_str(" end");
+    assert_eq!(page.blocks[0].escaped(), &[4]);
+    assert_eq!(write(page.blocks.clone()), "aba \\[TODO] end\n");
+}
+
+#[test]
+fn deleting_the_closing_bracket_of_an_escaped_marker_and_typing_it_again_makes_a_live_one() {
+    let mut page = Page::empty();
+    page.type_str("\\[TODO]");
+    assert_eq!(page.blocks[0].escaped(), &[0]);
+    for edit in estel_core::edit::backspace(&page.blocks, page.selection).into_iter() {
+        edit.change.apply(&mut page.blocks).unwrap();
+    }
+    assert_eq!(page.text(), "[TODO");
+    assert!(page.blocks[0].escaped().is_empty());
+}
+
+#[test]
+fn a_backslash_not_right_before_a_closing_marker_stays_text() {
+    let mut page = Page::empty();
+    page.type_str("a \\ [TODO]");
+    assert_eq!(page.text(), "a \\ [TODO]");
+    assert!(page.blocks[0].escaped().is_empty());
+    assert_eq!(write(page.blocks.clone()), "a \\ [TODO]\n");
+}
+
+#[test]
+fn an_inline_form_never_marks_a_marker() {
+    let mut page = Page::empty();
+    page.type_str("*a [TODO] b*");
+    assert_eq!(page.text(), "*a [TODO] b*");
+    assert!(page.blocks[0].marks().is_empty());
+    let mut page = Page::empty();
+    page.type_str("*a* [TODO]");
+    assert_eq!(page.text(), "a [TODO]");
+}
+
+fn paragraph(text: &str) -> Vec<Block> {
+    vec![Block::new(BlockId(1), BlockKind::Paragraph, text)]
+}
+
+fn apply(blocks: &mut Vec<Block>, edit: Option<estel_core::edit::Edit>) -> bool {
+    match edit {
+        Some(edit) => {
+            edit.change.apply(blocks).unwrap();
+            true
+        }
+        None => false,
+    }
+}
+
+#[test]
+fn collapsing_a_marker_with_no_note_drops_the_colon_and_the_blanks_around_it() {
+    for (before, after) in [
+        ("a [Todo : ] b", "a [Todo] b"),
+        ("a [TODO:] b", "a [TODO] b"),
+        ("a [retcon \t:\t ] b", "a [retcon] b"),
+    ] {
+        let mut blocks = paragraph(before);
+        let start = blocks[0].markers()[0].found.range.start;
+        let edit = estel_core::edit::collapse_edit(&blocks, 0, start);
+        assert!(apply(&mut blocks, edit), "{before}");
+        assert_eq!(blocks[0].text(), after);
+    }
+}
+
+#[test]
+fn collapsing_leaves_a_marker_with_a_note_or_none_or_an_escaped_one_alone() {
+    for text in ["[TODO: x]", "[TODO]", "[TODO:\u{a0}]", "[Todo : \u{a0} ]"] {
+        let blocks = paragraph(text);
+        assert!(
+            estel_core::edit::collapse_edit(&blocks, 0, 0).is_none(),
+            "{text}"
+        );
+    }
+    let escaped =
+        vec![Block::new(BlockId(1), BlockKind::Paragraph, "[TODO:]").with_escaped(vec![0])];
+    assert!(estel_core::edit::collapse_edit(&escaped, 0, 0).is_none());
+    assert!(estel_core::edit::collapse_edit(&paragraph("[TODO:]"), 0, 1).is_none());
+}
+
+#[test]
+fn a_format_key_never_marks_marker_bytes() {
+    use estel_core::MarkFlags;
+    use estel_core::edit::{Point, Selection, toggle_mark};
+    let at = |byte| Point { index: 0, byte };
+    let blocks = paragraph("ab [TODO] cd");
+    let all = Selection {
+        anchor: at(0),
+        head: at(12),
+    };
+    let mut marked = blocks.clone();
+    let edit = toggle_mark(&marked, all, MarkFlags::BOLD);
+    assert!(apply(&mut marked, edit));
+    let ranges: Vec<_> = marked[0].marks().iter().map(|m| m.range.clone()).collect();
+    assert_eq!(ranges, [0..3, 9..12]);
+    // Only marker bytes: nothing to do.
+    let only = Selection {
+        anchor: at(3),
+        head: at(9),
+    };
+    assert!(toggle_mark(&blocks, only, MarkFlags::BOLD).is_none());
+    // A selection that only touches the marker's edge holds none of its bytes.
+    let touching = Selection {
+        anchor: at(0),
+        head: at(3),
+    };
+    assert!(toggle_mark(&blocks, touching, MarkFlags::ITALIC).is_some());
+    // Is bold is judged on the other characters: all of them bold, so the key clears.
+    let edit = toggle_mark(&marked, all, MarkFlags::BOLD);
+    assert!(apply(&mut marked, edit));
+    assert!(marked[0].marks().is_empty());
+    // An escaped marker is ordinary text and takes the mark.
+    let mut escaped =
+        vec![Block::new(BlockId(1), BlockKind::Paragraph, "ab [TODO] cd").with_escaped(vec![3])];
+    let edit = toggle_mark(&escaped, all, MarkFlags::BOLD);
+    assert!(apply(&mut escaped, edit));
+    assert_eq!(escaped[0].marks().len(), 1);
+    assert_eq!(escaped[0].marks()[0].range, 0..12);
+}
