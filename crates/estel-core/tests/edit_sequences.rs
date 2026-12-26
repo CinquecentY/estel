@@ -579,7 +579,8 @@ impl Writer {
             .expect("an edit applies to the blocks it was made from");
         untouched_blocks_keep_their_state(&before, &self.blocks, wanted, structural)
             .map_err(|why| format!("{why}; {}", self.log))?;
-        escapes_survive(&before, &self.blocks).map_err(|why| format!("{why}; {}", self.log))?;
+        escapes_survive(&before, &self.blocks, wanted)
+            .map_err(|why| format!("{why}; {}", self.log))?;
         let anchor = Point {
             index: self.index_of(edit.anchor),
             byte: edit.anchor.byte,
@@ -951,13 +952,29 @@ fn flat_text(blocks: &[Block]) -> (Vec<u8>, Vec<std::ops::Range<usize>>) {
 /// changed is still escaped. The range is found from the text before and after
 /// (a block boundary counts as a byte), by lining the two up from the start
 /// and from the end; a marker the two ways place differently is not asked
-/// about. An escape dropped on both sides of a reload would pass the
-/// comparison with the file, so this asks memory before and after the key.
-fn escapes_survive(before: &[Block], after: &[Block]) -> Result<(), String> {
+/// about. A key can type bytes that are the ones it took out (a `[` over a
+/// `[`), and no lining up of the two texts can tell that from a marker that was
+/// never touched; so a marker that touches the selection the key acted on is
+/// not asked about either. An escape dropped on both sides of a reload would
+/// pass the comparison with the file, so this asks memory before and after the
+/// key.
+fn escapes_survive(before: &[Block], after: &[Block], selection: Selection) -> Result<(), String> {
     let ((old, was), (new, now)) = (flat_text(before), flat_text(after));
     if was.is_empty() {
         return Ok(());
     }
+    let flat = |point: Point| -> usize {
+        before
+            .iter()
+            .take(point.index)
+            .map(|block| block.text().len() + 1)
+            .sum::<usize>()
+            + point.byte
+    };
+    let (low, high) = (
+        flat(selection.anchor).min(flat(selection.head)),
+        flat(selection.anchor).max(flat(selection.head)),
+    );
     let shortest = old.len().min(new.len());
     let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
     let suffix = old
@@ -976,6 +993,9 @@ fn escapes_survive(before: &[Block], after: &[Block]) -> Result<(), String> {
         }
     };
     for range in &was {
+        if range.start <= high && range.end >= low {
+            continue;
+        }
         let one = place(range, prefix, suffix.min(shortest - prefix));
         let two = place(range, prefix.min(shortest - suffix), suffix);
         let (Some(one), Some(two)) = (one, two) else {
