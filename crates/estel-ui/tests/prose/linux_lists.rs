@@ -228,7 +228,13 @@ fn a_line_through_a_family_of_emoji_reaches_the_glyphs_that_start_with_a_joiner(
     // the third start at a joiner, and are drawn as much as the first.
     let text = "👨\u{200d}👩\u{200d}👧";
     let list = hand_made(text, 30.0, &[(11, 0.0), (4, 10.0), (0, 20.0)]);
-    let rows = rows_of(&list, text, &[0..text.len()], 100.0, 100.0);
+    let rows = rows_of(
+        &list,
+        text,
+        &std::iter::once(0..text.len()).collect::<Vec<_>>(),
+        100.0,
+        100.0,
+    );
     let strikes: Vec<(f32, f32)> = rows[0]
         .pieces
         .iter()
