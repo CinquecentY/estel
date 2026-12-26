@@ -1157,7 +1157,7 @@ fn timed(page: &mut Page, mut body: impl FnMut(&mut Page)) -> f64 {
 fn cost_of_a_keystroke_and_of_the_toggle() {
     const KEYS: usize = 40;
     let mut page = with_text(&long_scene());
-    let mut typed = |page: &mut Page| -> f64 {
+    let typed = |page: &mut Page| -> f64 {
         let mut all: Vec<f64> = (0..KEYS)
             .map(|_| timed(page, |page| super::edit::type_text(page, "x")))
             .collect();
@@ -1181,5 +1181,8 @@ fn cost_of_a_keystroke_and_of_the_toggle() {
         "COST keystroke off {off:.3} ms, on {on:.3} ms; toggle open {open:.3} ms, close {close:.3} ms; column change {column:.3} ms"
     );
     assert!(on - off <= 2.0, "a keystroke costs {} ms more", on - off);
-    assert!(open <= column && close <= column, "the toggle costs more than a column change");
+    assert!(
+        open <= column && close <= column,
+        "the toggle costs more than a column change"
+    );
 }
