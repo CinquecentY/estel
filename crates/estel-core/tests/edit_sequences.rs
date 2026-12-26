@@ -2323,6 +2323,10 @@ struct Written {
     before: Vec<usize>,
     /// Where the text of the block ends in `line`.
     end: usize,
+    /// What stands in front of the first line (`- `, `> `, `# `) and of every
+    /// line after it (the indent of an item, `> `).
+    prefix: String,
+    continuation: String,
 }
 
 fn written_places(block: &Block) -> Result<Written, String> {
@@ -2421,6 +2425,8 @@ fn written_places(block: &Block) -> Result<Written, String> {
         places,
         before,
         end,
+        prefix,
+        continuation,
     })
 }
 
@@ -2428,19 +2434,40 @@ fn written_places(block: &Block) -> Result<Written, String> {
 /// whitespace, when it is read as the block it is written as; `None` when it
 /// is not read as one block of the same kind and text.
 fn flags_read(block: &Block, line: &str) -> Option<Vec<u8>> {
-    let doc = SceneDoc::parse(&format!("\n{line}\n")).ok()?;
-    let [read] = doc.blocks.as_slice() else {
-        return None;
+    match flags_read_as(block, line, std::mem::discriminant(&block.kind())) {
+        Read::Flags(flags) => Some(flags),
+        _ => None,
+    }
+}
+
+/// What the reader makes of a line that was written for a block.
+enum Read {
+    /// Not one block of the kind asked for.
+    NotOne,
+    /// One block of that kind, with other characters than the block's.
+    Other,
+    /// One block of that kind with the block's characters, and the flags it
+    /// gives each of the non-blank ones.
+    Flags(Vec<u8>),
+}
+
+/// What the reader makes of `line` read as one block of the kind `kind`.
+fn flags_read_as(block: &Block, line: &str, kind: std::mem::Discriminant<BlockKind>) -> Read {
+    let Ok(doc) = SceneDoc::parse(&format!("\n{line}\n")) else {
+        return Read::NotOne;
     };
-    if std::mem::discriminant(&read.kind()) != std::mem::discriminant(&block.kind()) {
-        return None;
+    let [read] = doc.blocks.as_slice() else {
+        return Read::NotOne;
+    };
+    if std::mem::discriminant(&read.kind()) != kind {
+        return Read::NotOne;
     }
     let got = shape(read);
     let chars = block.text().chars().filter(|c| !c.is_whitespace());
     if got.marks.len() != chars.clone().count() || got.marks.iter().map(|m| m.0).ne(chars) {
-        return None;
+        return Read::Other;
     }
-    Some(got.marks.iter().map(|m| m.1).collect())
+    Read::Flags(got.marks.iter().map(|m| m.1).collect())
 }
 
 /// What a run is asked: the block, where it stands in what the writer wrote,
@@ -2455,6 +2482,19 @@ struct Asked<'a> {
     /// For each solid character, what the reader must give; none where
     /// nothing is asked of it (difference 6).
     check: &'a [Option<u8>],
+}
+
+/// The lines of a written block without what stands in front of them: the
+/// prefix of the first line, and the indent or quote mark of the others.
+fn without_prefixes(line: &str, prefix: &str, continuation: &str) -> String {
+    line.split('\n')
+        .enumerate()
+        .map(|(at, text)| {
+            let strip = if at == 0 { prefix } else { continuation };
+            text.strip_prefix(strip).unwrap_or(text)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// What the orders of the delimiters of a run do.
@@ -2580,10 +2620,7 @@ fn run_carries(asked: &Asked, emit: &[u8]) -> Result<Carry, String> {
         let line = format!("{}{made}{}", &written.line[..from], &written.line[to..]);
         let plain = format!("{}{made}{plain_tail}", &written.line[..from]);
         let inside = solid_before..solid_before + solid_in;
-        let carries = |line: &str, later_read: bool| -> bool {
-            let Some(got) = flags_read(block, line) else {
-                return false;
-            };
+        let judged = |got: &[u8], later_read: bool| -> bool {
             got.iter().enumerate().all(|(at, flags)| {
                 if inside.contains(&at) {
                     match check[at] {
@@ -2600,8 +2637,27 @@ fn run_carries(asked: &Asked, emit: &[u8]) -> Result<Carry, String> {
                 }
             })
         };
-        if carries(&line, true) {
-            if carries(&plain, false) {
+        if flags_read(block, &line).is_some_and(|got| judged(&got, true)) {
+            // The second setting is read as the run's own lines, without the
+            // prefix of an item or a quote, as a paragraph: whether the
+            // synthetic line is still an item or a quote is not what is asked.
+            // A line that cannot be read as one block of that kind says
+            // nothing, and counts as carrying.
+            let (kept_line, kind) = match block.kind() {
+                BlockKind::ListItem { .. } | BlockKind::Blockquote => (
+                    without_prefixes(&plain, &written.prefix, &written.continuation),
+                    std::mem::discriminant(&BlockKind::Paragraph),
+                ),
+                other => (plain.clone(), std::mem::discriminant(&other)),
+            };
+            let in_plain = match flags_read_as(block, &kept_line, kind) {
+                Read::Flags(got) => judged(&got, false),
+                // Read with other characters than the block's: its delimiters
+                // are not read as delimiters, and nothing is carried.
+                Read::Other => false,
+                Read::NotOne => true,
+            };
+            if in_plain {
                 return Ok(Carry::Yes);
             }
             only_with_later = true;
@@ -4044,24 +4100,38 @@ fn a_mark_only_a_later_runs_delimiters_carry_is_excused_and_nothing_wider() {
     ];
     let second_line = [(7..9, i), (9..10, b | i)];
     let both: Vec<_> = first_line.iter().chain(&second_line).cloned().collect();
-    let quote = make(BlockKind::Blockquote, "quoted\noveline", &both);
-    // The writer's reload: the italic of `t` is lost, since only a delimiter of
-    // the second line could carry it.
-    let back = SceneDoc::parse(&written(std::slice::from_ref(&quote))).unwrap();
-    assert_eq!(back.blocks.len(), 1);
-    ACROSS.with(|across| across.set(false));
-    compare(&shape(&quote), &shape(&back.blocks[0])).expect("a loss that needs a later run");
-    assert!(
-        ACROSS.with(Cell::get),
-        "counted as the clause about other runs"
-    );
-    // The same loss with nothing after it is one no order carries, and one
-    // more flag lost on the run, which the run's own delimiters carry, is
-    // refused, with the second line after it or not.
     let alone = make(BlockKind::Paragraph, "quoted", &first_line);
     let back_alone = SceneDoc::parse(&written(std::slice::from_ref(&alone))).unwrap();
+    // The same loss with nothing after it is one no order carries.
     compare(&shape(&alone), &shape(&back_alone.blocks[0])).expect("lost with nothing after it");
-    for (block, back) in [(&alone, &back_alone), (&quote, &back)] {
+    let item = BlockKind::ListItem {
+        ordered: false,
+        index: 0,
+        depth: 0,
+    };
+    // The block with the second line after the first, as a quote, as a list
+    // item and as a paragraph: the writer's reload loses the italic of `t`,
+    // since only a delimiter of the second line could carry it, and that is
+    // excused and counted; one more flag lost on the run, which the run's own
+    // delimiters carry, is refused, with the second line after it or not.
+    let mut cases = vec![(alone.clone(), back_alone)];
+    for kind in [BlockKind::Blockquote, item, BlockKind::Paragraph] {
+        let block = make(kind, "quoted\noveline", &both);
+        let back = SceneDoc::parse(&written(std::slice::from_ref(&block))).unwrap();
+        assert_eq!(back.blocks.len(), 1);
+        assert_eq!(back.blocks[0].kind(), kind);
+        ACROSS.with(|across| across.set(false));
+        compare(&shape(&block), &shape(&back.blocks[0]))
+            .unwrap_or_else(|why| panic!("{kind:?}: a loss that needs a later run: {why}"));
+        // (Counted as the clause about other runs where an order carries it
+        // with the second line as written, as in a quote and a paragraph.)
+        assert!(
+            ACROSS.with(Cell::get) || kind == item,
+            "{kind:?}: counted as the clause about other runs"
+        );
+        cases.push((block, back));
+    }
+    for (block, back) in &cases {
         let worse: Vec<Mark> = back.blocks[0]
             .marks()
             .iter()
@@ -4081,9 +4151,36 @@ fn a_mark_only_a_later_runs_delimiters_carry_is_excused_and_nothing_wider() {
         let why = compare(&shape(block), &shape(&lost)).expect_err("a carried flag is refused");
         assert!(why.contains("carries"), "{why}");
     }
-    // The shapes of the reviewers: the italic of a bold and italic mark
-    // dropped, and the mark next to a soft break dropped, each with a marked
-    // run after it.
+    // A list item whose second setting cannot be read as an item: the strike
+    // on `o` dropped from what the writer's reload carries is a loss that the
+    // run's own delimiters carry, and is refused, not excused.
+    let long = make(
+        item,
+        "gkhf\nio\nuab",
+        &[
+            (0..2, b | i),
+            (2..3, b),
+            (3..4, b | i),
+            (5..6, i),
+            (6..7, s),
+            (9..10, b | s),
+            (10..11, s),
+        ],
+    );
+    let back_long = SceneDoc::parse(&written(std::slice::from_ref(&long))).unwrap();
+    compare(&shape(&long), &shape(&back_long.blocks[0])).expect("the writer's reload");
+    let without_strike: Vec<Mark> = back_long.blocks[0]
+        .marks()
+        .iter()
+        .filter(|mark| mark.range.start != 6)
+        .cloned()
+        .collect();
+    assert!(without_strike.len() < back_long.blocks[0].marks().len());
+    let lost = Block::created(BlockId(1), item, long.text().to_owned(), without_strike);
+    let why = compare(&shape(&long), &shape(&lost)).expect_err("refused");
+    assert!(why.contains("carries"), "{why}");
+    // The italic of a bold and italic mark dropped, and the mark next to a
+    // soft break dropped, each with a marked run after it.
     for (text, marks, lost) in [
         (
             "hello world",
