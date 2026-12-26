@@ -639,3 +639,68 @@ fn text_that_closes_a_marker_over_a_mark_leaves_the_marker_whole() {
             .collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn an_even_run_of_backslashes_before_a_marker_is_text_and_leaves_the_marker_live() {
+    // Loaded: `\\[TODO]` is a backslash and a marker.
+    for (prefix, _) in SHELLS {
+        let file = format!("{prefix}a \\\\[TODO] b\n");
+        let (blocks, saved) = round(&file);
+        assert_eq!(saved, file);
+        assert_eq!(blocks[0].text(), "a \\[TODO] b");
+        assert_eq!(sources(&blocks[0]), [("[TODO]".to_owned(), false)]);
+        // Edited elsewhere in the block, the bytes are the same.
+        let saved = write(edited(&blocks));
+        assert_eq!(saved, format!("{prefix}xa \\\\[TODO] b\n"));
+        let back = read(&saved);
+        assert_eq!(back[0].text(), "xa \\[TODO] b");
+        assert_eq!(sources(&back[0]), [("[TODO]".to_owned(), false)]);
+    }
+    // Four backslashes in the file are two in the text, and the marker is live.
+    let (blocks, saved) = round("\\\\\\\\[TODO]\n");
+    assert_eq!(blocks[0].text(), "\\\\[TODO]");
+    assert_eq!(sources(&blocks[0]), [("[TODO]".to_owned(), false)]);
+    assert_eq!(saved, "\\\\\\\\[TODO]\n");
+
+    // Typed: two backslashes and a marker.
+    let mut page = Page::empty();
+    page.type_str("\\\\[TODO]");
+    assert_eq!(page.text(), "\\\\[TODO]");
+    assert_eq!(sources(&page.blocks[0]), [("[TODO]".to_owned(), false)]);
+    let saved = write(page.blocks.clone());
+    assert_eq!(saved, "\\\\\\\\[TODO]\n");
+    let back = read(&saved);
+    assert_eq!(back[0].text(), "\\\\[TODO]");
+    assert_eq!(sources(&back[0]), [("[TODO]".to_owned(), false)]);
+    assert_eq!(write(back), saved);
+    // One typed backslash, then a marker: an escape the typed bracket makes.
+    let mut page = Page::empty();
+    page.type_str("\\[TODO]");
+    assert_eq!(sources(&page.blocks[0]), [("[TODO]".to_owned(), true)]);
+}
+
+#[test]
+fn an_escape_is_not_kept_on_a_bracket_typed_over_the_escaped_one() {
+    use estel_core::edit::{Point, Selection};
+    let at = |byte| Point { index: 0, byte };
+    let escaped = Block::new(BlockId(1), BlockKind::Paragraph, "x [TODO] y").with_escaped(vec![2]);
+    let mut page = Page::with(vec![escaped]);
+    page.selection = Selection {
+        anchor: at(2),
+        head: at(3),
+    };
+    page.key('[');
+    assert_eq!(page.text(), "x [TODO] y");
+    assert_eq!(sources(&page.blocks[0]), [("[TODO]".to_owned(), false)]);
+    assert!(page.blocks[0].escaped().is_empty());
+    // A key that types something else over it leaves no marker to escape.
+    let escaped = Block::new(BlockId(1), BlockKind::Paragraph, "x [TODO] y").with_escaped(vec![2]);
+    let mut page = Page::with(vec![escaped]);
+    page.selection = Selection {
+        anchor: at(2),
+        head: at(3),
+    };
+    page.key('(');
+    assert!(sources(&page.blocks[0]).is_empty());
+    assert!(page.blocks[0].escaped().is_empty());
+}

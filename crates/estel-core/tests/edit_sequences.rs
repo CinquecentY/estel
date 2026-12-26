@@ -595,6 +595,8 @@ impl Writer {
             .map_err(|why| format!("{why}; {}", self.log))?;
         escapes_survive(&before, &self.blocks, wanted)
             .map_err(|why| format!("{why}; {}", self.log))?;
+        no_escape_on_a_retyped_bracket(&before, &self.blocks, wanted)
+            .map_err(|why| format!("{why}; {}", self.log))?;
         let anchor = Point {
             index: self.index_of(edit.anchor),
             byte: edit.anchor.byte,
@@ -1025,6 +1027,43 @@ fn escapes_survive(before: &[Block], after: &[Block], selection: Selection) -> R
                 String::from_utf8_lossy(&old[range.clone()])
             ));
         }
+    }
+    Ok(())
+}
+
+/// An escape belongs to the `[` the writer escaped: when a key types a `[` over
+/// the very `[` of an escaped marker (a selection that starts on it), the new
+/// bracket is not escaped, so the marker it makes is a live one.
+fn no_escape_on_a_retyped_bracket(
+    before: &[Block],
+    after: &[Block],
+    selection: Selection,
+) -> Result<(), String> {
+    if selection.anchor == selection.head {
+        return Ok(());
+    }
+    let ((old, was), (new, now)) = (flat_text(before), flat_text(after));
+    // A key that leaves the text as it was (a mark toggled, a bracket typed
+    // over itself) typed nothing over it.
+    if old == new {
+        return Ok(());
+    }
+    let flat = |point: Point| -> usize {
+        before
+            .iter()
+            .take(point.index)
+            .map(|block| block.text().len() + 1)
+            .sum::<usize>()
+            + point.byte
+    };
+    let low = flat(selection.anchor).min(flat(selection.head));
+    let retyped = was.iter().any(|range| range.start == low)
+        && old.get(low) == Some(&b'[')
+        && new.get(low) == Some(&b'[');
+    if retyped && now.iter().any(|range| range.start == low) {
+        return Err(format!(
+            "an escape stayed on a bracket the key typed over the escaped one at {low}"
+        ));
     }
     Ok(())
 }
