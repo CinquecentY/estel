@@ -672,10 +672,12 @@ fn slow_shapes(n: usize) -> Vec<(&'static str, String)> {
             "nested lists",
             format!("{}w{}", "<ul><li>".repeat(n), "</li></ul>".repeat(n)),
         ),
-        // The parser ignores a slash before the `>` of an element that is
-        // not void: each of these stays open.
+        // Guards the scan that cuts a page that is too deep: the parser
+        // ignores a slash before the `>` of an element that is not void, so
+        // each of these stays open and must count toward the depth. When the
+        // scan let them go uncounted, 160,000 of them took 77 seconds.
         (
-            "a slash on elements that stay open",
+            "a slash on elements that are not void and stay open",
             "<div/>w".repeat(n * 4),
         ),
         ("filler", "<b>w</b>".repeat(n * 2)),
@@ -1265,7 +1267,7 @@ fn seen_by_the_sanitiser(source: &str) -> String {
 /// A page of tags, broken tags and the strings the parser takes in other
 /// ways (scripts, comments, quotes), around words nobody can mistake.
 fn a_page_of_pieces(next: &mut impl FnMut(usize) -> usize) -> String {
-    const PIECES: [&str; 53] = [
+    const PIECES: [&str; 58] = [
         "<script>",
         "</script>",
         "<script",
@@ -1319,6 +1321,11 @@ fn a_page_of_pieces(next: &mut impl FnMut(usize) -> usize) -> String {
         "<path d=1/>",
         "<div>",
         "<script/>",
+        "<font>",
+        "</font>",
+        "<font color=x>",
+        "<font size=1>",
+        "<font face=a>",
     ];
     let mut page = String::new();
     for piece in 0..2 + next(9) {
@@ -1449,6 +1456,14 @@ fn text_elements_inside_svg_and_math_are_read_as_the_parser_reads_them() {
         // So does a start tag of `p`.
         "<svg><p><xmp><path d=1/> word",
         "<svg><br/><textarea><a href=x> word",
+        // `font` with a colour, a face or a size takes the parser out; with
+        // none of them, or with another attribute, it does not.
+        "<svg><font color=x><xmp><i</script> word",
+        "<math><font size=1><textarea><path d=1/> word",
+        "<svg><font face=a><xmp><b x=1>w1</b> word",
+        "<svg><font COLOR=x><xmp><b x=1>w1</b> word",
+        "<svg><font><xmp><b x=1>w1</b></xmp> word",
+        "<svg><font class=x><xmp><b x=1>w1</b></xmp> word",
         // Still inside, where `xmp` and `textarea` are elements.
         "<svg><xmp><b x=1>w1</b><textarea><i x=2>w2</i> word",
         // `foreignObject`, `desc` and `title` hold HTML.

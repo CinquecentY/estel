@@ -159,6 +159,9 @@ struct Tag<'a> {
     self_closing: bool,
     /// The value of the first `style` attribute.
     style: Option<&'a str>,
+    /// Whether it has a `color`, `face` or `size` attribute, which takes a
+    /// `font` out of `svg` and `math`.
+    sized: bool,
 }
 
 /// Reads the attributes of a tag from `at`, just after its name, to its `>`,
@@ -171,6 +174,7 @@ fn scan_tag(html: &str, mut at: usize) -> Option<Tag<'_>> {
     let bytes = html.as_bytes();
     let space = |b: u8| b.is_ascii_whitespace();
     let mut style = None;
+    let mut sized = false;
     loop {
         while bytes.get(at).copied().is_some_and(space) {
             at += 1;
@@ -181,6 +185,7 @@ fn scan_tag(html: &str, mut at: usize) -> Option<Tag<'_>> {
                     end: at + 1,
                     self_closing: false,
                     style,
+                    sized,
                 });
             }
             b'/' => {
@@ -190,6 +195,7 @@ fn scan_tag(html: &str, mut at: usize) -> Option<Tag<'_>> {
                         end: at + 1,
                         self_closing: true,
                         style,
+                        sized,
                     });
                 }
                 continue;
@@ -236,6 +242,9 @@ fn scan_tag(html: &str, mut at: usize) -> Option<Tag<'_>> {
         if style.is_none() && name.eq_ignore_ascii_case("style") {
             style = Some(value);
         }
+        sized |= ["color", "face", "size"]
+            .iter()
+            .any(|n| name.eq_ignore_ascii_case(n));
     }
 }
 
@@ -421,7 +430,12 @@ fn prepare(html: &str) -> Cow<'_, str> {
         // A start tag that takes the parser out of foreign content, and the
         // end tags of `p` and `br`, end the elements of it that are open, up
         // to one read as HTML.
-        if (!closing && named(&BREAKOUT)) || (closing && named(&["p", "br"])) {
+        let breaks_out = if closing {
+            named(&["p", "br"])
+        } else {
+            named(&BREAKOUT) || (named(&["font"]) && tag.sized)
+        };
+        if breaks_out {
             while foreign.last() == Some(&true) && !html_inside(&open) {
                 if let Some(gone) = open.pop() {
                     formatting -= usize::from(is_formatting(gone));
@@ -451,7 +465,7 @@ fn prepare(html: &str) -> Cow<'_, str> {
         let self_closing = tag.self_closing;
         let parent_foreign = foreign.last().copied().unwrap_or(false);
         let in_foreign =
-            named(&["svg", "math"]) || (parent_foreign && !html_inside(&open) && !named(&BREAKOUT));
+            named(&["svg", "math"]) || (parent_foreign && !html_inside(&open) && !breaks_out);
         // The parser ignores a slash before the `>` of an element that is not
         // void: it stays open and adds to the depth. In `svg` and `math` it
         // closes the element.
@@ -472,6 +486,11 @@ fn prepare(html: &str) -> Cow<'_, str> {
         // Only `style` stays of the attributes.
         if !html[name_end..end - 1].trim().is_empty() {
             let mut made = format!("<{name}");
+            // A `font` that takes the parser out of `svg` and `math` keeps one
+            // attribute that does it.
+            if named(&["font"]) && tag.sized {
+                made.push_str(" color=\"\"");
+            }
             if let Some(style) = tag.style {
                 made.push_str(" style=\"");
                 made.push_str(&style.replace('"', "&quot;"));
