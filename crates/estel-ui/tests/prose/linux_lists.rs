@@ -367,3 +367,71 @@ fn a_line_over_a_word_that_is_not_struck_is_seen_next_to_an_accent() {
         "a line over a word that is not struck: {checked:?}"
     );
 }
+
+#[test]
+fn a_line_through_a_cluster_that_starts_with_a_joiner_covers_what_it_draws() {
+    // A joiner and an emoji are one cluster (two glyphs of byte 0), then a
+    // letter. All of it is struck, in the order of the bytes: the line starts
+    // at the cluster, whose first character draws nothing.
+    let text = "\u{200d}👍b";
+    let list = hand_made(text, 24.0, &[(0, 0.0), (0, 8.0), (7, 16.0)]);
+    let rows = rows_of(
+        &list,
+        text,
+        &std::iter::once(0..text.len()).collect::<Vec<_>>(),
+        100.0,
+        100.0,
+    );
+    let strikes: Vec<Range<f32>> = rows[0]
+        .pieces
+        .iter()
+        .flat_map(|piece| piece.strikes.clone())
+        .collect();
+    assert_eq!(
+        strikes,
+        [0.0..24.0],
+        "one line, from the cluster to the end"
+    );
+}
+
+#[test]
+fn a_list_of_a_joiner_and_an_emoji_before_a_letter_mark_is_listed_from_the_right() {
+    // Every glyph is in one place and the line has a width. The cluster of the
+    // joiner and the emoji draws, though its first character does not, and the
+    // letter mark after it draws nothing: the room is left to the mark, which
+    // makes the list a mirrored one.
+    let text = "\u{200d}👍\u{61c}";
+    let list = hand_made(text, 10.0, &[(0, 0.0), (0, 0.0), (7, 0.0)]);
+    let bytes: Vec<usize> = in_visual_order(&list)
+        .runs
+        .iter()
+        .flat_map(|run| run.glyphs.iter())
+        .map(|glyph| glyph.index)
+        .collect();
+    assert_eq!(bytes, [7, 0, 0], "the list is put from left to right");
+}
+
+#[test]
+fn a_struck_glyph_at_the_end_of_a_piece_has_to_have_a_line() {
+    let checked = strikes_checked("ab", 18.0, &[(0, 0.0), (1, 9.0)], &[], 1..2, 6000.0);
+    assert!(
+        checked.is_err_and(|why| why.contains("byte 1")),
+        "the last glyph is struck and has no line"
+    );
+}
+
+#[test]
+fn a_line_over_the_glyph_at_the_end_of_a_piece_that_is_not_struck_is_seen() {
+    let checked = strikes_checked(
+        "ab",
+        18.0,
+        &[(0, 0.0), (1, 9.0)],
+        &std::iter::once(0..2).collect::<Vec<_>>(),
+        0..1,
+        6000.0,
+    );
+    assert!(
+        checked.is_err_and(|why| why.contains("byte 1") && why.contains("not struck")),
+        "the last glyph is not struck and has a line over it"
+    );
+}

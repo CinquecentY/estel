@@ -1002,15 +1002,18 @@ pub(super) fn check_piece_strikes(
         .flat_map(|run| run.glyphs.iter())
         .map(|glyph| piece.range.start + glyph.index)
         .collect();
-    // Whether the cluster that starts at `byte` is struck, or none when only
-    // some of its characters are: which of its glyphs they are is not told by
-    // the list.
-    let cluster_struck = |byte: usize| {
+    let cluster = |byte: usize| {
         let end = starts
             .range(byte + 1..)
             .next()
             .map_or(piece.range.end, |&end| end);
-        let mut chars = text[byte..end.min(text.len())]
+        &text[byte..end.min(text.len())]
+    };
+    // Whether the cluster that starts at `byte` is struck, or none when only
+    // some of its characters are: which of its glyphs they are is not told by
+    // the list.
+    let cluster_struck = |byte: usize| {
+        let mut chars = cluster(byte)
             .char_indices()
             .map(|(at, _)| struck(byte + at));
         let first = chars.next()?;
@@ -1037,6 +1040,7 @@ pub(super) fn check_piece_strikes(
                     .chars()
                     .next()
                     .is_some_and(|c| !BIDI_CONTROLS.contains(&c))
+                && cluster(byte).chars().any(|c| !is_silent(c))
         })
         .collect();
     glyphs.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -1050,8 +1054,14 @@ pub(super) fn check_piece_strikes(
         return Ok(());
     }
     for (at, &(x, byte)) in glyphs.iter().enumerate() {
-        let Some(&(next, _)) = glyphs.get(at + 1) else {
-            continue;
+        // Where the last glyph ends is not told by the list, which is all
+        // there is: a point at its start is looked at in its place. A glyph
+        // with no room before the end of the piece (a mark listed at the
+        // pen, after the last letter) is left out.
+        let next = match glyphs.get(at + 1) {
+            Some(&(next, _)) => next,
+            None if x + 2.0 * MEASURABLE <= piece.width => x + 2.0 * MEASURABLE,
+            None => continue,
         };
         if next - x < MEASURABLE {
             continue;
