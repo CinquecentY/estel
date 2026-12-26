@@ -58,16 +58,32 @@ fn markers_of(block: &Block) -> Vec<(Range<usize>, String, Carried)> {
         .collect()
 }
 
-/// Whether the character at `at` (or the one that ends there when `before`)
-/// is a letter or a digit: what a delimiter of a mark cannot stand next to
-/// when a bracket is on its other side.
+/// Whether Markdown counts `c` as part of a word, for the delimiter of a mark
+/// that stands next to it: it is neither a blank nor punctuation nor a symbol.
+/// A letter or a digit is, and so is a mark that goes on a letter (an accent,
+/// a joiner) and a character that formats text without showing (a direction
+/// mark, a zero-width space).
+fn is_wordlike(c: char) -> bool {
+    use unicode_segmentation::UnicodeSegmentation;
+    if c.is_alphanumeric() {
+        return true;
+    }
+    if c.is_whitespace() || c.is_ascii() {
+        return false;
+    }
+    let invisible = matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}');
+    invisible || format!("a{c}").graphemes(true).count() == 1
+}
+
+/// Whether the character that starts at `at` (or the one that ends there when
+/// `before`) is part of a word.
 fn is_word_next_to(text: &str, at: usize, before: bool) -> bool {
     let c = if before {
         text.get(..at).and_then(|head| head.chars().next_back())
     } else {
         text.get(at..).and_then(|tail| tail.chars().next())
     };
-    c.is_some_and(char::is_alphanumeric)
+    c.is_some_and(is_wordlike)
 }
 
 /// After an edit: no delimiter of a mark is written between the brackets of a
@@ -96,11 +112,12 @@ pub(super) fn keep_marks_off_markers(old: &[Block], new: &mut [Block]) {
                 .map(|at| as_before.remove(at))
                 .is_some();
             for flag in [MarkFlags::BOLD, MarkFlags::ITALIC, MarkFlags::STRIKE] {
-                let covered = |from: usize, to: usize| {
+                let flags_at = |from: usize, to: usize| {
                     marks::flags_in(len, &marks_now, from..to)
-                        .iter()
-                        .any(|(_, flags)| flags.contains(flag))
+                        .first()
+                        .map_or(MarkFlags::default(), |(_, flags)| *flags)
                 };
+                let covered = |from: usize, to: usize| flags_at(from, to).contains(flag);
                 let on: Vec<Range<usize>> = marks::flags_in(len, &marks_now, range.clone())
                     .into_iter()
                     .filter(|(_, flags)| flags.contains(flag))
@@ -113,14 +130,23 @@ pub(super) fn keep_marks_off_markers(old: &[Block], new: &mut [Block]) {
                 let before = range.start > 0 && covered(range.start - 1, range.start);
                 let after = range.end < len && covered(range.end, range.end + 1);
                 let text = block.text();
+                // A mark goes on past an edge whole only when the characters
+                // beside it carry the very marks the marker's bytes do: the
+                // writer cannot keep a run of one mark whole through a marker
+                // where another mark stops or starts at its edge.
+                let mine = flags_at(range.start, range.start + 1);
+                let same = |from: usize| flags_at(from, from + 1) == mine;
+                let through = whole && before && after && same(range.start - 1) && same(range.end);
                 let remove = if unchanged {
                     // An edge inside is what the file had; one at the edge
-                    // that a letter or digit makes unwritable is not.
+                    // that a letter or digit makes unwritable is not, nor is
+                    // a run that goes through beside other marks.
                     whole
                         && ((!before && is_word_next_to(text, range.start, true))
-                            || (!after && is_word_next_to(text, range.end, false)))
+                            || (!after && is_word_next_to(text, range.end, false))
+                            || (before && after && !through))
                 } else {
-                    !(whole && before && after)
+                    !through
                 };
                 if remove {
                     marks_now = marks::with_flag(len, &marks_now, range.clone(), flag, false);

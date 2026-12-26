@@ -640,6 +640,81 @@ fn text_that_closes_a_marker_over_a_mark_leaves_the_marker_whole() {
     );
 }
 
+/// A block read from nothing but its text and marks: a marker with a mark that
+/// starts at its edge, as a document left by earlier edits can hold.
+fn marked_block(text: &str, marks: Vec<(std::ops::Range<usize>, estel_core::MarkFlags)>) -> Block {
+    let mut block = Block::new(BlockId(1), BlockKind::Paragraph, text);
+    block.set_marks(
+        marks
+            .into_iter()
+            .map(|(range, flags)| estel_core::Mark { range, flags })
+            .collect(),
+    );
+    block
+}
+
+#[test]
+fn a_mark_edge_at_a_marker_beside_a_joiner_or_an_accent_leaves_it_whole() {
+    use estel_core::MarkFlags;
+    // A joiner, an accent and a direction mark join the word as a letter does:
+    // a delimiter cannot stand between them and a bracket.
+    for beside in ["\u{200d}", "e\u{301}", "\u{200e}", "\u{200b}", "a"] {
+        // Bold from the marker on, a blank last in it; the edit is before.
+        let text = format!("{beside}[TODO] z");
+        let start = beside.len();
+        let mut page = Page::with(vec![marked_block(
+            &text,
+            vec![(start..start + 7, MarkFlags::BOLD)],
+        )]);
+        page.caret(0, 0);
+        page.type_str("y");
+        saved_whole(&page, "[TODO]");
+        // The same with the mark ending at the marker's end.
+        let text = format!("[TODO]{beside} x");
+        let mut page = Page::with(vec![marked_block(&text, vec![(0..6, MarkFlags::ITALIC)])]);
+        page.caret(0, text.len());
+        page.type_str("y");
+        saved_whole(&page, "[TODO]");
+    }
+}
+
+#[test]
+fn a_mark_that_runs_through_a_marker_beside_a_different_mark_leaves_it_whole() {
+    use estel_core::MarkFlags;
+    // Bold goes on past the marker while italic stops at its edge: the writer
+    // closes and opens both there, so the marker is left out of the bold.
+    let both = MarkFlags::BOLD | MarkFlags::ITALIC;
+    let (it, bold) = (MarkFlags::ITALIC, MarkFlags::BOLD);
+    // Loaded with the run through it, then an edit before it.
+    let text = "Third ma> quotedT![TODO]O [Todo : x";
+    for marks in [
+        vec![(15..16, it), (16..18, both), (18..25, bold)],
+        vec![(16..18, both), (18..25, bold)],
+        vec![
+            (16..18, both),
+            (18..25, bold),
+            (27..32, bold),
+            (33..35, bold),
+        ],
+    ] {
+        let mut page = Page::with(vec![marked_block(text, marks)]);
+        page.caret(0, 0);
+        page.type_str("y");
+        saved_whole(&page, "[TODO]");
+    }
+    for text in ["T![TODO O x", "T! [TODO O x", "T!x[TODO O x"] {
+        let open = text.find('[').unwrap();
+        let mut page = Page::with(vec![marked_block(
+            text,
+            vec![(0..open, both), (open..text.len(), MarkFlags::BOLD)],
+        )]);
+        page.caret(0, open + 5);
+        page.type_str("]");
+        assert_eq!(page.blocks[0].markers().len(), 1);
+        saved_whole(&page, "[TODO]");
+    }
+}
+
 #[test]
 fn an_even_run_of_backslashes_before_a_marker_is_text_and_leaves_the_marker_live() {
     // Loaded: `\\[TODO]` is a backslash and a marker.
