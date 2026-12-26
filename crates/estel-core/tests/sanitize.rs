@@ -6,6 +6,9 @@ use std::time::Instant;
 use estel_core::paste::{PasteSource, Tidy, blocks, sanitize_html};
 use estel_core::{Block, BlockKind, MarkFlags};
 use estel_io::clipboard::cf_html;
+use html5ever::tendril::TendrilSink;
+use html5ever::{ParseOpts, QualName, local_name, namespace_url, ns, parse_fragment};
+use markup5ever_rcdom::{NodeData, RcDom};
 
 /// A block as `kind:text`; a list item is `ul2` or `ol0`, with its depth and
 /// no number (the page numbers the items).
@@ -669,6 +672,12 @@ fn slow_shapes(n: usize) -> Vec<(&'static str, String)> {
             "nested lists",
             format!("{}w{}", "<ul><li>".repeat(n), "</li></ul>".repeat(n)),
         ),
+        // The parser ignores a slash before the `>` of an element that is
+        // not void: each of these stays open.
+        (
+            "a slash on elements that stay open",
+            "<div/>w".repeat(n * 4),
+        ),
         ("filler", "<b>w</b>".repeat(n * 2)),
     ]
 }
@@ -1182,4 +1191,285 @@ fn tags_with_awkward_attributes_around_known_words_lose_none() {
         let want = html(&plain.repeat(400));
         assert_eq!(html(&page), want, "{case}: {fragment:?} x 400");
     }
+}
+
+/// A script ends where the parser ends it: a comment opener inside it, and a
+/// script opener after that, change which end tag counts.
+#[test]
+fn a_script_ends_where_the_parser_ends_it() {
+    let cases: [(&str, &[&str]); 15] = [
+        // The end tag in the double-escaped part goes back to the escaped
+        // part; the next one ends the script, and `<i</script>` is no tag.
+        ("<script><!--<script></script><i</script>word", &["p:word"]),
+        ("<script><!--<script></script></script>word", &["p:word"]),
+        // Outside the double-escaped part the first end tag ends it.
+        ("<script><!--</script>word", &["p:word"]),
+        ("<script><!--<scriptx></script>word", &["p:word"]),
+        ("<script>a<script></script>word", &["p:word"]),
+        // A script that never ends hides the rest of the page.
+        ("<script><!--<script></script>word", &[]),
+        ("<script><!--<script ></script>word", &[]),
+        ("<script><!--<script/></script>word", &[]),
+        // `-->` leaves the escaped part, in either.
+        ("<script><!--<script>--></script>word", &["p:word"]),
+        ("<script><!--></script>word", &["p:word"]),
+        ("<script><!---></script>word", &["p:word"]),
+        // A style has no such parts.
+        ("<style><!--<script></style>word", &["p:word"]),
+        // A slash in the start tag of a text element does not close it.
+        ("<script/><i</script>word", &["p:word"]),
+        ("<script x <br/><i</script>word", &["p:word"]),
+        ("<style/><b</style>word", &["p:word"]),
+    ];
+    for (source, want) in cases {
+        assert_eq!(plain(source), want, "{source:?}");
+    }
+}
+
+/// The characters of a page that are not white space and are not in a hidden
+/// element, as the parser alone gives them, in order.
+fn seen_by_the_parser(source: &str) -> String {
+    const HIDDEN: [&str; 9] = [
+        "script", "style", "head", "title", "xml", "template", "noscript", "iframe", "object",
+    ];
+    let dom = parse_fragment(
+        RcDom::default(),
+        ParseOpts::default(),
+        QualName::new(None, ns!(html), local_name!("body")),
+        Vec::new(),
+    )
+    .one(source);
+    let mut seen = String::new();
+    let mut stack = vec![dom.document.clone()];
+    while let Some(node) = stack.pop() {
+        match &node.data {
+            NodeData::Text { contents } => {
+                seen.extend(contents.borrow().chars().filter(|c| !c.is_whitespace()));
+            }
+            NodeData::Element { name, .. } if HIDDEN.contains(&&*name.local) => {}
+            _ => stack.extend(node.children.borrow().iter().rev().cloned()),
+        }
+    }
+    seen
+}
+
+/// The same characters of what the sanitiser gives.
+fn seen_by_the_sanitiser(source: &str) -> String {
+    sanitize_html(source)
+        .iter()
+        .flat_map(|block| block.text().chars())
+        .filter(|c| !c.is_whitespace())
+        .collect()
+}
+
+/// A page of tags, broken tags and the strings the parser takes in other
+/// ways (scripts, comments, quotes), around words nobody can mistake.
+fn a_page_of_pieces(next: &mut impl FnMut(usize) -> usize) -> String {
+    const PIECES: [&str; 53] = [
+        "<script>",
+        "</script>",
+        "<script",
+        "</script",
+        "<!--",
+        "-->",
+        "<style>",
+        "</style>",
+        "<i",
+        "<i>",
+        "</i>",
+        "<b>",
+        "</b>",
+        "<p>",
+        "</p>",
+        "'",
+        "\"",
+        "=",
+        "<",
+        ">",
+        "/",
+        " ",
+        "-",
+        "!",
+        "<title>",
+        "</title>",
+        "<textarea>",
+        "</textarea>",
+        "<a href=",
+        "<a x='",
+        "<!",
+        "<?",
+        "</",
+        "<svg>",
+        "</svg>",
+        "<noscript>",
+        "<xmp>",
+        "</xmp>",
+        "&amp;",
+        "&lt;",
+        "<scriptx>",
+        "--",
+        "<!-->",
+        "<br/>",
+        "<math>",
+        "</math>",
+        "<foreignObject>",
+        "</foreignObject>",
+        "<desc>",
+        "<g/>",
+        "<path d=1/>",
+        "<div>",
+        "<script/>",
+    ];
+    let mut page = String::new();
+    for piece in 0..2 + next(9) {
+        if next(3) == 0 {
+            page.push_str(&format!(" w{piece} "));
+        } else {
+            page.push_str(PIECES[next(PIECES.len())]);
+        }
+    }
+    page.push_str(" word");
+    page
+}
+
+/// A page of pieces of those pieces, cut anywhere.
+fn a_page_of_characters(next: &mut impl FnMut(usize) -> usize) -> String {
+    const PIECES: [&str; 30] = [
+        "<", ">", "!", "-", "--", "/", "'", "\"", "=", " ", "s", "c", "r", "i", "p", "t", "<s",
+        "cri", "pt", "<!-", "</s", "<i", "a", "b", "<script", "</script", "<!--", "-->", "ipt>",
+        "w",
+    ];
+    let mut page = String::new();
+    for _ in 0..4 + next(20) {
+        page.push_str(PIECES[next(PIECES.len())]);
+    }
+    page.push_str(" word");
+    page
+}
+
+/// A page that opens with a script, whose text holds what changes the end
+/// tag that ends it, and goes on after it with a half tag in front of the
+/// last end tag.
+fn a_page_with_a_script(next: &mut impl FnMut(usize) -> usize) -> String {
+    const INSIDE: [&str; 9] = [
+        "<!--", "<!--", "<script", "<script>", "<script ", "-->", "<i", "x", "--",
+    ];
+    const AFTER: [&str; 6] = ["<i>", "<p>", "'", "\"", "<!--", "<style>"];
+    const HALF: [&str; 5] = ["<i", "<b", "<b x", "<p", "<a href='"];
+    // A slash before the `>` changes nothing about what the element holds.
+    const ENDINGS: [&str; 4] = [">", ">", "/>", " x <br/>"];
+    let (name, close) = if next(5) == 0 {
+        ("style", "</style>")
+    } else {
+        ("script", "</script>")
+    };
+    let open = format!("<{name}{}", ENDINGS[next(ENDINGS.len())]);
+    let mut page = open;
+    for _ in 0..1 + next(4) {
+        page.push_str(INSIDE[next(INSIDE.len())]);
+    }
+    page.push_str(close);
+    for _ in 0..next(3) {
+        page.push_str(AFTER[next(AFTER.len())]);
+    }
+    if next(4) != 0 {
+        page.push_str(HALF[next(HALF.len())]);
+        page.push_str(close);
+    }
+    page.push_str(" word");
+    page
+}
+
+/// Pages that differ: the visible characters of the sanitiser must be those
+/// of the parser alone.
+fn pages_that_differ(first: u64, cases: usize) -> Vec<String> {
+    let mut state = first.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut next = move |n: usize| {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((state >> 33) as usize) % n
+    };
+    let mut found = Vec::new();
+    for case in 0..cases {
+        let page = match case % 4 {
+            0 => a_page_of_pieces(&mut next),
+            1 => a_page_of_characters(&mut next),
+            _ => a_page_with_a_script(&mut next),
+        };
+        let (want, got) = (seen_by_the_parser(&page), seen_by_the_sanitiser(&page));
+        if want != got {
+            found.push(format!("{page:?}\n  parser {want:?}\n  sanitiser {got:?}"));
+        }
+    }
+    found
+}
+
+/// What the sanitiser shows of a page is what the parser alone shows of it,
+/// whatever the page does with scripts, comments, quotes and half tags.
+#[test]
+fn the_sanitiser_shows_what_the_parser_alone_shows() {
+    let found = pages_that_differ(1, 20_000);
+    assert!(
+        found.is_empty(),
+        "{} pages:\n{}",
+        found.len(),
+        found.join("\n")
+    );
+}
+
+/// The same, over many more pages: `ESTEL_PAGES=2000000 ESTEL_FIRST=7 cargo
+/// test --release --test sanitize -- --ignored --nocapture`.
+#[test]
+#[ignore = "a long run, for looking for new differences"]
+fn the_sanitiser_shows_what_the_parser_alone_shows_on_many_pages() {
+    let var = |name: &str, default: u64| {
+        std::env::var(name)
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(default)
+    };
+    let found = pages_that_differ(var("ESTEL_FIRST", 7), var("ESTEL_PAGES", 200_000) as usize);
+    for page in found.iter().take(30) {
+        println!("{page}");
+    }
+    assert!(found.is_empty(), "{} pages differ", found.len());
+}
+
+/// In `svg` and `math` the elements that hold text in a page hold elements
+/// like any other, up to a tag that takes the parser out of them: the sanitiser
+/// shows the same text as the parser alone.
+#[test]
+fn text_elements_inside_svg_and_math_are_read_as_the_parser_reads_them() {
+    let pages = [
+        "<svg> w1 <title></svg></xmp><textarea></title><i</script> word",
+        // An end tag of `p` takes the parser out of `math`.
+        "<math></p><textarea><path d=1/> word",
+        "<math></p><xmp><i</script> word",
+        // So does a start tag of `p`.
+        "<svg><p><xmp><path d=1/> word",
+        "<svg><br/><textarea><a href=x> word",
+        // Still inside, where `xmp` and `textarea` are elements.
+        "<svg><xmp><b x=1>w1</b><textarea><i x=2>w2</i> word",
+        // `foreignObject`, `desc` and `title` hold HTML.
+        "<svg><foreignObject><textarea><b x=1>w1</b></textarea>w2</foreignObject>w3",
+        "<svg><desc><xmp><i x=1>w1</xmp>w2</desc>w3",
+        // A slash closes an element in `svg`, and none in the page.
+        "<svg><g/><g/><path d=1/></svg><div/>w1<div/>w2",
+    ];
+    for page in pages {
+        assert_eq!(
+            seen_by_the_sanitiser(page),
+            seen_by_the_parser(page),
+            "{page:?}"
+        );
+    }
+    // Two of them, said out: the text of an element of `svg` is shown, and
+    // the text of an `xmp` after a tag that takes the parser out is shown as
+    // it was written, tags and all.
+    assert_eq!(plain("<svg><xmp><b x=1>w1</b></xmp> word"), ["p:w1 word"]);
+    assert_eq!(
+        plain("<math></p><xmp><i x=1>w1</i> word"),
+        ["p:<i x=1>w1</i> word"]
+    );
 }

@@ -59,6 +59,55 @@ const RAW_TEXT: [&str; 10] = [
     "plaintext",
 ];
 
+/// Start tags that take the parser out of an `svg` or `math` element: what
+/// they open is an ordinary element again.
+const BREAKOUT: [&str; 44] = [
+    "b",
+    "big",
+    "blockquote",
+    "body",
+    "br",
+    "center",
+    "code",
+    "dd",
+    "div",
+    "dl",
+    "dt",
+    "em",
+    "embed",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "head",
+    "hr",
+    "i",
+    "img",
+    "li",
+    "listing",
+    "menu",
+    "meta",
+    "nobr",
+    "ol",
+    "p",
+    "pre",
+    "ruby",
+    "s",
+    "small",
+    "span",
+    "strong",
+    "strike",
+    "sub",
+    "sup",
+    "table",
+    "tt",
+    "u",
+    "ul",
+    "var",
+];
+
 /// Elements with no end tag, and elements whose end tag may be left out; the
 /// parser closes them itself, so they do not add to the depth of a page.
 const NO_DEPTH: [&str; 34] = [
@@ -213,11 +262,75 @@ fn end_of_comment(html: &str, from: usize) -> usize {
     html.len()
 }
 
+/// Whether `name` (lower case) stands at `at` in `bytes`, in any case, and is
+/// followed by white space, a slash or a `>`, as the end of a tag name.
+fn name_at(bytes: &[u8], at: usize, name: &str) -> bool {
+    bytes.len() >= at + name.len()
+        && bytes[at..at + name.len()].eq_ignore_ascii_case(name.as_bytes())
+        && bytes
+            .get(at + name.len())
+            .is_none_or(|&b| b.is_ascii_whitespace() || matches!(b, b'/' | b'>'))
+}
+
+/// The start of the end tag that ends a `script`, from `from`. The parser
+/// reads the text of a script in three parts: plain, after a `<!--` (escaped),
+/// and, there, after a `<script` (double escaped). A `-->` in the second or
+/// third part goes back to the first. An end tag ends the script in the first
+/// and the second part; in the third it only goes back to the second.
+fn end_of_script(html: &str, from: usize) -> usize {
+    #[derive(PartialEq)]
+    enum Part {
+        Plain,
+        Escaped,
+        Double,
+    }
+    let bytes = html.as_bytes();
+    let mut part = Part::Plain;
+    // The dashes just before this byte.
+    let mut dashes = 0usize;
+    let mut at = from;
+    while at < bytes.len() {
+        let byte = bytes[at];
+        let was = dashes;
+        dashes = if byte == b'-' { dashes + 1 } else { 0 };
+        match byte {
+            b'>' if part != Part::Plain && was >= 2 => part = Part::Plain,
+            b'<' if part == Part::Plain && bytes[at + 1..].starts_with(b"!--") => {
+                part = Part::Escaped;
+                // The two dashes of the opener count for a `-->`.
+                dashes = 2;
+                at += 3;
+            }
+            b'<' if bytes.get(at + 1) == Some(&b'/') && name_at(bytes, at + 2, "script") => {
+                if part != Part::Double {
+                    return at;
+                }
+                part = Part::Escaped;
+                at += 8;
+                dashes = 0;
+                continue;
+            }
+            b'<' if part == Part::Escaped && name_at(bytes, at + 1, "script") => {
+                part = Part::Double;
+                at += 7;
+                dashes = 0;
+                continue;
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    html.len()
+}
+
 /// The start of the end tag of `name` that closes a text element, from `from`.
 fn end_of_raw_text(html: &str, from: usize, name: &str) -> usize {
     // Nothing ends the text of `plaintext`.
     if name.eq_ignore_ascii_case("plaintext") {
         return html.len();
+    }
+    if name.eq_ignore_ascii_case("script") {
+        return end_of_script(html, from);
     }
     let bytes = html.as_bytes();
     let mut at = from;
@@ -250,6 +363,9 @@ fn prepare(html: &str) -> Cow<'_, str> {
     let bytes = html.as_bytes();
     // The names of the elements open, and how many of them are formatting.
     let mut open: Vec<&str> = Vec::new();
+    // For each of them, whether it is an `svg` or `math` element or inside
+    // one: there the elements that hold text hold elements like any other.
+    let mut foreign: Vec<bool> = Vec::new();
     let mut formatting = 0usize;
     let mut over: Vec<&str> = Vec::new();
     // What replaces each range of the page, in order.
@@ -291,6 +407,28 @@ fn prepare(html: &str) -> Cow<'_, str> {
         };
         let end = tag.end;
         at = end;
+        let named = |names: &[&str]| names.iter().any(|n| n.eq_ignore_ascii_case(name));
+        // Inside `svg` and `math` the parser makes an element of whatever
+        // comes, but for the tags that take it out, and for the children of
+        // `foreignObject`, `desc` and `title`, which it reads as HTML.
+        let html_inside = |open: &[&str]| {
+            open.last().is_some_and(|parent| {
+                ["foreignobject", "desc", "title"]
+                    .iter()
+                    .any(|n| n.eq_ignore_ascii_case(parent))
+            })
+        };
+        // A start tag that takes the parser out of foreign content, and the
+        // end tags of `p` and `br`, end the elements of it that are open, up
+        // to one read as HTML.
+        if (!closing && named(&BREAKOUT)) || (closing && named(&["p", "br"])) {
+            while foreign.last() == Some(&true) && !html_inside(&open) {
+                if let Some(gone) = open.pop() {
+                    formatting -= usize::from(is_formatting(gone));
+                }
+                foreign.pop();
+            }
+        }
         if closing {
             if let Some(&last) = over.last()
                 && last.eq_ignore_ascii_case(name)
@@ -306,11 +444,19 @@ fn prepare(html: &str) -> Cow<'_, str> {
                 let keep = open.len() - 1 - place;
                 formatting -= open[keep..].iter().filter(|n| is_formatting(n)).count();
                 open.truncate(keep);
+                foreign.truncate(keep);
             }
             continue;
         }
         let self_closing = tag.self_closing;
-        let counted = !self_closing && !NO_DEPTH.iter().any(|skip| skip.eq_ignore_ascii_case(name));
+        let parent_foreign = foreign.last().copied().unwrap_or(false);
+        let in_foreign =
+            named(&["svg", "math"]) || (parent_foreign && !html_inside(&open) && !named(&BREAKOUT));
+        // The parser ignores a slash before the `>` of an element that is not
+        // void: it stays open and adds to the depth. In `svg` and `math` it
+        // closes the element.
+        let counted = !NO_DEPTH.iter().any(|skip| skip.eq_ignore_ascii_case(name))
+            && !(in_foreign && self_closing);
         let too_deep = counted && open.len() >= MAX_PARSED_DEPTH;
         let too_many = counted && is_formatting(name) && formatting >= MAX_OPEN_FORMATTING;
         if too_deep || too_many {
@@ -320,6 +466,7 @@ fn prepare(html: &str) -> Cow<'_, str> {
         }
         if counted {
             open.push(name);
+            foreign.push(in_foreign);
             formatting += usize::from(is_formatting(name));
         }
         // Only `style` stays of the attributes.
@@ -338,8 +485,9 @@ fn prepare(html: &str) -> Cow<'_, str> {
                 changes.push((start, end, Some(made)));
             }
         }
-        // The text of a text element is not looked into for tags.
-        if RAW_TEXT.iter().any(|raw| raw.eq_ignore_ascii_case(name)) && !self_closing {
+        // The text of a text element is not looked into for tags. A slash
+        // before the `>` of its start tag changes nothing: it is still open.
+        if !in_foreign && RAW_TEXT.iter().any(|raw| raw.eq_ignore_ascii_case(name)) {
             at = end_of_raw_text(html, end, name);
         }
     }
