@@ -293,6 +293,9 @@ struct Drawn {
     glyphs: Vec<(usize, f32)>,
     /// Where each glyph starts, from the left edge of the line.
     starts: Vec<f32>,
+    /// How far right of the edge the first glyph is drawn. Its advance
+    /// reaches from the edge, so it holds this much that is not its own.
+    lead: f32,
     /// The places in `glyphs`, sorted by the byte of the glyph.
     by_byte: Vec<(usize, usize)>,
     /// Every byte a glyph starts at, once, in order.
@@ -300,7 +303,7 @@ struct Drawn {
 }
 
 impl Drawn {
-    fn new(glyphs: Vec<(usize, f32)>) -> Self {
+    fn new(glyphs: Vec<(usize, f32)>, lead: f32) -> Self {
         let mut by_byte: Vec<(usize, usize)> = glyphs
             .iter()
             .enumerate()
@@ -310,7 +313,7 @@ impl Drawn {
         let mut clusters: Vec<usize> = by_byte.iter().map(|&(index, _)| index).collect();
         clusters.dedup();
         let mut pen = 0.0_f32;
-        let starts = glyphs
+        let mut starts: Vec<f32> = glyphs
             .iter()
             .map(|&(_, advance)| {
                 let start = pen;
@@ -318,9 +321,13 @@ impl Drawn {
                 start
             })
             .collect();
+        if let Some(first) = starts.first_mut() {
+            *first = lead;
+        }
         Self {
             glyphs,
             starts,
+            lead,
             by_byte,
             clusters,
         }
@@ -344,7 +351,8 @@ impl Drawn {
     /// not drawn in the order of its bytes, is read here.
     fn ink(&self, place: usize, first: usize, shift: f32) -> Range<f32> {
         let from = self.starts[place] - self.starts[first] + shift;
-        from..from + self.glyphs[place].1
+        let own = self.glyphs[place].1 - if place == 0 { self.lead } else { 0.0 };
+        from..from + own
     }
 
     /// Which of the bytes a glyph starts at `index` is.
@@ -953,7 +961,12 @@ pub fn rows_of_atoms(
     }
 
     // Only text drawn against the order of its bytes can lie in stretches.
-    let drawn = (!in_byte_order).then(|| Drawn::new(glyphs));
+    let drawn = (!in_byte_order).then(|| {
+        Drawn::new(
+            glyphs,
+            leftmost(&line, len + 1).clamp(0.0, f32::from(line.width())),
+        )
+    });
     let mut cursor = in_byte_order.then(|| line.cursor());
     let mut from = 0;
     ends.into_iter()
