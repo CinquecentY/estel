@@ -4,6 +4,10 @@
 //! narrower than one letter to wider than the text, and checks what has to be
 //! true of every one of them. The seeds are fixed; a failure prints the seed,
 //! the document and what was wrong.
+//!
+//! `ESTEL_WIDE_SEEDS=500-540` runs the seeds from 500 up to 540 in place of
+//! the four, to look for what they do not reach; for example `cargo test
+//! --release -p estel-ui --test prose generated_text_always -- --nocapture`.
 
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -29,6 +33,19 @@ const MEASURABLE: f32 = 0.05;
 const WIDEST_GLYPH: f32 = 80.0;
 
 const SEEDS: [u64; 4] = [1, 2, 3, 4];
+
+/// The seeds to run: the fixed ones, or those `ESTEL_WIDE_SEEDS` names as
+/// `from-to`.
+fn seeds() -> Vec<u64> {
+    let range = std::env::var("ESTEL_WIDE_SEEDS").ok().and_then(|range| {
+        let (from, to) = range.split_once('-')?;
+        Some((from.parse().ok()?, to.parse().ok()?))
+    });
+    match range {
+        Some((from, to)) => (from..to).collect(),
+        None => SEEDS.to_vec(),
+    }
+}
 const DOCUMENTS_PER_SEED: usize = 700;
 
 const FRAGMENTS: &[&str] = &[
@@ -1050,7 +1067,7 @@ fn generated_text_always_wraps_into_rows_that_tile_fit_and_cut_at_graphemes() {
     let mut unordered_lines = 0;
     let mut seen = std::collections::BTreeSet::new();
     let mut cases = Cases::new();
-    for seed in SEEDS {
+    for seed in seeds() {
         let mut random = Lcg(seed);
         for n in 0..DOCUMENTS_PER_SEED {
             let text = if n % 5 == 4 {

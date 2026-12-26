@@ -436,6 +436,12 @@ impl Cases {
     /// Fails the test if any case failed, or if no case was checked at all.
     pub fn finish(mut self, test: &str) {
         self.finished = true;
+        // A wide run lists every failure.
+        let shown = if std::env::var("ESTEL_WIDE_SEEDS").is_ok() {
+            usize::MAX
+        } else {
+            SHOWN_IN_FULL
+        };
         assert!(self.checked > 0, "{test}: no case was checked");
         if self.failures.is_empty() {
             return;
@@ -444,9 +450,9 @@ impl Cases {
             "{test}: {} cases checked, {} failed.\n\nThe first {} failures:\n",
             self.checked,
             self.failures.len(),
-            self.failures.len().min(SHOWN_IN_FULL)
+            self.failures.len().min(shown)
         );
-        for (at, (_, text)) in self.failures.iter().take(SHOWN_IN_FULL).enumerate() {
+        for (at, (_, text)) in self.failures.iter().take(shown).enumerate() {
             report.push_str(&format!("\n{}. {text}\n", at + 1));
         }
         let mut kinds: Vec<(&str, usize)> = Vec::new();
