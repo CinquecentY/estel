@@ -440,6 +440,59 @@ fn a_typed_bang_before_a_marker_beside_its_definition_is_written_so_the_reader_t
     }
 }
 
+/// What the writer writes for a typed first block of `text` (with the markers
+/// at `escaped` plain text, and `bold` marked) in a file whose other block is
+/// `defined`.
+fn written_first(
+    text: &str,
+    escaped: &[usize],
+    bold: Option<std::ops::Range<usize>>,
+    defined: &str,
+) -> String {
+    let mut blocks = read(&format!("start\n\n{defined}\n"));
+    blocks[0].set_text(text.to_owned(), Vec::new());
+    if let Some(range) = bold {
+        blocks[0].set_marks(vec![estel_core::Mark {
+            range,
+            flags: estel_core::MarkFlags::BOLD,
+        }]);
+    }
+    blocks[0] = blocks[0].clone().with_escaped(escaped.to_vec());
+    let saved = write(blocks);
+    saved.lines().next().expect("a line").to_owned()
+}
+
+#[test]
+fn the_writer_gives_way_the_bang_beside_a_marker_and_only_that_bang() {
+    let defined = "[todo]: /u";
+    // The bang right before the marker is the one that is escaped, once.
+    assert_eq!(written_first("![TODO]", &[], None, defined), "\\![TODO]");
+    assert_eq!(written_first("!![TODO]", &[], None, defined), "!\\![TODO]");
+    // A backslash of the text before the bang is written as one of its own,
+    // and the bang after it still stands unescaped, so it is escaped too.
+    assert_eq!(
+        written_first("\\![TODO]", &[], None, defined),
+        "\\\\\\![TODO]"
+    );
+    // An escaped marker is text: the bang before it is not an image mark
+    // for a marker, and the escape is what keeps it from a link.
+    assert_eq!(written_first("![TODO]", &[1], None, defined), "!\\[TODO]");
+    // A bang inside a mark has a delimiter between it and the marker.
+    assert_eq!(
+        written_first("a![TODO]", &[], Some(0..2), defined),
+        "**a!**[TODO]"
+    );
+    // No definition of the label: nothing is escaped.
+    assert_eq!(
+        written_first("![TODO]", &[], None, "[other]: /u"),
+        "![TODO]"
+    );
+    assert_eq!(
+        written_first("!![TODO]", &[], None, "[other]: /u"),
+        "!![TODO]"
+    );
+}
+
 #[test]
 fn a_bang_before_a_marker_is_left_alone_when_no_definition_makes_an_image() {
     for (prefix, _) in SHELLS {
