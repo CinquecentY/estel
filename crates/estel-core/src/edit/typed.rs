@@ -458,9 +458,12 @@ fn inline_plan(block: &Block, caret: usize, c: char) -> Option<Plan> {
     }
     let open = found?;
     // Marker bytes never take a mark, so a form that would mark them is text.
-    if crate::marker::markers_in(text)
+    // An escaped marker is plain text and takes one.
+    if block
+        .markers()
         .iter()
-        .any(|marker| marker.range.start < close.end && open.start < marker.range.end)
+        .filter(|marker| !marker.escaped)
+        .any(|marker| marker.found.range.start < close.end && open.start < marker.found.range.end)
     {
         return None;
     }

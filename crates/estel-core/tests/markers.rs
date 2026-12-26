@@ -293,6 +293,31 @@ fn an_inline_form_never_marks_a_marker() {
     assert_eq!(page.text(), "a [TODO]");
 }
 
+#[test]
+fn an_escaped_marker_is_text_to_an_inline_form_and_to_a_format_key_alike() {
+    // `\[TODO]` is escaped: the italic form closes around it.
+    let escaped = Block::new(BlockId(1), BlockKind::Paragraph, "*a [TODO] b").with_escaped(vec![3]);
+    let mut page = Page::with(vec![escaped]);
+    page.key('*');
+    assert_eq!(page.text(), "a [TODO] b");
+    assert_eq!(page.blocks[0].marks().len(), 1);
+    assert_eq!(page.blocks[0].marks()[0].range, 0..10);
+    // The same for the strike and the bold.
+    for (opener, closer) in [("~~", "~"), ("**", "*")] {
+        let text = format!("{opener}a [TODO] b{closer}");
+        let escaped = Block::new(BlockId(1), BlockKind::Paragraph, text)
+            .with_escaped(vec![3 + opener.len() - 1]);
+        let mut page = Page::with(vec![escaped]);
+        page.key(closer.chars().next().unwrap());
+        assert_eq!(page.text(), "a [TODO] b", "{opener}");
+    }
+    // An unescaped marker is not text to it.
+    let live = Block::new(BlockId(1), BlockKind::Paragraph, "*a [TODO] b");
+    let mut page = Page::with(vec![live]);
+    page.key('*');
+    assert_eq!(page.text(), "*a [TODO] b*");
+}
+
 fn paragraph(text: &str) -> Vec<Block> {
     vec![Block::new(BlockId(1), BlockKind::Paragraph, text)]
 }
