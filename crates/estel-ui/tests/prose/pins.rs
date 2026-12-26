@@ -1309,3 +1309,36 @@ fn a_page_that_scrolls_under_a_still_pointer_moves_the_hover_with_it() {
     wheel(&mut page, 100.0);
     assert_ne!(pin_items(&page)[0].1, plain, "the pin came back under it");
 }
+
+#[test]
+fn the_nib_is_the_outline_the_board_gives_in_numbers() {
+    // The board's key, measured up from the tip: the right edge rises to 6.5,
+    // goes out to 2.45 at 4.5, and the tip is at x 1; the left edge rises to 3
+    // and then to the tip; the tip is 2 pixels below the bar's end. Written
+    // out here, not taken from the constants of the code.
+    for scale in [1.0_f32, 2.0] {
+        for (side, expected) in [
+            (
+                Side::Right,
+                // from the bar's left edge, up from the tip
+                [(2.0, 6.5), (2.45, 4.5), (1.0, 0.0), (0.0, 3.0)],
+            ),
+            (
+                Side::Left,
+                [(2.0, 3.0), (1.0, 0.0), (-0.45, 4.5), (0.0, 6.5)],
+            ),
+        ] {
+            let shape = pin_shape(40.0, 100.0, 28.875, 16.5, scale, side);
+            let [x0, _, y0, y1] = shape.bar;
+            let (x0, tip) = (x0 / scale, (y1 + 2.0 * scale) / scale);
+            assert_eq!(shape.outline.len(), 6);
+            // The top two points are the bar's own top corners.
+            near(shape.outline[0].1, y0 / scale);
+            near(shape.outline[1].1, y0 / scale);
+            for (point, (along, up)) in shape.outline[2..].iter().zip(expected) {
+                near(point.0, x0 + along);
+                near(point.1, tip - up);
+            }
+        }
+    }
+}
