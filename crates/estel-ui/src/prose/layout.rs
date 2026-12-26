@@ -531,7 +531,7 @@ fn place_notes(
             .zip(&words)
             .map(|(&at, words)| Slot {
                 x: pins[at].x,
-                measure: cache.measure(ctx.text, words),
+                measure: cache.measure(ctx.text, words, shown[at].color),
             })
             .collect();
         let placed = notes::place(&slots, left, right);

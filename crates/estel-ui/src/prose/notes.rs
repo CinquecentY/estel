@@ -6,13 +6,16 @@
 //! numbers: where the pins of a row stand, the edges of the text area and how
 //! wide each note is on one line, so [`place`] is a pure function. Shaping goes
 //! through [`NoteCache`], which keeps a note's width once per text and its
-//! wrapped lines once per text and room, and counts what it shapes.
+//! wrapped lines once per text and room, for as long as the block they are in
+//! is laid out, and counts what it shapes.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use estel_core::BlockId;
 use estel_core::marker::REGISTERED;
+use estel_workspace::DocId;
 use gpui_kit::{Hsla, ShapedLine, SharedString, TextRun, WindowTextSystem, font, px};
 
 use super::layout::MONO_FONT;
@@ -112,13 +115,33 @@ impl std::fmt::Debug for NoteBox {
 /// one line) and its colour.
 type LinesKey = (String, Option<u32>, [u32; 4]);
 
-/// Notes shaped so far, kept for as long as a frame uses them.
+/// The block a note belongs to: the scene it is in and its id there.
+pub type Owner = (DocId, BlockId);
+
+/// What a note's words come to on one line, and the line itself in the colour
+/// it was shaped in, so that a note that fits on one line is shaped once.
+struct Measured {
+    width: f32,
+    whole: (ShapedLine, [u32; 4]),
+    owners: HashSet<Owner>,
+}
+
+struct Wrapped {
+    lines: Rc<NoteLines>,
+    owners: HashSet<Owner>,
+}
+
+/// Notes shaped so far. What a note took to shape is kept for as long as the
+/// block it is in is laid out, whether or not the page shows it open: a note
+/// is shaped once per text, and once more per room it is wrapped to.
 #[derive(Default)]
 pub struct NoteCache {
-    measures: HashMap<String, f32>,
-    lines: HashMap<LinesKey, Rc<NoteLines>>,
-    used_measures: HashSet<String>,
-    used_lines: HashSet<LinesKey>,
+    measures: HashMap<String, Measured>,
+    lines: HashMap<LinesKey, Wrapped>,
+    /// The block the next notes are laid out for.
+    current: Option<Owner>,
+    /// The blocks the frame laid out, or took from the layout cache.
+    alive: HashSet<Owner>,
     shaped: usize,
 }
 
@@ -156,16 +179,49 @@ impl NoteCache {
         self.shaped
     }
 
-    /// How wide `words` is on one line, without the room round it.
-    pub fn measure(&mut self, system: &WindowTextSystem, words: &str) -> f32 {
-        self.used_measures.insert(words.to_owned());
-        if let Some(width) = self.measures.get(words) {
-            return *width;
+    /// The block whose notes are asked for next, which stays laid out this
+    /// frame. A block laid out again from the layout cache is told too, so
+    /// that its notes are kept.
+    pub fn own(&mut self, owner: Owner) {
+        self.alive.insert(owner);
+        self.current = Some(owner);
+    }
+
+    /// How wide `words` is on one line, without the room round it. A note not
+    /// shaped yet is shaped in `color`, and that line is kept for its own
+    /// one-line setting.
+    pub fn measure(&mut self, system: &WindowTextSystem, words: &str, color: Hsla) -> f32 {
+        if !self.measures.contains_key(words) {
+            self.shaped += 1;
+            let whole = shape(system, &text_to_shape(words), color);
+            self.measures.insert(
+                words.to_owned(),
+                Measured {
+                    width: f32::from(whole.width()),
+                    whole: (whole, color_bits(color)),
+                    owners: HashSet::new(),
+                },
+            );
         }
-        self.shaped += 1;
-        let width = f32::from(shape(system, &text_to_shape(words), Hsla::default()).width());
-        self.measures.insert(words.to_owned(), width);
-        width
+        let found = self.measures.get_mut(words).expect("just made");
+        found.owners.extend(self.current);
+        found.width
+    }
+
+    /// The note on one line in `color`: the one it was measured with, or one
+    /// shaped now when it was measured in another colour.
+    fn whole(&mut self, system: &WindowTextSystem, words: &str, color: Hsla) -> ShapedLine {
+        let bits = color_bits(color);
+        if let Some(found) = self.measures.get(words)
+            && found.whole.1 == bits
+        {
+            return found.whole.0.clone();
+        }
+        let line = self.shape_counted(system, &text_to_shape(words), color);
+        if let Some(found) = self.measures.get_mut(words) {
+            found.whole = (line.clone(), bits);
+        }
+        line
     }
 
     /// The lines of `words` set in `color`: one line when `wrap_to` is none,
@@ -182,13 +238,19 @@ impl NoteCache {
             wrap_to.map(f32::to_bits),
             color_bits(color),
         );
-        self.used_lines.insert(key.clone());
-        if let Some(found) = self.lines.get(&key) {
-            return found.clone();
+        if let Some(found) = self.lines.get_mut(&key) {
+            found.owners.extend(self.current);
+            return found.lines.clone();
         }
-        let made = Rc::new(self.wrap(system, words, wrap_to, color));
-        self.lines.insert(key, made.clone());
-        made
+        let lines = Rc::new(self.wrap(system, words, wrap_to, color));
+        self.lines.insert(
+            key,
+            Wrapped {
+                lines: lines.clone(),
+                owners: self.current.into_iter().collect(),
+            },
+        );
+        lines
     }
 
     fn shape_counted(&mut self, system: &WindowTextSystem, text: &str, color: Hsla) -> ShapedLine {
@@ -204,7 +266,7 @@ impl NoteCache {
         color: Hsla,
     ) -> NoteLines {
         let source = text_to_shape(words);
-        let whole = self.shape_counted(system, &source, color);
+        let whole = self.whole(system, words, color);
         let width_of = |line: &ShapedLine| f32::from(line.width());
         let Some(limit) = wrap_to else {
             let widths = vec![width_of(&whole)];
@@ -267,12 +329,19 @@ impl NoteCache {
         }
     }
 
-    /// Drops what the frame that just ended did not use.
+    /// Lets go of the notes of blocks the frame that just ended did not lay
+    /// out: they are shaped again if the block comes back.
     pub fn finish_frame(&mut self) {
-        let measures = std::mem::take(&mut self.used_measures);
-        self.measures.retain(|key, _| measures.contains(key));
-        let lines = std::mem::take(&mut self.used_lines);
-        self.lines.retain(|key, _| lines.contains(key));
+        let alive = std::mem::take(&mut self.alive);
+        self.current = None;
+        self.measures.retain(|_, found| {
+            found.owners.retain(|owner| alive.contains(owner));
+            !found.owners.is_empty()
+        });
+        self.lines.retain(|_, found| {
+            found.owners.retain(|owner| alive.contains(owner));
+            !found.owners.is_empty()
+        });
     }
 }
 

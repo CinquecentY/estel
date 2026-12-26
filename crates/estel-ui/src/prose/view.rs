@@ -201,6 +201,13 @@ pub(super) fn lay_out_scene(
                 markers_expanded: ctx.notes.lifted && holds_pins(block),
                 editing: open,
             };
+            if let Some(notes) = ctx.notes.cache
+                && holds_pins(block)
+            {
+                // The notes of a block are kept while the block is laid out,
+                // whether its layout is made now or taken from the cache.
+                notes.borrow_mut().own((doc, block.id));
+            }
             cache.get_or_layout(key, || layout_block_with(block, ctx, open))
         })
         .collect();

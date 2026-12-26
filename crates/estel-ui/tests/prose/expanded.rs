@@ -842,6 +842,49 @@ fn two_hundred_open_pins_scrolled_a_little_shape_no_note_again() {
     assert!(rows(&page).iter().filter(|row| row.lift > 0.0).count() > 3);
 }
 
+#[test]
+fn opening_closing_and_opening_again_shapes_no_note_twice() {
+    let mut page = with_text(&many_pins(200));
+    let closed = shaped(&page);
+    assert!(closed > 0);
+    open_now(&mut page);
+    assert_eq!(
+        shaped(&page),
+        closed,
+        "a note that fits on one line is the line it was measured as"
+    );
+    key(&mut page, "ctrl-k m");
+    page.frame();
+    assert!(!expanded(&page));
+    assert_eq!(shaped(&page), closed, "closing shapes nothing");
+    key(&mut page, "ctrl-k m");
+    page.frame();
+    assert!(expanded(&page));
+    assert_eq!(shaped(&page), closed, "opening again shapes nothing");
+}
+
+#[test]
+fn wrapped_notes_are_shaped_once_per_room_over_open_close_open() {
+    let crowded = "one [TODO: words that run on for a while] two [RETCON: and more words that \
+                   run on]\n\nthree [TODO: words that run on for a while] four\n";
+    let mut page = with_text(crowded);
+    open_now(&mut page);
+    let opened = shaped(&page);
+    assert!(
+        lift(&page) > 14.0,
+        "some note wraps on this row: {}",
+        lift(&page)
+    );
+    for _ in 0..3 {
+        key(&mut page, "ctrl-k m");
+        page.frame();
+        assert_eq!(shaped(&page), opened, "closing shapes nothing");
+        key(&mut page, "ctrl-k m");
+        page.frame();
+        assert_eq!(shaped(&page), opened, "opening again shapes nothing");
+    }
+}
+
 // Which side a note takes ----------------------------------------------------------
 
 use estel_ui::prose::layout::{BlockLayout, LayoutContext, PinPlace, RowKind, layout_block_with};
