@@ -32,8 +32,10 @@
 //!     blocks between them) may read back as part of that source text, and two
 //!     list-shaped source blocks with only a blank line between them read back
 //!     as one. List-shaped is source text with a list item in it or with an
-//!     indented first line, which goes on with the item before it. A
-//!     paragraph written as it was read (never edited, or edited back to what
+//!     indented first line, which goes on with the item before it when the
+//!     indent that line holds in the file reaches the column where the item's
+//!     text starts (two after `- `, the width of the number and `. ` after a
+//!     number; a tab counts as four). A paragraph written as it was read (never edited, or edited back to what
 //!     it was) whose source line starts with two or more spaces or a tab,
 //!     directly after edited source text that holds a list-opening line or
 //!     after another such paragraph, may read back as part of that source
@@ -1431,12 +1433,8 @@ enum Item {
 
 /// Whether the item is a list item or source text that starts as a list: the
 /// reader keeps a list that comes straight after a list as source text.
-fn list_shaped(item: &Item) -> bool {
-    // A tab at the start of a line is an indent too (it counts as four
-    // columns). Only a space and a tab are blank to the reader.
-    let indented = |line: &str| {
-        (line.starts_with("  ") || line.starts_with('\t')) && !line.chars().all(is_blank)
-    };
+/// `column` is where the text of the list item before it starts.
+fn list_shaped(item: &Item, column: usize) -> bool {
     match item {
         Item::Exact(shape) => match shape {
             Shape {
@@ -1449,13 +1447,17 @@ fn list_shaped(item: &Item) -> bool {
                 ..
             } => lines
                 .first()
-                .is_some_and(|line| starts_a_list(line) || indented(line)),
+                .is_some_and(|line| starts_a_list(line) || indent_reaches(line, column)),
             _ => false,
         },
         // Source text with a list item in it takes the list after it in, and
         // source text that is indented goes on with the item before it.
         Item::Source { text, .. } => {
-            text.lines().any(starts_a_list) || text.lines().next().is_some_and(indented)
+            text.lines().any(starts_a_list)
+                || text
+                    .lines()
+                    .next()
+                    .is_some_and(|line| indent_reaches(line, column))
         }
     }
 }
@@ -1556,6 +1558,39 @@ fn indent_columns(line: &str) -> usize {
     columns
 }
 
+/// Whether the blanks at the start of `line` reach `column`, with something
+/// but blanks after them: the line goes on with the list item whose text
+/// starts at that column. Only a space and a tab are blank to the reader.
+fn indent_reaches(line: &str, column: usize) -> bool {
+    !line.chars().all(is_blank) && indent_columns(line) >= column
+}
+
+/// The column where the text of a list item starts: two after `- `, the width
+/// of the number and `. ` after a number.
+fn text_column(shape: &Shape) -> Option<usize> {
+    match shape.kind {
+        BlockKind::ListItem {
+            ordered,
+            index,
+            depth: 0,
+        } => Some(if ordered {
+            index.to_string().len() + 2
+        } else {
+            2
+        }),
+        _ => None,
+    }
+}
+
+/// The column where the text of the list starts after `items`, `column` being
+/// where it started before them.
+fn column_after(items: &[Item], column: usize) -> usize {
+    items.iter().fold(column, |column, item| match item {
+        Item::Exact(shape) => text_column(shape).unwrap_or(column),
+        Item::Source { .. } => column,
+    })
+}
+
 /// The column at which the text of the list the last item of `flat` is in
 /// starts: after `- `, or after the number and `. ` of the item of the first
 /// level that opens the nesting. A paragraph indented at least that far goes on
@@ -1564,20 +1599,8 @@ fn item_text_column(flat: &[Item]) -> usize {
     flat.iter()
         .rev()
         .find_map(|item| match item {
-            Item::Exact(Shape {
-                kind:
-                    BlockKind::ListItem {
-                        ordered,
-                        index,
-                        depth: 0,
-                    },
-                ..
-            }) => Some(if *ordered {
-                index.to_string().len() + 2
-            } else {
-                2
-            }),
-            _ => None,
+            Item::Exact(shape) => text_column(shape),
+            Item::Source { .. } => None,
         })
         .unwrap_or(2)
 }
@@ -1660,7 +1683,7 @@ fn expected(blocks: &[Block], read: &[Block]) -> Vec<Item> {
             {
                 file_chunk(blocks, at).filter(|(_, chunk, _)| {
                     (after_list_source && (chunk.starts_with("  ") || chunk.starts_with('\t')))
-                        || (last_is_item && indent_columns(chunk) >= item_text_column(&flat))
+                        || (last_is_item && indent_reaches(chunk, item_text_column(&flat)))
                 })
             } else {
                 None
@@ -1912,6 +1935,7 @@ fn align(
     got: &[Block],
     shapes: &[Shape],
     after_list: bool,
+    column: usize,
     far: &mut Farthest,
 ) -> Option<Needed> {
     let Some(item) = items.first() else {
@@ -1925,12 +1949,19 @@ fn align(
         return None;
     };
     let rest = &items[1..];
-    let after = |count: usize| shapes_list_shaped(&shapes[count - 1]);
+    let after = |count: usize, column: usize| shapes_list_shaped(&shapes[count - 1], column);
     match item {
         Item::Exact(want) => match shapes.first() {
             Some(have) => match compare(want, have) {
                 Ok(needed) => {
-                    if let Some(more) = align(rest, &got[1..], &shapes[1..], after(1), far) {
+                    if let Some(more) = align(
+                        rest,
+                        &got[1..],
+                        &shapes[1..],
+                        after(1, text_column(want).unwrap_or(column)),
+                        text_column(want).unwrap_or(column),
+                        far,
+                    ) {
                         return Some(merged(needed, more));
                     }
                 }
@@ -1944,8 +1975,14 @@ fn align(
         Item::Source { text, closes } => {
             for count in 1..=got.len().min(MOST_BLOCKS_OF_A_SOURCE) {
                 if is_source(text, *closes, &got[..count])
-                    && let Some(more) =
-                        align(rest, &got[count..], &shapes[count..], after(count), far)
+                    && let Some(more) = align(
+                        rest,
+                        &got[count..],
+                        &shapes[count..],
+                        after(count, column),
+                        column,
+                        far,
+                    )
                 {
                     return Some(more);
                 }
@@ -2009,7 +2046,8 @@ fn align(
                             &items[length..],
                             &got[end..],
                             &shapes[end..],
-                            after(end),
+                            after(end, column_after(&items[..length], column)),
+                            column_after(&items[..length], column),
                             far,
                         ) {
                             let mut needed = [false; 6];
@@ -2030,7 +2068,15 @@ fn align(
     // in it, or items right after the source of a list, read as one source
     // text or more, whose characters are those of the run with nothing added
     // but list markers and escapes.
-    let run = items.iter().take_while(|item| list_shaped(item)).count();
+    let mut at_column = column;
+    let run = items
+        .iter()
+        .take_while(|item| {
+            let shaped = list_shaped(item, at_column);
+            at_column = column_after(std::slice::from_ref(*item), at_column);
+            shaped
+        })
+        .count();
     if matches!(item, Item::Source { .. })
         || shapes
             .first()
@@ -2052,7 +2098,8 @@ fn align(
                         &items[length..],
                         &got[count..],
                         &shapes[count..],
-                        after(count),
+                        after(count, column_after(&items[..length], column)),
+                        column_after(&items[..length], column),
                         far,
                     )
                 {
@@ -2110,8 +2157,8 @@ fn only_definitions(text: &str) -> bool {
     count > 0 && alone && text.trim_start().starts_with('[')
 }
 
-fn shapes_list_shaped(shape: &Shape) -> bool {
-    list_shaped(&Item::Exact(shape.clone()))
+fn shapes_list_shaped(shape: &Shape, column: usize) -> bool {
+    list_shaped(&Item::Exact(shape.clone()), column)
 }
 
 /// Whether a block reads back as `want`, and which of the entries 6 to 11 it
@@ -2153,7 +2200,7 @@ fn reads_back(blocks: &[Block], read: &[Block], reloaded: &[Block]) -> Result<()
         left: usize::MAX,
         why: String::new(),
     };
-    match align(&items, reloaded, &shapes, false, &mut far) {
+    match align(&items, reloaded, &shapes, false, 2, &mut far) {
         Some(needed) => {
             for (at, needed) in needed.into_iter().enumerate() {
                 if needed {
@@ -3927,7 +3974,7 @@ fn typed_documents_that_failed_before_stay_fixed() {
 }
 
 /// States of the generator with markers that once failed.
-const FIXED_MARKER_STATES: [u64; 18] = [
+const FIXED_MARKER_STATES: [u64; 19] = [
     15_144_669_403_639_999_766,
     6_854_542_231_919_924_222,
     5_691_588_306_486_901_511,
@@ -3946,6 +3993,7 @@ const FIXED_MARKER_STATES: [u64; 18] = [
     3_800_023_703_728_766_643,
     4_061_679_594_317_897_138,
     10_680_860_266_334_988_624,
+    6_867_134_647_402_808_255,
 ];
 
 #[test]
@@ -4295,6 +4343,54 @@ fn an_indented_paragraph_after_a_list_item_goes_on_with_it_and_nothing_wider() {
     }
 }
 
+/// Source text with an indented first line goes on with the list item before
+/// it when the indent reaches the column where the item's text starts, counted
+/// as the reader counts: a tab goes to the next multiple of four. The model and
+/// the reader agree on the same files.
+#[test]
+fn an_indented_first_line_goes_on_with_the_item_before_it_by_columns() {
+    let source = |text: &str| Item::Source {
+        text: text.to_owned(),
+        closes: false,
+    };
+    // (how the item opens, where its text starts, the indents that go on)
+    let items: [(&str, usize, &[&str]); 3] = [
+        ("- ", 2, &["  ", "   ", " \t", "\t", "\t "]),
+        ("1. ", 3, &["   ", "    ", " \t", "\t"]),
+        ("10. ", 4, &["    ", "     ", " \t", "\t"]),
+    ];
+    let apart = ["", " ", "  ", "   "];
+    for (opening, column, goes_on) in items {
+        let indents = goes_on.iter().map(|indent| (*indent, true)).chain(
+            apart
+                .iter()
+                .filter(|a| a.len() < column)
+                .map(|a| (*a, false)),
+        );
+        for (indent, expected) in indents {
+            let line = format!("{indent}x y");
+            assert_eq!(
+                indent_columns(&line) >= column,
+                expected,
+                "{opening:?} {indent:?}"
+            );
+            assert_eq!(
+                list_shaped(&source(&line), column),
+                expected,
+                "{opening:?} {indent:?}: the model"
+            );
+            // What the reader makes of the file: one source block, or the
+            // item and a paragraph.
+            let doc = SceneDoc::parse(&format!("\n{opening}a\n\n{line}\n")).unwrap();
+            let one = doc.blocks.len() == 1 && doc.blocks[0].kind() == BlockKind::RawPassthrough;
+            assert_eq!(one, expected, "{opening:?} {indent:?}: the reader");
+        }
+    }
+    // A line of blanks only is no indent at all.
+    assert!(!list_shaped(&source("  "), 2));
+    assert!(!list_shaped(&source(" \t"), 2));
+}
+
 /// The reader counts only a space and a tab as blank: a line of two spaces and
 /// a no-break space is content, and goes on with the list item before it as
 /// `  x` does, so the model calls the source text list-shaped.
@@ -4305,10 +4401,10 @@ fn source_text_indented_before_a_no_break_space_goes_on_with_the_item_before_it(
         closes: false,
     };
     for text in ["  x", "  \u{a0}", "\t\u{a0}", "  \u{3000}"] {
-        assert!(list_shaped(&source(text)), "{text:?}");
+        assert!(list_shaped(&source(text), 2), "{text:?}");
     }
     for text in ["  ", "\t ", " \u{a0}", "\u{a0}"] {
-        assert!(!list_shaped(&source(text)), "{text:?}");
+        assert!(!list_shaped(&source(text), 2), "{text:?}");
     }
     // The file the reader makes of it: one source block with the item.
     for text in ["- a\n\n  x\n", "- a\n\n  \u{a0}\n"] {
