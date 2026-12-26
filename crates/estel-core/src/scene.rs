@@ -270,14 +270,12 @@ impl Block {
     /// Replaces the text and the marks. Takes a new revision unless both are
     /// what they were.
     ///
-    /// The escaped markers are carried over by what the two texts share at
-    /// their ends. An escape is kept only when both ways of lining the texts
-    /// up put its `[` in the same place; a doubtful one is dropped. A caller
-    /// that knows what it changed uses `set_text_at`.
+    /// The block keeps no escaped marker: a caller that has an escape to keep
+    /// says what it changed, with `set_text_at`, `set_text_removing` or
+    /// `set_text_with_escapes`. (What calls this holds source text, which has
+    /// no markers, or empties a block.)
     pub fn set_text(&mut self, text: impl Into<String>, marks: Vec<Mark>) {
-        let text = text.into();
-        let escaped = self.carried_by_alignment(&text);
-        self.put(text, marks, escaped);
+        self.put(text.into(), marks, Vec::new());
     }
 
     /// As `set_text`, for an edit that replaced `removed` (offsets of the old
@@ -361,40 +359,6 @@ impl Block {
             self.escaped = escaped;
             self.rev = fresh_revision();
         }
-    }
-
-    fn carried_by_alignment(&self, new: &str) -> Vec<usize> {
-        if self.escaped.is_empty() {
-            return Vec::new();
-        }
-        let (old, new) = (self.text.as_bytes(), new.as_bytes());
-        let shortest = old.len().min(new.len());
-        let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
-        let suffix = old
-            .iter()
-            .rev()
-            .zip(new.iter().rev())
-            .take_while(|(a, b)| a == b)
-            .count();
-        let shift = |offset: usize, prefix: usize, suffix: usize| -> Option<usize> {
-            if offset < prefix {
-                Some(offset)
-            } else if offset >= old.len() - suffix {
-                Some(offset + new.len() - old.len())
-            } else {
-                None
-            }
-        };
-        let (first_prefix, first_suffix) = (prefix, suffix.min(shortest - prefix));
-        let (second_suffix, second_prefix) = (suffix, prefix.min(shortest - suffix));
-        self.escaped
-            .iter()
-            .filter_map(|&offset| {
-                let one = shift(offset, first_prefix, first_suffix)?;
-                let two = shift(offset, second_prefix, second_suffix)?;
-                (one == two && new.get(one) == Some(&b'[')).then_some(one)
-            })
-            .collect()
     }
 
     /// Replaces the marks. Takes a new revision unless they are what they were.
@@ -565,19 +529,9 @@ mod tests {
     }
 
     #[test]
-    fn the_unranged_form_keeps_an_escape_only_when_it_is_sure() {
+    fn the_unranged_form_keeps_no_escape() {
         let mut block = escaped_block("ab [TODO] cd");
         block.set_text("abc [TODO] cd", Vec::new());
-        assert_eq!(block.escaped(), &[4]);
-        let mut block = escaped_block("ab [TODO] cd");
-        block.set_text("ab [TODO] cdx", Vec::new());
-        assert_eq!(block.escaped(), &[3]);
-        // A bracket typed beside the escaped one is a doubtful alignment.
-        let mut block = escaped_block("a [TODO]");
-        block.set_text("a [[TODO]", Vec::new());
-        assert!(block.escaped().is_empty());
-        let mut block = escaped_block("a [TODO] b");
-        block.set_text("a b", Vec::new());
         assert!(block.escaped().is_empty());
     }
 
