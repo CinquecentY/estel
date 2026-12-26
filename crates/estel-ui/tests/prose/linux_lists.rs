@@ -10,10 +10,11 @@
 
 use std::ops::Range;
 
+use estel_core::{Mark, MarkFlags};
 use estel_ui::prose::wrap::{in_visual_order, rows_of, text_to_shape};
 
 use super::common::{Cases, hand_made, listed_backwards};
-use super::generated::check_what_is_drawn;
+use super::generated::{check_piece_strikes, check_what_is_drawn};
 
 /// How narrow and how wide the room of a row is, in the widths the generated
 /// text is laid out in.
@@ -248,4 +249,121 @@ fn a_line_through_a_family_of_emoji_reaches_the_glyphs_that_start_with_a_joiner(
         })
         .collect();
     assert_eq!(strikes, [(0.0, 30.0)], "one line through all three");
+}
+
+/// What the check of strike lines says of every piece of the rows cut from
+/// `glyphs`, with `struck` struck through in the text.
+fn strikes_checked(
+    source: &str,
+    width: f32,
+    glyphs: &[(usize, f32)],
+    lines: &[Range<usize>],
+    struck: Range<usize>,
+    column: f32,
+) -> Result<(), String> {
+    let list = hand_made(source, width, glyphs);
+    let marks = [Mark {
+        range: struck,
+        flags: MarkFlags::STRIKE,
+    }];
+    for row in rows_of(&list, source, lines, column, column) {
+        for piece in &row.pieces {
+            check_piece_strikes(piece, source, row.range.end, &marks)?;
+        }
+    }
+    Ok(())
+}
+
+/// A letter with two accents, as the text system of Linux lists it: both
+/// accents are one glyph of the byte of the letter, at the edge where the
+/// letter ends, and its mark is drawn over the letter from there.
+const ACCENTED: &str = "\u{2066}e\u{301}\u{301}https:/";
+const ACCENTED_GLYPHS: [(usize, f32); 10] = [
+    (0, 0.0),
+    (3, 0.0),
+    (3, 9.5205),
+    (8, 8.9925),
+    (9, 19.899),
+    (10, 26.6145),
+    (11, 33.33),
+    (12, 43.725),
+    (13, 52.107),
+    (14, 57.7665),
+];
+
+/// A family of three, which a line through its first two people strikes
+/// without the third: five glyphs of one byte, listed from the right.
+const FAMILY: &str = "\u{61c}👨\u{200d}👩\u{200d}👧";
+const FAMILY_GLYPHS: [(usize, f32); 6] = [
+    (0, 42.768),
+    (2, 28.512),
+    (2, 28.512),
+    (2, 14.256),
+    (2, 14.256),
+    (2, 0.0),
+];
+
+#[test]
+fn a_line_that_starts_after_an_accent_is_not_laid_over_the_accent() {
+    // The second accent is struck and the letter and the first one are not.
+    // The line starts at the first letter after them, where the accent's own
+    // glyph is listed, but the accent is drawn over the letter before it.
+    for column in [9.0, 90.0, 6000.0] {
+        let checked = strikes_checked(
+            ACCENTED,
+            64.878,
+            &ACCENTED_GLYPHS,
+            &std::iter::once(6..15).collect::<Vec<_>>(),
+            6..15,
+            column,
+        );
+        assert_eq!(checked, Ok(()), "column {column}");
+    }
+}
+
+#[test]
+fn a_line_through_part_of_a_family_of_emoji_is_not_asked_to_reach_the_rest() {
+    // The first person and the joiner after it are struck, the rest of the
+    // family is not: the line lies over two of the five glyphs.
+    for column in [9.0, 90.0, 6000.0] {
+        let checked = strikes_checked(
+            FAMILY,
+            42.768,
+            &FAMILY_GLYPHS,
+            &std::iter::once(0..9).collect::<Vec<_>>(),
+            0..9,
+            column,
+        );
+        assert_eq!(checked, Ok(()), "column {column}");
+    }
+}
+
+#[test]
+fn a_family_of_emoji_that_is_struck_whole_has_to_have_a_line_over_every_glyph() {
+    // The glyphs are those of the family struck in part, but every byte is
+    // struck and no line is given: the check sees what is missing.
+    let checked = strikes_checked(FAMILY, 42.768, &FAMILY_GLYPHS, &[], 0..FAMILY.len(), 6000.0);
+    assert!(
+        checked.is_err_and(|why| why.contains("has no line over it")),
+        "a struck cluster with no line"
+    );
+}
+
+#[test]
+fn a_line_over_a_word_that_is_not_struck_is_seen_next_to_an_accent() {
+    // Nothing is struck, but a line is given over the word after the accents.
+    let checked = strikes_checked(
+        ACCENTED,
+        64.878,
+        &ACCENTED_GLYPHS,
+        &std::iter::once(8..15).collect::<Vec<_>>(),
+        0..0,
+        6000.0,
+    );
+    assert!(
+        checked
+            .as_ref()
+            .is_err_and(|why| why.contains("which is not struck")),
+        "a line over a word that is not struck: {checked:?}"
+    );
 }
