@@ -2000,9 +2000,9 @@ fn a_note_that_grows_a_line_when_it_collapses_keeps_the_last_row_where_it_was() 
         &mut page,
         &" with a good many more words than one line holds here".repeat(2),
     );
-    // The source of the marker wraps; the caret is on its last row, which
-    // holds the words after the marker.
-    let before = last_text_y(&page, "in it");
+    // The source of the marker wraps; the caret is on the last row of the
+    // screen, and the row of the line stays where the caret was drawn.
+    let before = page.rows().last().expect("rows").1;
     key(&mut page, "escape");
     assert!(!editing(&page));
     assert!(lift(&page) > 14.0);

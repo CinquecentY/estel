@@ -341,6 +341,9 @@ pub struct ProseView {
     /// drawn for.
     pub(super) lifted: bool,
     last_lifted: Option<bool>,
+    /// The place of the caret as the last frame drew it, which is the row
+    /// the writer was reading when a key moved the caret or left a marker.
+    last_caret: Option<Pos>,
     /// Where the caret was when the window was last told, so it is told when
     /// it moves.
     reported_caret: Option<Selection<super::place::Place>>,
@@ -407,6 +410,7 @@ impl ProseView {
             notes: RefCell::new(NoteCache::default()),
             lifted: false,
             last_lifted: None,
+            last_caret: None,
             reported_caret: None,
             _subscriptions: vec![watch],
         }
@@ -641,12 +645,17 @@ impl ProseView {
             .caret
             .selection
             .and_then(|selection| pos_of(session, self.page.slots(), &selection.head));
+        // The row to keep is the one the last frame drew the caret on: a key
+        // can put the caret on a row of the old layout that the writer was
+        // not reading (the end of a marker that closes is on its last row
+        // when it was open, and on the row of the pin when it is not).
+        let drawn_caret = std::mem::replace(&mut self.last_caret, caret_at);
         // While rows are lifted, or were, a row that gains or loses its lift
         // moves the text under it: the row the writer is looking at is kept
         // for that too.
         let watch_lift = lifted || self.last_lifted == Some(true);
         let kept_row = if changed || watch_lift {
-            RowPlace::of(&self.page, &self.laid, caret_at, pane_height)
+            RowPlace::of(&self.page, &self.laid, drawn_caret, pane_height)
         } else {
             None
         };
