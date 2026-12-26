@@ -38,7 +38,19 @@
 //!     directly after edited source text that holds a list-opening line or
 //!     after another such paragraph, may read back as part of that source
 //!     text; bytes stable, every non-blank
-//!     character kept. A paragraph, heading or quote written as it was read
+//!     character kept. An indented paragraph written as it was read (never
+//!     edited, or edited back to what it was) directly after a list item, with
+//!     nothing but empty blocks between, goes on with that item when the
+//!     indent its source line holds in the file reaches the column where the
+//!     item's text starts (two after `- `, the width of the number and `. `
+//!     after a number; a tab counts as four): the item, that paragraph, a
+//!     further paragraph indented alike and the items after them in the list
+//!     may then read back as one block of source text, where this entry
+//!     already lets list items next to list-shaped source text do so; bytes
+//!     stable, every non-blank character kept. A paragraph with less indent
+//!     (one space, or two after `1. `) stays a paragraph, and a typed or
+//!     changed paragraph, a heading and a quote never fall under it. A
+//!     paragraph, heading or quote written as it was read
 //!     (never edited, or edited back to what it was) that holds `[` may read
 //!     back as source text when a definition in another block makes a
 //!     bracketed word of it a link, the writer having written it as it was
@@ -118,7 +130,7 @@
 //! A list item that loses a mark is written the way the marks it keeps are
 //! written, so that it reads back as an item and writing it again gives the
 //! same text; the model never excuses a list item that reads back as source
-//! text.
+//! text, but for the cases entry 10 names.
 //!
 //! Source text that was not edited keeps every byte of it: after an edit in
 //! one block and a save, every other block of a document read from source text
@@ -1434,28 +1446,37 @@ fn is_as_read(read: &[Block], block: &Block) -> bool {
 }
 
 /// The file `blocks` are written to, and the bytes it holds for block `at`:
-/// the chunk the file loses when the block is taken out (a paragraph, heading
-/// or quote is one chunk), with where it stands in the file. What the writer
-/// wrote for the block alone is not asked.
+/// the lines the file loses when the block is taken out, without the blank
+/// lines around them (a paragraph, heading or quote is one chunk, and stays
+/// one when the lines next to it change because it is gone), with where it
+/// stands in the file. What the writer wrote for the block alone is not asked.
 fn file_chunk(blocks: &[Block], at: usize) -> Option<(String, String, std::ops::Range<usize>)> {
     let mut without = blocks.to_vec();
     without.remove(at);
     let (file, rest) = (written(blocks), written(&without));
     let file = file.trim_matches('\n').to_owned();
-    let chunks = |text: &str| -> Vec<String> {
-        text.trim_matches('\n')
-            .split("\n\n")
-            .map(str::to_owned)
-            .collect()
-    };
-    let (all, rest) = (chunks(&file), chunks(&rest));
-    let index = all
+    let rest = rest.trim_matches('\n').to_owned();
+    let (all, other): (Vec<&str>, Vec<&str>) =
+        (file.split('\n').collect(), rest.split('\n').collect());
+    let first = all.iter().zip(&other).take_while(|(a, b)| a == b).count();
+    let last = all[first..]
         .iter()
-        .zip(&rest)
-        .position(|(a, b)| a != b)
-        .unwrap_or(rest.len());
-    let chunk = all.get(index)?.clone();
-    let from: usize = all[..index].iter().map(|chunk| chunk.len() + 2).sum();
+        .rev()
+        .zip(other[first..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let mut lines = first..all.len() - last;
+    while lines.start < lines.end && all[lines.start].is_empty() {
+        lines.start += 1;
+    }
+    while lines.start < lines.end && all[lines.end - 1].is_empty() {
+        lines.end -= 1;
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    let chunk = all[lines.clone()].join("\n");
+    let from: usize = all[..lines.start].iter().map(|line| line.len() + 1).sum();
     let range = from..from + chunk.len();
     Some((file, chunk, range))
 }
@@ -1480,6 +1501,46 @@ fn reader_finds_a_link_in(blocks: &[Block], at: usize) -> bool {
                 && estel_core::marker::plain_source(&file[at.clone()]);
             !marker && range.start <= at.start && at.end <= range.end
         })
+}
+
+/// How many columns the blanks at the start of `line` take (a tab goes to the
+/// next multiple of four).
+fn indent_columns(line: &str) -> usize {
+    let mut columns = 0;
+    for ch in line.chars() {
+        match ch {
+            ' ' => columns += 1,
+            '\t' => columns = (columns / 4 + 1) * 4,
+            _ => break,
+        }
+    }
+    columns
+}
+
+/// The column at which the text of the list the last item of `flat` is in
+/// starts: after `- `, or after the number and `. ` of the item of the first
+/// level that opens the nesting. A paragraph indented at least that far goes on
+/// with the list.
+fn item_text_column(flat: &[Item]) -> usize {
+    flat.iter()
+        .rev()
+        .find_map(|item| match item {
+            Item::Exact(Shape {
+                kind:
+                    BlockKind::ListItem {
+                        ordered,
+                        index,
+                        depth: 0,
+                    },
+                ..
+            }) => Some(if *ordered {
+                index.to_string().len() + 2
+            } else {
+                2
+            }),
+            _ => None,
+        })
+        .unwrap_or(2)
 }
 
 /// The blocks a reload must give for `blocks`, which were read as `read`:
@@ -1560,7 +1621,7 @@ fn expected(blocks: &[Block], read: &[Block]) -> Vec<Item> {
             {
                 file_chunk(blocks, at).filter(|(_, chunk, _)| {
                     (after_list_source && (chunk.starts_with("  ") || chunk.starts_with('\t')))
-                        || (last_is_item && chunk.starts_with([' ', '\t']))
+                        || (last_is_item && indent_columns(chunk) >= item_text_column(&flat))
                 })
             } else {
                 None
@@ -3786,7 +3847,7 @@ fn wide_documents_that_failed_before_stay_fixed() {
 }
 
 /// States of the generator with the keys that type and paste that once failed.
-const FIXED_TYPED_STATES: [u64; 14] = [
+const FIXED_TYPED_STATES: [u64; 15] = [
     12_521_987_249_085_323_589,
     682_119_306_940_301_380,
     590_178_107_814_918_593,
@@ -3801,6 +3862,7 @@ const FIXED_TYPED_STATES: [u64; 14] = [
     9_422_662_600_290_542_507,
     5_232_526_018_996_900_196,
     10_970_207_862_361_400_826,
+    5_628_846_146_026_546_305,
 ];
 
 #[test]
@@ -4037,6 +4099,151 @@ fn an_indented_paragraph_after_edited_list_source_is_excused_and_nothing_wider()
     back_again.set_text(indented.text(), indented.marks().to_vec());
     assert!(back_again.rev() > 0);
     assert!(second_is_source(&[edited_source(list_source), back_again]));
+}
+
+/// A paragraph written as it was read, indented to where the text of the item
+/// before it starts, goes on with that item: the item, the paragraph and the
+/// items after them in the list may read back as one block of source text. The
+/// task item after them is not needed for it, and nothing wider is excused.
+#[test]
+fn an_indented_paragraph_after_a_list_item_goes_on_with_it_and_nothing_wider() {
+    let item = |ordered: bool, index: u64, text: &str| {
+        Block::created(
+            BlockId(7_001 + index),
+            BlockKind::ListItem {
+                ordered,
+                index,
+                depth: 0,
+            },
+            text.to_owned(),
+            Vec::new(),
+        )
+    };
+    let unedited = |file: &str| SceneDoc::parse(file).unwrap().blocks.remove(0);
+    let reads_as_source = |blocks: &[Block], read: &[Block]| -> bool {
+        let file = written(blocks);
+        let back = SceneDoc::parse(&file).unwrap().blocks;
+        let merged = back
+            .iter()
+            .any(|block| block.kind() == BlockKind::RawPassthrough);
+        if merged {
+            assert!(reads_back(blocks, read, &back).is_ok(), "{file:?}");
+            assert_eq!(written(&back), file, "a second save");
+        } else {
+            assert!(reads_back(blocks, read, &back).is_ok(), "{file:?}");
+        }
+        merged
+    };
+    let indented = unedited("  indented after a list\n");
+    let read = [indented.clone()];
+    assert_eq!(indented.rev(), 0);
+
+    // The item and the paragraph alone, then with the items after them, task
+    // items among them: the same.
+    let first = item(false, 0, "item");
+    let task = item(false, 0, "[ ] task");
+    let nested = Block::created(
+        BlockId(7_900),
+        BlockKind::ListItem {
+            ordered: false,
+            index: 0,
+            depth: 1,
+        },
+        "nested".to_owned(),
+        Vec::new(),
+    );
+    for blocks in [
+        vec![first.clone(), indented.clone()],
+        vec![first.clone(), indented.clone(), task.clone()],
+        vec![first.clone(), indented.clone(), item(false, 0, "next")],
+        vec![first.clone(), nested.clone(), indented.clone()],
+    ] {
+        assert!(
+            expected(&blocks, &read)
+                .iter()
+                .any(|item| matches!(item, Item::Source { .. })),
+            "{blocks:?}"
+        );
+        assert!(reads_as_source(&blocks, &read), "{blocks:?}");
+    }
+    // A second paragraph indented as well goes on with them.
+    let second = unedited("  second indented\n");
+    let two = [indented.clone(), second.clone()];
+    let blocks = [first.clone(), indented.clone(), second.clone()];
+    assert!(reads_as_source(&blocks, &two));
+
+    // An ordered item: the paragraph goes on from the column its text starts
+    // in (three after `1. `), not before.
+    let three = unedited("   three\n");
+    let two_spaces = unedited("  two\n");
+    let ordered = item(true, 1, "item");
+    assert!(reads_as_source(
+        &[ordered.clone(), three.clone()],
+        std::slice::from_ref(&three)
+    ));
+    assert!(!reads_as_source(
+        &[ordered.clone(), two_spaces.clone()],
+        std::slice::from_ref(&two_spaces)
+    ));
+    assert!(matches!(
+        expected(&[ordered.clone(), two_spaces.clone()], &[two_spaces])[1],
+        Item::Exact(_)
+    ));
+
+    // Nothing wider.
+    let not_excused = |blocks: &[Block], read: &[Block]| {
+        assert!(
+            matches!(expected(blocks, read).get(1), Some(Item::Exact(_))),
+            "{blocks:?}"
+        );
+    };
+    // One space is not an indent that goes on with a bullet item.
+    let one_space = unedited(" indented after a list\n");
+    assert!(!reads_as_source(
+        &[first.clone(), one_space.clone()],
+        std::slice::from_ref(&one_space)
+    ));
+    not_excused(
+        &[first.clone(), one_space.clone()],
+        std::slice::from_ref(&one_space),
+    );
+    // A paragraph that is not indented stays a paragraph.
+    let flush = unedited("flush after a list\n");
+    assert!(!reads_as_source(
+        &[first.clone(), flush.clone(), task.clone()],
+        std::slice::from_ref(&flush)
+    ));
+    // A paragraph that was typed or edited never falls under it, whatever it
+    // starts with.
+    for text in ["indented after a list", "  indented after a list"] {
+        let typed = Block::created(
+            BlockId(9_002),
+            BlockKind::Paragraph,
+            text.to_owned(),
+            Vec::new(),
+        );
+        not_excused(&[first.clone(), typed], &read);
+    }
+    // Read, edited and edited back to what it was: excused, as the writer
+    // keeps its source bytes.
+    let mut back_again = indented.clone();
+    back_again.set_text("changed", Vec::new());
+    back_again.set_text(indented.text(), indented.marks().to_vec());
+    assert!(back_again.rev() > 0);
+    assert!(matches!(
+        expected(&[first.clone(), back_again], &read).get(1),
+        Some(Item::Source { .. })
+    ));
+    // A heading, a quote and a list item after the item are not excused.
+    for kind in [BlockKind::Heading(1), BlockKind::Blockquote] {
+        let other = Block::created(
+            BlockId(9_003),
+            kind,
+            "indented after a list".to_owned(),
+            Vec::new(),
+        );
+        not_excused(&[first.clone(), other], &read);
+    }
 }
 
 /// The reader counts only a space and a tab as blank: a line of two spaces and
