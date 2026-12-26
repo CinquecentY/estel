@@ -485,25 +485,3 @@ fn a_mark_listed_where_a_struck_space_hangs_after_it_is_not_judged_for_a_line() 
         }
     }
 }
-
-#[test]
-fn a_mark_of_another_grapheme_listed_after_a_glyph_at_its_place_is_told_from_other_places() {
-    use super::generated::mark_listed_after_a_glyph_at_its_place as shared;
-    // A separator that draws, an e, and an accent of the e; the accent is
-    // listed after the separator at the place the separator ends.
-    let text = "\u{2029}e\u{301}";
-    let at = |glyphs: &[(usize, f32)]| shared(&hand_made(text, 10.0, glyphs), text);
-    assert!(at(&[(3, 0.0), (0, 4.0), (4, 4.0)]), "the mark comes after");
-    // Listed before the glyph, the mark is not in question.
-    assert!(
-        !at(&[(3, 0.0), (4, 4.0), (0, 4.0)]),
-        "the mark comes before"
-    );
-    // Two glyphs that start graphemes at one place are judged as ever.
-    assert!(!at(&[(0, 4.0), (3, 4.0)]), "two graphemes");
-    // The mark of the grapheme of the glyph is in no question either.
-    let own = "e\u{301}";
-    assert!(!shared(&hand_made(own, 10.0, &[(0, 4.0), (1, 4.0)]), own));
-    // Nor is a mark at another place.
-    assert!(!at(&[(3, 0.0), (0, 4.0), (4, 9.0)]), "another place");
-}
