@@ -2763,18 +2763,16 @@ fn an_indented_paragraph_after_edited_list_source_is_excused_and_nothing_wider()
             Vec::new(),
         )
     };
-    let typed = |kind: BlockKind, text: &str| {
-        Block::created(BlockId(2), kind, text.to_owned(), Vec::new())
-    };
+    let typed =
+        |kind: BlockKind, text: &str| Block::created(BlockId(2), kind, text.to_owned(), Vec::new());
     let unedited = |file: &str| SceneDoc::parse(file).unwrap().blocks.remove(0);
     let list_source = "| a | b |\n|---|---|\n| 1 | 2 |\n+ a\nb\nc";
     let indented = unedited("  indented after a list\n");
     assert_eq!(indented.rev(), 0);
     assert_eq!(indented.kind(), BlockKind::Paragraph);
 
-    let second_is_source = |blocks: &[Block]| {
-        matches!(expected(blocks).get(1), Some(Item::Source { .. }))
-    };
+    let second_is_source =
+        |blocks: &[Block]| matches!(expected(blocks).get(1), Some(Item::Source { .. }));
     // The class: it is excused, and the file reads back as one source block
     // with the paragraph in it, and writes the same bytes again.
     let blocks = [edited_source(list_source), indented.clone()];
@@ -2784,7 +2782,10 @@ fn an_indented_paragraph_after_edited_list_source_is_excused_and_nothing_wider()
     // (a blank line goes between the table and the list the source holds.)
     assert_eq!(back.len(), 2, "{file:?}");
     assert_eq!(back[1].kind(), BlockKind::RawPassthrough);
-    assert!(back[1].text().ends_with("  indented after a list"), "{file:?}");
+    assert!(
+        back[1].text().ends_with("  indented after a list"),
+        "{file:?}"
+    );
     assert!(reads_back(&blocks, &back).is_ok(), "{file:?}");
     assert_eq!(written(&back), file);
     // Nothing wider: each of these is an exact block, and the merged read-back
@@ -2821,7 +2822,10 @@ fn an_indented_paragraph_after_edited_list_source_is_excused_and_nothing_wider()
         edited_source(list_source),
     );
     // Edited source text with no list-opening line.
-    refused(indented.clone(), edited_source("| a | b |\n|---|---|\n| 1 | 2 |"));
+    refused(
+        indented.clone(),
+        edited_source("| a | b |\n|---|---|\n| 1 | 2 |"),
+    );
     // Source text that was not edited.
     let plain = unedited("+ a\nb\nc\n");
     assert_eq!(plain.rev(), 0);

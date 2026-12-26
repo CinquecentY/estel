@@ -1335,7 +1335,10 @@ mod tests {
                 .iter()
                 .map(|m| (m.range.start + at..m.range.end + at, m.flags)),
         );
-        (block(&format!("{} {}", heavy.text(), tail.text()), &marks), at)
+        (
+            block(&format!("{} {}", heavy.text(), tail.text()), &marks),
+            at,
+        )
     }
 
     #[test]
