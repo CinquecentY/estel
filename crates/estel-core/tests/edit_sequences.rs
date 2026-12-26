@@ -41,27 +41,44 @@
 //! 11. inside a word, a mark is lost on a run when no order of the marks' own
 //!     delimiters, each written once where its mark starts and once where it
 //!     ends, reads back with it; the run's other marks stay. The writer does
-//!     not write longer runs of delimiters to force a mark through. The test
-//!     does not trust the writer: for every run that lost a mark it tries each
-//!     order of those delimiters through the real reader, with every backslash
-//!     the writer puts in front of a character followed, and fails if one of
-//!     them carries the marks, or if a run needs more orders than it tries
-//!     (the test never passes a loss untried). Where two marks cannot both
-//!     stay, the writer keeps the choice that takes a mark from the fewest
-//!     characters (a tie goes to the strike first, then the italic, then the
-//!     bold), and the test asks the same: no lost flag can be put back, nor
-//!     put back in exchange for a flag kept on fewer characters, and be
-//!     carried. A word with so many differently marked pieces that the writer
-//!     stops searching is written with the best choice found by then; the text
-//!     is always whole. The test demands the best only for a block whose rows
-//!     of touching marks carry at most 12 flags each (the writer was seen to
-//!     stop searching in a row of 16, and not in any row of 12 that the
-//!     generator made) and whose orders it can try in full (500,000). For a
-//!     longer row it asks only that the text is whole and that no flag appears
-//!     that was not set; for a block with more orders than it can try it fails
-//!     the run with that said. The generator makes a long row now and then
-//!     (one document in 50,000), and has not made a block with more orders
-//!     than that.
+//!     not write longer runs of delimiters to force a mark through. A run of
+//!     touching marks is a stretch of characters that carry marks with no
+//!     unmarked character and no line break between them: it ends at the first
+//!     character no mark covers (a space too) and at every line break, which
+//!     is where the writer splits. The writer fits each run of touching marks
+//!     on its own, after the runs before it. A mark that would read back only
+//!     together with the delimiters of another run, a later one or one across
+//!     a space or a line break, is lost on that run; the run's other marks
+//!     stay. The test does not trust the writer: for every run that lost a
+//!     mark it tries each order of that run's own delimiters, each written
+//!     once where its mark starts and once where it ends, put in the line the
+//!     writer wrote in place of what it wrote for the run with every other
+//!     run left as written, through the real reader, with every backslash the
+//!     writer puts in front of a character followed. It fails if one of them
+//!     carries all the run's marks without changing what any other run reads
+//!     as, or if a run needs more orders than it tries (the test never passes
+//!     a loss untried); it does not try orders across runs, and finds the runs
+//!     itself from the block's marks, never from the writer. Where two marks
+//!     of a run cannot both stay, the writer keeps the choice that takes a
+//!     mark from the fewest characters (a tie goes to the strike first, then
+//!     the italic, then the bold), and the test asks the same: no lost flag
+//!     can be put back, nor put back in exchange for a flag kept on fewer
+//!     characters, and be carried by the run's own delimiters. A word with so
+//!     many differently marked pieces that the writer stops searching is
+//!     written with the best choice found by then; the text is always whole.
+//!     The test demands the best only for a block whose runs carry at most 12
+//!     flags each (the writer was seen to stop searching in a row of 16, and
+//!     not in any row of 12 that the generator made) and whose orders it can
+//!     try in full (500,000). For a longer run it asks only that the text is
+//!     whole and that no flag appears that was not set; for a block with more
+//!     orders than it can try it fails the run with that said. The generator
+//!     makes a long run now and then (one document in 50,000), and has not
+//!     made a block with more orders than that.
+//!
+//! A list item that loses a mark is written the way the marks it keeps are
+//! written, so that it reads back as an item and writing it again gives the
+//! same text; the model never excuses a list item that reads back as source
+//! text.
 //!
 //! Source text that was not edited keeps every byte of it: after an edit in
 //! one block and a save, every other block of a document read from source text
@@ -92,9 +109,15 @@ use estel_core::{Block, BlockId, BlockKind, MarkFlags, SceneDoc, grapheme_starts
 /// How many documents needed each of the entries 6 to 11.
 static NEEDED: [AtomicUsize; 6] = [const { AtomicUsize::new(0) }; 6];
 
+/// How many documents needed the clause of entry 11 about marks that only
+/// the delimiters of several runs together could carry.
+static NEEDED_ACROSS: AtomicUsize = AtomicUsize::new(0);
+
 thread_local! {
     /// The entries the document in hand needed, 6 to 11.
     static USED: Cell<[bool; 6]> = const { Cell::new([false; 6]) };
+    /// Whether the document in hand needed that clause of entry 11.
+    static ACROSS: Cell<bool> = const { Cell::new(false) };
 }
 
 fn used(entry: usize) {
@@ -1989,33 +2012,333 @@ fn some_order_carries(block: &Block, emit: &[u8], want: &[Option<u8>]) -> Result
     Ok(false)
 }
 
-/// The most flags in one row of marks that touch.
-fn most_flags_in_a_row(block: &Block) -> usize {
-    let mut most = 0;
-    let mut row = 0;
-    let mut end = None;
-    for mark in block.marks() {
-        if end != Some(mark.range.start) {
-            row = 0;
+/// The runs of a block, as character ranges: a run is a stretch of characters
+/// that carry marks with no unmarked character and no line break between
+/// them. The writer fits each run on its own, after the runs before it; a run
+/// ends at the first character no mark covers and at every line break (a mark
+/// that crosses a line break is written on each line). Found here from the
+/// block's marks, not from the writer.
+fn runs_of(block: &Block) -> Vec<std::ops::Range<usize>> {
+    let covered: Vec<bool> = block
+        .text()
+        .char_indices()
+        .map(|(at, ch)| {
+            ch != '\n'
+                && block
+                    .marks()
+                    .iter()
+                    .any(|mark| mark.range.start <= at && at < mark.range.end)
+        })
+        .collect();
+    let mut runs = Vec::new();
+    let mut start = None;
+    for (at, covered) in covered.iter().enumerate() {
+        match (covered, start) {
+            (true, None) => start = Some(at),
+            (false, Some(from)) => {
+                runs.push(from..at);
+                start = None;
+            }
+            _ => {}
         }
-        row += [MarkFlags::BOLD, MarkFlags::ITALIC, MarkFlags::STRIKE]
-            .iter()
-            .filter(|flag| mark.flags.contains(**flag))
-            .count();
-        most = most.max(row);
-        end = Some(mark.range.end);
     }
-    most
+    if let Some(from) = start {
+        runs.push(from..covered.len());
+    }
+    runs
 }
 
-/// The most flags in a row of marks that touch for which the writer is asked
-/// for the best way: it was seen to stop searching in a row of 16 flags, and
-/// not in any row of 12 that the generator made.
+/// The most flags the marks over one run carry together.
+fn most_flags_in_a_run(block: &Block) -> usize {
+    let text = block.text();
+    let starts: Vec<usize> = text.char_indices().map(|(at, _)| at).collect();
+    runs_of(block)
+        .iter()
+        .map(|run| {
+            let from = starts[run.start];
+            let to = starts.get(run.end).copied().unwrap_or(text.len());
+            block
+                .marks()
+                .iter()
+                .filter(|mark| mark.range.start < to && from < mark.range.end)
+                .map(|mark| usize::try_from(flags_bits(mark.flags).count_ones()).unwrap_or(0))
+                .sum()
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// The most flags in one run for which the writer is asked for the best way:
+/// it was seen to stop searching in a row of 16 flags, and not in any row of
+/// 12 that the generator made.
 const MOST_FLAGS_IN_A_ROW_ASKED: usize = 12;
 
-/// Whether a reload lost marks where no order of delimiters could have kept
-/// them: the writer lost them, and not one more than it had to (difference 11).
-/// `Err` when the blocks cannot be tried.
+/// The block as the writer writes it, with where each character of the block
+/// is in the text: the first line's prefix and what follows a line break are
+/// not the block's, and nor are the delimiters.
+struct Written {
+    line: String,
+    /// For each character of the block, where it starts in `line` (after the
+    /// delimiters in front of it and the backslash that escapes it) and ends.
+    places: Vec<(usize, usize)>,
+    /// For each character, where what stands in front of it starts: the
+    /// delimiters that open a run are there.
+    before: Vec<usize>,
+    /// Where the text of the block ends in `line`.
+    end: usize,
+}
+
+fn written_places(block: &Block) -> Result<Written, String> {
+    let kind = match block.kind() {
+        BlockKind::ListItem { ordered, index, .. } => BlockKind::ListItem {
+            ordered,
+            index,
+            depth: 0,
+        },
+        other => other,
+    };
+    let own = Block::created(
+        BlockId(0),
+        kind,
+        block.text().to_owned(),
+        block.marks().to_vec(),
+    );
+    let line = written(&[own]).trim_end_matches('\n').to_owned();
+    let prefix = match kind {
+        BlockKind::Heading(level) => format!("{} ", "#".repeat(usize::from(level))),
+        BlockKind::Blockquote => "> ".to_owned(),
+        BlockKind::ListItem {
+            ordered: true,
+            index,
+            ..
+        } => format!("{index}. "),
+        BlockKind::ListItem { .. } => "- ".to_owned(),
+        _ => String::new(),
+    };
+    let continuation = match kind {
+        BlockKind::Blockquote => "> ".to_owned(),
+        BlockKind::ListItem { .. } => " ".repeat(prefix.len()),
+        _ => String::new(),
+    };
+    if !line.starts_with(&prefix) {
+        return Err(format!("the line prefix {prefix:?} is not in {line:?}"));
+    }
+    let chars: Vec<char> = line.chars().collect();
+    let offsets: Vec<usize> = line.char_indices().map(|(at, _)| at).collect();
+    let at_char = |index: usize| offsets.get(index).copied().unwrap_or(line.len());
+    let mut index = prefix.chars().count();
+    let mut places = Vec::new();
+    let mut before = Vec::new();
+    let mut text = block.text().chars().peekable();
+    let mut previous = ' ';
+    while let Some(ch) = text.next() {
+        let after = text.peek().copied();
+        before.push(at_char(index));
+        // Delimiters in front of the character, and a backslash the writer
+        // puts in front of a delimiter that a backslash of the text would
+        // escape.
+        loop {
+            match chars.get(index) {
+                Some('*' | '~') => index += 1,
+                Some('\\')
+                    if previous == '\\'
+                        && matches!(chars.get(index + 1), Some('*' | '~'))
+                        && chars.get(index + 1) != Some(&ch) =>
+                {
+                    index += 1;
+                }
+                _ => break,
+            }
+        }
+        let start = at_char(index);
+        let escaped = chars.get(index) == Some(&'\\')
+            && chars.get(index + 1) == Some(&ch)
+            && !is_blank(ch)
+            && (ch != '\\' || after.is_none_or(|next| next == '\n' || next.is_ascii_punctuation()));
+        if escaped {
+            index += 1;
+        }
+        if chars.get(index) == Some(&ch) {
+            index += 1;
+            let end = at_char(index);
+            places.push((start, end));
+            previous = ch;
+            if ch == '\n' {
+                let rest = &line[end..];
+                if !continuation.is_empty() && rest.starts_with(&continuation) {
+                    index += continuation.chars().count();
+                }
+            }
+        } else if is_blank(ch) || ch == '\n' {
+            // Blanks at the edges of a line are not written.
+            places.push((start, start));
+            previous = ch;
+        } else {
+            return Err(format!("{ch:?} of {:?} is not in {line:?}", block.text()));
+        }
+    }
+    // Delimiters that close the last run stand after the last character.
+    let end = line.len();
+    Ok(Written {
+        line,
+        places,
+        before,
+        end,
+    })
+}
+
+/// What a reader makes of a line, as the flags of each character that is not
+/// whitespace, when it is read as the block it is written as; `None` when it
+/// is not read as one block of the same kind and text.
+fn flags_read(block: &Block, line: &str) -> Option<Vec<u8>> {
+    let doc = SceneDoc::parse(&format!("\n{line}\n")).ok()?;
+    let [read] = doc.blocks.as_slice() else {
+        return None;
+    };
+    if std::mem::discriminant(&read.kind()) != std::mem::discriminant(&block.kind()) {
+        return None;
+    }
+    let got = shape(read);
+    let chars = block.text().chars().filter(|c| !c.is_whitespace());
+    if got.marks.len() != chars.clone().count() || got.marks.iter().map(|m| m.0).ne(chars) {
+        return None;
+    }
+    Some(got.marks.iter().map(|m| m.1).collect())
+}
+
+/// What a run is asked: the block, where it stands in what the writer wrote,
+/// the run, and what is wanted of a reader.
+struct Asked<'a> {
+    block: &'a Block,
+    written: &'a Written,
+    run: std::ops::Range<usize>,
+    /// The flags of the solid characters after the reload of the writer's file:
+    /// every other run must read as this.
+    reload: &'a [u8],
+    /// For each solid character, what the reader must give; none where
+    /// nothing is asked of it (difference 6).
+    check: &'a [Option<u8>],
+}
+
+/// Whether some order of the delimiters of this run alone, each written once
+/// where its mark starts and once where it ends, put in the line the writer
+/// wrote in place of what the writer wrote for this run, with every other run
+/// left as written, reads back with the flags `emit` has on the run and with
+/// no other run read as anything else than the reload of the writer's file.
+fn run_carries(asked: &Asked, emit: &[u8]) -> Result<bool, String> {
+    let Asked {
+        block,
+        written,
+        run,
+        reload,
+        check,
+    } = asked;
+    let flags = flags_of_chars(block, emit);
+    let chars: Vec<char> = block.text().chars().collect();
+    let solid_before = chars[..run.start]
+        .iter()
+        .filter(|c| !c.is_whitespace())
+        .count();
+    let solid_in = chars[run.clone()]
+        .iter()
+        .filter(|c| !c.is_whitespace())
+        .count();
+    // Pieces of characters with the same flags.
+    let mut pieces: Vec<(usize, usize, u8)> = Vec::new();
+    for at in run.clone() {
+        match pieces.last_mut() {
+            Some(last) if last.2 == flags[at] => last.1 = at + 1,
+            _ => pieces.push((at, at + 1, flags[at])),
+        }
+    }
+    let many: Vec<usize> = pieces
+        .iter()
+        .enumerate()
+        .filter(|(_, piece)| piece.2.count_ones() > 1)
+        .map(|(at, _)| at)
+        .collect();
+    let choices: Vec<Vec<Vec<&'static str>>> = many
+        .iter()
+        .map(|&at| {
+            let names: Vec<&'static str> = BITS
+                .iter()
+                .filter(|(bit, _)| pieces[at].2 & bit != 0)
+                .map(|(_, name)| *name)
+                .collect();
+            permutations(&names)
+        })
+        .collect();
+    let total: usize = choices.iter().map(Vec::len).product();
+    if total > MOST_ORDERS_TRIED {
+        return Err(format!(
+            "{total} orders of delimiters are more than the test tries; the generator must not make this"
+        ));
+    }
+    let first = run.start;
+    let last = run.end - 1;
+    let from = written.before[first];
+    let to = written.places.get(last + 1).map_or(written.end, |p| p.0);
+    for mut combo in 0..total {
+        let mut order_of: Vec<Option<&Vec<&'static str>>> = vec![None; pieces.len()];
+        for (slot, options) in many.iter().zip(&choices) {
+            order_of[*slot] = Some(&options[combo % options.len()]);
+            combo /= options.len();
+        }
+        let mut made = String::new();
+        let mut open: Vec<&'static str> = Vec::new();
+        for (index, (a, b, flag)) in pieces.iter().enumerate() {
+            let wanted: Vec<&'static str> = match order_of[index] {
+                Some(order) => order.clone(),
+                None => BITS
+                    .iter()
+                    .filter(|(bit, _)| flag & bit != 0)
+                    .map(|(_, name)| *name)
+                    .collect(),
+            };
+            let kept = open.iter().zip(&wanted).take_while(|(x, y)| x == y).count();
+            for name in open.drain(kept..).rev() {
+                made.push_str(name);
+            }
+            for name in &wanted[kept..] {
+                made.push_str(name);
+                open.push(name);
+            }
+            // The text of the characters, with the backslashes the writer put
+            // in front of them.
+            for place in &written.places[*a..*b] {
+                made.push_str(&written.line[place.0..place.1]);
+            }
+        }
+        for name in open.drain(..).rev() {
+            made.push_str(name);
+        }
+        let line = format!("{}{made}{}", &written.line[..from], &written.line[to..]);
+        let Some(got) = flags_read(block, &line) else {
+            continue;
+        };
+        let inside = solid_before..solid_before + solid_in;
+        let ok = got.iter().enumerate().all(|(at, flags)| {
+            if inside.contains(&at) {
+                match check[at] {
+                    Some(target) => *flags == target,
+                    // Where nothing is asked of the reader, no flag may
+                    // appear that was not written.
+                    None => *flags & !emit[at] == 0,
+                }
+            } else {
+                *flags == reload[at]
+            }
+        });
+        if ok {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether a reload lost marks where no order of the delimiters of their own
+/// run could have kept them: the writer lost them, and not one more than it
+/// had to (difference 11). `Err` when the blocks cannot be tried.
 fn inside_a_word_nothing_closes(
     want: &Shape,
     have: &Shape,
@@ -2024,9 +2347,9 @@ fn inside_a_word_nothing_closes(
     let Some(block) = want.origin.0.as_ref() else {
         return Err("marks are lost in a block that does not come from the scene".to_owned());
     };
-    // A row of marks with more flags than the writer is sure to search
+    // A run of marks with more flags than the writer is sure to search
     // through is not asked for the best: it may have stopped.
-    if most_flags_in_a_row(block) > MOST_FLAGS_IN_A_ROW_ASKED {
+    if most_flags_in_a_run(block) > MOST_FLAGS_IN_A_ROW_ASKED {
         return Ok(true);
     }
     // What is carried in every solid character: wanted flags, and the flags
@@ -2039,9 +2362,36 @@ fn inside_a_word_nothing_closes(
     let check_all: Vec<Option<u8>> = (0..wanted.len())
         .map(|at| if free(at) { None } else { Some(wanted[at]) })
         .collect();
-    let carried = some_order_carries(block, &wanted, &check_all)?;
-    if carried {
-        return Ok(false);
+    let written = written_places(block)?;
+    let runs = runs_of(block);
+    // Which run each solid character is in.
+    let chars: Vec<char> = block.text().chars().collect();
+    let mut run_of_solid: Vec<Option<usize>> = Vec::new();
+    for (at, ch) in chars.iter().enumerate() {
+        if !ch.is_whitespace() {
+            run_of_solid.push(runs.iter().position(|run| run.contains(&at)));
+        }
+    }
+    let mut lost_runs: Vec<usize> = Vec::new();
+    for &(at, _) in lost {
+        let Some(run) = run_of_solid.get(at).copied().flatten() else {
+            return Err(format!("a mark is lost on a character no run holds: {at}"));
+        };
+        if !lost_runs.contains(&run) {
+            lost_runs.push(run);
+        }
+    }
+    for &run in &lost_runs {
+        let ask = Asked {
+            block,
+            written: &written,
+            run: runs[run].clone(),
+            reload: &got,
+            check: &check_all,
+        };
+        if run_carries(&ask, &wanted)? {
+            return Ok(false);
+        }
     }
     // Not more than had to be lost: each flag that was lost, put back alone on
     // the run it was lost on, cannot be carried either.
@@ -2071,6 +2421,9 @@ fn inside_a_word_nothing_closes(
             if !tried.insert((mark.range.start, bit)) {
                 continue;
             }
+            let Some(run) = run_of_solid.get(at).copied().flatten() else {
+                continue;
+            };
             let solid_before = block.text()[..mark.range.start]
                 .chars()
                 .filter(|c| !c.is_whitespace())
@@ -2091,12 +2444,30 @@ fn inside_a_word_nothing_closes(
             let check: Vec<Option<u8>> = (0..emit.len())
                 .map(|at| if free(at) { None } else { Some(emit[at]) })
                 .collect();
-            if some_order_carries(block, &emit, &check)? {
+            let ask = Asked {
+                block,
+                written: &written,
+                run: runs[run].clone(),
+                reload: &got,
+                check: &check,
+            };
+            if run_carries(&ask, &emit)? {
                 return Ok(false);
             }
             // Where two marks cannot both stay, the one that goes is the one
             // on fewer characters: the flag put back, and a flag kept on a
-            // shorter run taken away instead, cannot be carried either.
+            // shorter mark of the same run taken away instead, cannot be
+            // carried either.
+            let (run_from, run_to) = (
+                chars[..runs[run].start]
+                    .iter()
+                    .filter(|c| !c.is_whitespace())
+                    .count(),
+                chars[..runs[run].end]
+                    .iter()
+                    .filter(|c| !c.is_whitespace())
+                    .count(),
+            );
             for other in block.marks() {
                 let before = block.text()[..other.range.start]
                     .chars()
@@ -2106,7 +2477,12 @@ fn inside_a_word_nothing_closes(
                     .chars()
                     .filter(|c| !c.is_whitespace())
                     .count();
-                if inside == 0 || inside >= restored || before == solid_before {
+                if inside == 0
+                    || inside >= restored
+                    || before == solid_before
+                    || before < run_from
+                    || before + inside > run_to
+                {
                     continue;
                 }
                 for other_bit in [1u8, 2, 4] {
@@ -2123,12 +2499,25 @@ fn inside_a_word_nothing_closes(
                     let check: Vec<Option<u8>> = (0..swapped.len())
                         .map(|at| if free(at) { None } else { Some(swapped[at]) })
                         .collect();
-                    if some_order_carries(block, &swapped, &check)? {
+                    let ask = Asked {
+                        block,
+                        written: &written,
+                        run: runs[run].clone(),
+                        reload: &got,
+                        check: &check,
+                    };
+                    if run_carries(&ask, &swapped)? {
                         return Ok(false);
                     }
                 }
             }
         }
+    }
+    // The loss is excused because the run's own delimiters cannot carry it. It
+    // is the new clause of difference 11 when delimiters of several runs
+    // together could.
+    if some_order_carries(block, &wanted, &check_all).unwrap_or(false) {
+        ACROSS.with(|across| across.set(true));
     }
     Ok(true)
 }
@@ -2330,6 +2719,7 @@ fn run_old(rng: &mut Rng) -> Result<(), String> {
 
 fn run_with(rng: &mut Rng, wide: bool, typed: bool) -> Result<(), String> {
     USED.with(|used| used.set([false; 6]));
+    ACROSS.with(|across| across.set(false));
     let outcome = generated_document(rng, wide, typed);
     if outcome.is_ok() {
         USED.with(|used| {
@@ -2337,6 +2727,7 @@ fn run_with(rng: &mut Rng, wide: bool, typed: bool) -> Result<(), String> {
                 count.fetch_add(usize::from(used), Ordering::Relaxed);
             }
         });
+        NEEDED_ACROSS.fetch_add(usize::from(ACROSS.with(Cell::get)), Ordering::Relaxed);
     }
     outcome
 }
@@ -2478,8 +2869,14 @@ fn sweep_with(
 fn print_needed(documents: usize) {
     let needed: Vec<usize> = NEEDED.iter().map(|n| n.load(Ordering::Relaxed)).collect();
     println!(
-        "{documents} documents; needing difference 6: {}, 7: {}, 8: {}, 9: {}, 10: {}, 11: {}",
-        needed[0], needed[1], needed[2], needed[3], needed[4], needed[5]
+        "{documents} documents; needing difference 6: {}, 7: {}, 8: {}, 9: {}, 10: {}, 11: {} (of them, by the clause about delimiters of other runs: {})",
+        needed[0],
+        needed[1],
+        needed[2],
+        needed[3],
+        needed[4],
+        needed[5],
+        NEEDED_ACROSS.load(Ordering::Relaxed)
     );
 }
 
@@ -2629,7 +3026,7 @@ fn documents_that_failed_before_stay_fixed() {
 
 /// States of the wider generator (marks on one word, bracketed words, a
 /// definition inside a code block) that once failed, kept like the others.
-const FIXED_WIDE_STATES: [u64; 21] = [
+const FIXED_WIDE_STATES: [u64; 23] = [
     8_357_857_123_447_666_016,
     17_231_201_486_903_931_680,
     10_644_234_520_007_608_994,
@@ -2651,6 +3048,8 @@ const FIXED_WIDE_STATES: [u64; 21] = [
     5_910_411_201_283_880_358,
     2_028_024_047_456_867_646,
     2_541_182_329_547_362_611,
+    1_876_533_270_880_160_295,
+    6_064_053_019_225_391_704,
 ];
 
 #[test]
@@ -2667,12 +3066,13 @@ fn wide_documents_that_failed_before_stay_fixed() {
 }
 
 /// States of the generator with the keys that type and paste that once failed.
-const FIXED_TYPED_STATES: [u64; 5] = [
+const FIXED_TYPED_STATES: [u64; 6] = [
     12_521_987_249_085_323_589,
     682_119_306_940_301_380,
     590_178_107_814_918_593,
     8_185_237_724_005_203_864,
     2_076_954_334_236_805_596,
+    12_943_848_040_187_360_734,
 ];
 
 #[test]
@@ -2932,6 +3332,31 @@ fn the_oracle_tries_what_the_writer_may_write() {
             ],
             true,
         ),
+        // Marks of runs that are parted by a space or a line break: only the
+        // delimiters of two runs together carry them, which the oracle does
+        // not ask of the writer (difference 11).
+        (
+            "wrd\nc",
+            vec![(0..1, i), (1..2, b | i), (2..4, b), (4..5, b | i)],
+            true,
+        ),
+        (
+            "abc\nde",
+            vec![(0..1, b), (1..2, b | i), (2..5, i), (5..6, b)],
+            true,
+        ),
+        (
+            "abcd ef",
+            vec![
+                (0..1, i),
+                (1..2, b | i),
+                (2..3, b),
+                (3..4, b | i),
+                (5..6, b),
+                (6..7, b | i),
+            ],
+            true,
+        ),
         // Overlapping bold 0 to 6 and italic 3 to 9: only longer runs of
         // delimiters than the marks have carry it, and they are not tried.
         (
@@ -2952,4 +3377,34 @@ fn the_oracle_tries_what_the_writer_may_write() {
             .unwrap_or_else(|why| panic!("{file:?}: {why}"));
         assert_eq!(needed[5], lost, "{file:?}");
     }
+}
+
+/// The oracle still fails a loss that the delimiters of the run itself carry:
+/// bold and strike on the end of `abcdefghij` are carried, so a reload that
+/// lost them is refused; and a loss in a run is refused when its own
+/// delimiters carry it although another run stands beside it.
+#[test]
+fn the_oracle_refuses_a_loss_that_the_runs_own_delimiters_carry() {
+    use estel_core::Mark;
+    let (b, i, s) = (MarkFlags::BOLD, MarkFlags::ITALIC, MarkFlags::STRIKE);
+    let block = |text: &str, marks: &[(std::ops::Range<usize>, MarkFlags)]| {
+        let marks = marks
+            .iter()
+            .map(|(range, flags)| Mark {
+                range: range.clone(),
+                flags: *flags,
+            })
+            .collect();
+        Block::created(BlockId(1), BlockKind::Paragraph, text.to_owned(), marks)
+    };
+    let whole = block("abcdefghij", &[(7..10, b | s)]);
+    let lost = block("abcdefghij", &[]);
+    let why = compare(&shape(&whole), &shape(&lost)).expect_err("a carried mark is not excused");
+    assert!(why.contains("carries"), "{why}");
+    // The same run, with another run standing after a space.
+    let with_other = block("abcdefghij kl", &[(7..10, b | s), (11..12, b), (12..13, i)]);
+    let lost = block("abcdefghij kl", &[(11..12, b), (12..13, i)]);
+    let why = compare(&shape(&with_other), &shape(&lost))
+        .expect_err("a carried mark is not excused beside another run");
+    assert!(why.contains("carries"), "{why}");
 }

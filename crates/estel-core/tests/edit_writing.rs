@@ -1275,3 +1275,69 @@ fn a_list_item_that_loses_a_mark_stays_a_list_item_and_writes_the_same_again() {
         "a\nb# not a he***a*ding*****both*** **sem\\_**\na----\\~\\~\n"
     );
 }
+
+/// The writer fits each run of touching marks on its own, after the runs
+/// before it. A mark that would read back only together with the delimiters of
+/// another run (a later one, or one across a space or a line break) is lost on
+/// its run, and the run's other marks stay. These three blocks are the
+/// smallest known: each is written as below today, and a writer that carries
+/// every mark makes these fail, which is the day to change them.
+#[test]
+fn a_mark_that_only_the_delimiters_of_another_run_could_carry_is_lost() {
+    // (text, marks, the file, the marks read back)
+    #[allow(clippy::type_complexity)]
+    let cases: [(
+        &str,
+        &[(std::ops::Range<usize>, u8)],
+        &str,
+        &[(std::ops::Range<usize>, u8)],
+    ); 3] = [
+        // Bold on `d` is lost; `*w****r*d\n*c***` would carry all.
+        (
+            "wrd\nc",
+            &[(0..1, 2), (1..2, 3), (2..4, 1), (4..5, 3)],
+            "*w****r***d\n***c***\n",
+            &[(0..1, 2), (1..2, 3), (4..5, 3)],
+        ),
+        // Italic on `c` is lost.
+        (
+            "abc\nde",
+            &[(0..1, 1), (1..2, 3), (2..5, 2), (5..6, 1)],
+            "**a*b***c\n*d***e**\n",
+            &[(0..1, 1), (1..2, 3), (4..5, 2), (5..6, 1)],
+        ),
+        // No line break at all: bold on `c` is lost;
+        // `*a****b*c*****d*** **e*****f***` would carry all.
+        (
+            "abcd ef",
+            &[
+                (0..1, 2),
+                (1..2, 3),
+                (2..3, 1),
+                (3..4, 3),
+                (5..6, 1),
+                (6..7, 3),
+            ],
+            "*a****b***c***d*** **e*f***\n",
+            &[(0..1, 2), (1..2, 3), (3..4, 3), (5..6, 1), (6..7, 3)],
+        ),
+    ];
+    for (text, marks, file, kept) in cases {
+        let written = save(vec![block_with_marks(BlockKind::Paragraph, text, marks)]);
+        assert_eq!(written, file, "{text:?}");
+        let back = SceneDoc::parse(&written).unwrap();
+        assert_eq!(back.blocks.len(), 1, "{text:?}");
+        assert_eq!(back.blocks[0].text(), text, "{text:?}");
+        let read: Vec<(std::ops::Range<usize>, MarkFlags)> = back.blocks[0]
+            .marks()
+            .iter()
+            .map(|m| (m.range.clone(), m.flags))
+            .collect();
+        let wanted: Vec<(std::ops::Range<usize>, MarkFlags)> = kept
+            .iter()
+            .map(|(range, bits)| (range.clone(), flags(*bits)))
+            .collect();
+        assert_eq!(read, wanted, "{text:?}");
+        assert_eq!(back.to_markdown().unwrap(), written, "{text:?}");
+    }
+}
