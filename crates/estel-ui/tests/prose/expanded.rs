@@ -2061,6 +2061,8 @@ struct Drawn {
     bar_span: (f32, f32),
     head_span: (f32, f32),
     box_span: (f32, f32),
+    /// The box before its cut at the neighbouring heads.
+    whole_span: (f32, f32),
     side: Side,
 }
 
@@ -2102,6 +2104,7 @@ fn drawn(page: &Page, scale: f32) -> Vec<Drawn> {
                     top: *top,
                     bar_span: (shape.shape.bar_logical[0], shape.shape.bar_logical[2]),
                     head_span: (x - radius, x + radius),
+                    whole_span: whole,
                     box_span: estel_ui::prose::notes::reach(
                         *side,
                         whole,
@@ -2178,6 +2181,71 @@ fn a_note_does_not_enter_the_head_or_the_bar_of_the_pin_it_shares_a_row_with_at_
                     }
                 }
             }
+        }
+    }
+}
+
+/// Rows whose second pin has its note on the left, shut in between the head of
+/// the pin before it and a third pin right after it. The first pin has a note
+/// too long for the gap, with room to its left, so it goes there and leaves the
+/// gap to the second. The words before the first pin and between the two are
+/// picked so that, at some scales, the second note's box would reach a part of
+/// a device pixel into the head before it.
+fn left_notes_against_a_pin_before() -> Vec<String> {
+    let row = |lead: &str, gap: &str, note: &str| {
+        format!(
+            "{}{lead}[TODO: first note of some length here]{gap}[RETCON: {note}]y[TODO: z]",
+            "x ".repeat(30)
+        )
+    };
+    vec![
+        row("", "xxxxxxxi", "aaii"),
+        row("i", "xxxxxxxi", "aaii"),
+        row("", "xxxxxxxxxx", "aaaaaaai"),
+        row("i", "xxxxxxxii", "aaaii"),
+        row("iiii", "xxxxxxxii", "aaaai"),
+        row("i", "xxxxxxxxxxi", "aaaaaaaii"),
+        row("iiii", "xxxxxxxxxxi", "aaaaaaaaa"),
+    ]
+}
+
+#[test]
+fn a_note_on_the_left_does_not_enter_the_head_of_the_pin_before_it_at_any_scale() {
+    let text = left_notes_against_a_pin_before().join("\n\n");
+    for scale in [1.0_f32, 1.25, 1.5, 1.75, 2.0] {
+        let mut page = with_text(&text);
+        at_scale(&mut page, scale);
+        page.resize(900.0, 3000.0);
+        open_now(&mut page);
+        let all = drawn(&page, scale);
+        let (mut against, mut would_enter) = (0, 0);
+        for a in all.iter().filter(|a| a.side == Side::Left) {
+            for b in all
+                .iter()
+                .filter(|b| b.top == a.top && b.head_span.0 < a.head_span.0)
+            {
+                against += 1;
+                // A left note stops at the right edge of the head before it.
+                assert!(
+                    a.box_span.0 >= b.head_span.1 - 0.001,
+                    "scale {scale}: {:?} against the head {:?}",
+                    a.box_span,
+                    b.head_span
+                );
+                assert!(
+                    a.box_span.0 >= b.bar_span.1 - 0.001,
+                    "scale {scale}: {:?} against the bar {:?}",
+                    a.box_span,
+                    b.bar_span
+                );
+                would_enter += usize::from(a.whole_span.0 < b.head_span.1 - 0.001);
+            }
+        }
+        assert!(against >= 7, "scale {scale}: {against} left notes with a pin before");
+        // At these scales the head is drawn on pixels that put it past the
+        // room, so the cut has something to do.
+        if scale == 1.25 || scale == 1.75 {
+            assert!(would_enter >= 2, "scale {scale}: {would_enter} boxes reach into a head");
         }
     }
 }
