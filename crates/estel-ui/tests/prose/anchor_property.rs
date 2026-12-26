@@ -644,7 +644,11 @@ fn the_row_being_read_keeps_its_place_whenever_a_lift_changes() {
 /// The wide run: more seeds, longer pages, pages of several scenes and rows
 /// that run right to left, with every failure listed.
 /// `ESTEL_WIDE_SEEDS=100-140 cargo test --release -p estel-ui --test prose
-/// the_wide_run -- --ignored --nocapture`.
+/// the_wide_run -- --ignored --nocapture`. `ESTEL_WIDE_SCENES=1,10` gives every
+/// page those scenes (the blocks of each, separated by commas) instead of the
+/// ones the seed makes, and `ESTEL_WIDE_RTL=0` or `1` says whether the words run
+/// right to left in part; this is for looking at one failure on the smallest
+/// page that holds it.
 #[test]
 #[ignore = "a long run, for looking for new failures"]
 fn the_wide_run_of_the_row_being_read() {
@@ -655,9 +659,24 @@ fn the_wide_run_of_the_row_being_read() {
             Some((from.parse().ok()?, to.parse().ok()?))
         })
         .unwrap_or((100u64, 140u64));
+    let scenes: Option<Vec<usize>> = std::env::var("ESTEL_WIDE_SCENES").ok().map(|blocks| {
+        blocks
+            .split(',')
+            .filter_map(|n| n.trim().parse().ok())
+            .collect()
+    });
+    let rtl = std::env::var("ESTEL_WIDE_RTL").ok().map(|rtl| rtl == "1");
     let mut failures = Vec::new();
     for seed in from..to {
-        failures.extend(failures_of(seed, &wide_shape(seed)));
+        let mut shape = wide_shape(seed);
+        if let Some(blocks) = &scenes {
+            shape.blocks.clone_from(blocks);
+            shape.spread = blocks.iter().sum::<usize>() / 8 + 1;
+        }
+        if let Some(rtl) = rtl {
+            shape.rtl = rtl;
+        }
+        failures.extend(failures_of(seed, &shape));
     }
     println!("{} pages, {} failures", to - from, failures.len());
     for failure in &failures {
