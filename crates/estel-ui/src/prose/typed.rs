@@ -52,6 +52,7 @@ impl ProseView {
             origin: Some(cx.entity_id()),
             now: Instant::now(),
         };
+        let mut carried = self.carry_editing(cx);
         let done = self.session.update(cx, |session, cx| {
             let (mut typed, before) = {
                 let blocks = &session.store().get(doc)?.doc.blocks;
@@ -73,6 +74,9 @@ impl ProseView {
                 } else {
                     Intent::Atomic
                 };
+                if let Some(carried) = carried.as_mut() {
+                    carried.through(&typed.edits[index].change);
+                }
                 session
                     .apply_edit(doc, typed.edits[index].clone(), intent, before, stamp, cx)
                     .ok()
@@ -86,6 +90,7 @@ impl ProseView {
         let Some((after, typed)) = done else {
             return false;
         };
+        self.follow_marker(carried, cx);
         self.caret.pending = typed.pending.map(|flags| Pending {
             place: place_of(doc, after.head),
             flags,

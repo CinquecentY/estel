@@ -11,7 +11,7 @@ use estel_workspace::{DocId, DocSelection, Intent, SessionEvent, Stamp};
 use gpui_kit::{App, Context};
 
 use super::caret::Pending;
-use super::marker_edit::{stopped_word_back, stopped_word_forward};
+use super::marker_edit::{Settle, stopped_word_back, stopped_word_forward};
 use super::nav::Page;
 use super::place::{Affinity, Place, Selection};
 use super::view::ProseView;
@@ -82,6 +82,7 @@ impl ProseView {
             origin: Some(cx.entity_id()),
             now: Instant::now(),
         };
+        let mut carried = self.carry_editing(cx);
         let after = self.session.update(cx, |session, cx| {
             let (edit, before) = {
                 let blocks = &session.store().get(doc)?.doc.blocks;
@@ -94,6 +95,9 @@ impl ProseView {
                 };
                 (make(blocks, Core { anchor, head })?, before)
             };
+            if let Some(carried) = carried.as_mut() {
+                carried.through(&edit.change);
+            }
             session
                 .apply_edit(doc, edit, intent, before, stamp, cx)
                 .ok()
@@ -101,6 +105,7 @@ impl ProseView {
         let Some(after) = after else {
             return false;
         };
+        self.follow_marker(carried, cx);
         self.caret.pending = None;
         self.put_caret(after, cx);
         true
@@ -112,7 +117,7 @@ impl ProseView {
             anchor: place_of(at.doc, at.anchor),
             head: place_of(at.doc, at.head),
         });
-        self.settle_marker(cx);
+        self.settle_marker(Settle::Edited, cx);
         self.caret.goal_x = None;
         self.show_head(cx);
         self.touch_caret(cx);

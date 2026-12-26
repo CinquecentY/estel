@@ -16,6 +16,7 @@ use super::copy::selected_text;
 use super::flow::SceneLayout;
 use super::geometry::RowPoints;
 use super::layout::{LayoutContext, RowKind};
+use super::marker_edit::Settle;
 use super::nav::{self, Page, Pos, Step};
 use super::pins::EditingMarker;
 use super::place::{Affinity, Granularity, Place, Selection};
@@ -410,6 +411,12 @@ impl ProseView {
             })
             .flatten();
         let Some((selection, goal, travelled)) = moved else {
+            // A key that has nowhere to go still ends the state of a marker
+            // that a typed closing bracket left open.
+            if self.editing.is_some() {
+                self.settle_marker(Settle::Moved, cx);
+                cx.notify();
+            }
             return;
         };
         self.caret.selection = Some(selection);
@@ -418,7 +425,7 @@ impl ProseView {
         if step_into_marker(step, extend) {
             self.open_marker_under_caret(cx);
         }
-        self.settle_marker(cx);
+        self.settle_marker(Settle::Moved, cx);
         if travelled != 0.0 {
             // A page key moves the page as far as the caret went, so the
             // caret stays where it was on the screen.
@@ -489,7 +496,7 @@ impl ProseView {
             self.caret.selection = Some(all);
             self.caret.goal_x = None;
             self.caret_moved(cx);
-            self.settle_marker(cx);
+            self.settle_marker(Settle::Moved, cx);
             cx.notify();
         }
     }

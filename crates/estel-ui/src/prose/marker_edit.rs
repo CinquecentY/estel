@@ -8,7 +8,7 @@
 use std::ops::Range;
 use std::time::Instant;
 
-use estel_core::edit::{Cursor, Point, Selection as Core, collapse_edit, map_cursor};
+use estel_core::edit::{Change, Cursor, Point, Selection as Core, collapse_edit, map_cursor};
 use estel_core::{Block, BlockId, word_end_after, word_start_before};
 use estel_workspace::{DocId, DocSelection, Intent, Stamp};
 use gpui_kit::{App, Context};
@@ -98,6 +98,30 @@ pub(super) fn stopped_word_forward(
     })
 }
 
+/// How the caret came to where `settle_marker` finds it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Settle {
+    /// A key, a click or a drag moved it.
+    Moved,
+    /// An edit left it there.
+    Edited,
+}
+
+/// The marker that is being edited, followed through the changes of one
+/// edit: where its start is carried to and what its bytes were.
+pub(super) struct Carried {
+    open: EditingMarker,
+    source: String,
+    start: Cursor,
+}
+
+impl Carried {
+    /// Carries the start of the marker through the next change.
+    pub(super) fn through(&mut self, change: &Change) {
+        self.start = map_cursor(change, self.start).unwrap_or(self.start);
+    }
+}
+
 fn place(doc: DocId, block: BlockId, byte: usize) -> Place {
     Place {
         doc,
@@ -118,6 +142,66 @@ impl ProseView {
             .iter()
             .find(|block| block.id == editing.block)?;
         marker_in(block, editing.start)
+    }
+
+    /// The marker that is being edited, with what is needed to find it again
+    /// after an edit.
+    pub(super) fn carry_editing(&self, cx: &App) -> Option<Carried> {
+        let (open, range) = self.editing(cx)?;
+        let doc = self.session.read(cx).store().get(open.doc)?;
+        let block = doc.doc.blocks.iter().find(|block| block.id == open.block)?;
+        Some(Carried {
+            open,
+            source: block.text().get(range)?.to_owned(),
+            start: Cursor {
+                block: open.block,
+                byte: open.start,
+            },
+        })
+    }
+
+    /// An edit changed the text: the marker that was being edited is the one
+    /// that now starts where the edit carried its start, or else the one of
+    /// the same bytes nearest to there, and none when it is not a marker any
+    /// more. It is closed or kept open by `settle_marker`, as for any caret.
+    pub(super) fn follow_marker(&mut self, carried: Option<Carried>, cx: &App) {
+        let Some(carried) = carried else { return };
+        let found = self
+            .session
+            .read(cx)
+            .store()
+            .get(carried.open.doc)
+            .and_then(|open| {
+                let block = open
+                    .doc
+                    .blocks
+                    .iter()
+                    .find(|block| block.id == carried.start.block)?;
+                let markers: Vec<Range<usize>> = block
+                    .markers()
+                    .into_iter()
+                    .filter(|marker| !marker.escaped)
+                    .map(|marker| marker.found.range)
+                    .collect();
+                let near = carried.start.byte;
+                markers
+                    .iter()
+                    .find(|range| range.start == near)
+                    .or_else(|| {
+                        markers
+                            .iter()
+                            .filter(|range| {
+                                block.text().get((*range).clone()) == Some(&carried.source)
+                            })
+                            .min_by_key(|range| range.start.abs_diff(near))
+                    })
+                    .map(|range| EditingMarker {
+                        doc: carried.open.doc,
+                        block: block.id,
+                        start: range.start,
+                    })
+            });
+        self.editing = found;
     }
 
     /// The marker that is being edited, when it still is one, and where it is.
@@ -426,11 +510,16 @@ impl ProseView {
         cx.notify();
     }
 
-    /// Looks at where the caret is after a move or an edit: the marker that
-    /// is being edited stays open while the whole selection is in it or at its
-    /// edges, goes back to a pin when the selection leaves it, and is forgotten
-    /// when it is not a marker any more.
-    pub(super) fn settle_marker(&mut self, cx: &mut Context<Self>) {
+    /// Looks at where the caret is after a move or an edit. The marker that is
+    /// being edited stays open while the caret is inside it, strictly between
+    /// its brackets, or a selection is wholly in it. It goes back to a pin, and
+    /// is normalised, when the caret rests before its opening bracket, however
+    /// it came there, or after its closing bracket by a move (a caret that an
+    /// edit left there is the one the typed `]` left, and that keeps it open
+    /// until a key or a move ends it). It goes back to a pin as well when the
+    /// selection leaves it, and it is forgotten when it is not a marker any
+    /// more.
+    pub(super) fn settle_marker(&mut self, how: Settle, cx: &mut Context<Self>) {
         let Some(editing) = self.editing else {
             self.keep_out_of_pins(cx);
             return;
@@ -446,6 +535,12 @@ impl ProseView {
         let here = |at: &Place| at.doc == editing.doc && at.block == editing.block;
         let within = |at: &Place| here(at) && range.start <= at.byte && at.byte <= range.end;
         if within(&selection.anchor) && within(&selection.head) {
+            let at = selection.head.byte;
+            let on_an_edge = selection.is_empty()
+                && (at == range.start || (at == range.end && how == Settle::Moved));
+            if on_an_edge {
+                self.collapse_marker(cx);
+            }
             return;
         }
         // An end that is left strictly inside moves out, to the edge that
