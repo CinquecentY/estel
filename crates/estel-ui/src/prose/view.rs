@@ -16,7 +16,9 @@ use gpui_kit::{
 };
 use gpui_kit::{Window, base::TestTextExt as _};
 
-use super::accessibility::{push_runs, push_selection, rows_for, selection_ends};
+use super::accessibility::{
+    pins_for, push_pins, push_runs, push_selection, rows_for, selection_ends,
+};
 use super::blink::Blink;
 use super::cache::{LayoutCache, LayoutKey};
 use super::caret::{Caret, first_place, pos_of};
@@ -427,6 +429,13 @@ impl ProseView {
         self.frame.rows()
     }
 
+    /// The markers of the last frame: where each is and what it shows.
+    /// For tests.
+    #[doc(hidden)]
+    pub fn pin_geometry(&self) -> &[super::frame::PinGeometry] {
+        self.frame.pins()
+    }
+
     /// What the last frame draws. For tests.
     #[doc(hidden)]
     pub fn paint_items(&self) -> &[super::frame::PaintItem] {
@@ -691,6 +700,7 @@ impl Render for ProseView {
         });
         let value = self.frame.rows_text();
         let runs = rows_for(&self.frame, window.scale_factor(), (0.0, 0.0));
+        let pins = pins_for(&self.frame, window.scale_factor(), (0.0, 0.0));
         let ring = (self.ring && self.focus.is_focused(window)).then(|| Ring {
             width: Typography::STANDARD.focus_ring_width,
             color: token_colour(&theme, Token::AccentPrimary),
@@ -706,6 +716,7 @@ impl Render for ProseView {
             .aria_value(value)
             .a11y_synthetic_children(move |builder| {
                 push_runs(&runs, builder);
+                push_pins(&pins, builder);
                 push_selection(ends, builder);
             })
             .key_context("ProseEditor")

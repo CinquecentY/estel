@@ -94,10 +94,49 @@ pub enum PaintItem {
     },
 }
 
+/// What a marker is showing as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PinState {
+    /// A pin at rest.
+    Collapsed,
+    /// A pin with the pointer over it.
+    Hover,
+    /// The marker's source, open for editing.
+    Editing,
+}
+
+impl PinState {
+    /// The word the driver and assistive technology are told.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Collapsed => "collapsed",
+            Self::Hover => "hover",
+            Self::Editing => "editing",
+        }
+    }
+}
+
+/// A marker of a row of the last frame, in pane coordinates.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PinGeometry {
+    pub scene: usize,
+    pub block: usize,
+    /// The bytes of the block's text the marker takes.
+    pub range: Range<usize>,
+    /// The marker's place in the registry.
+    pub kind: usize,
+    pub state: PinState,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
 /// The rows of a frame and what is drawn for them.
 #[derive(Clone, Default)]
 pub struct FrameRows {
     rows: Vec<RowGeometry>,
+    pins: Vec<PinGeometry>,
     texts: Vec<SharedString>,
     items: Vec<PaintItem>,
 }
@@ -109,6 +148,11 @@ impl FrameRows {
 
     pub fn items(&self) -> &[PaintItem] {
         &self.items
+    }
+
+    /// The markers of the visible rows: where each is and what it shows.
+    pub fn pins(&self) -> &[PinGeometry] {
+        &self.pins
     }
 
     /// The text of row `index` as the writer wrote it.
@@ -429,6 +473,23 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
                 for pin in row.pins.iter().filter(|pin| !pin.collapsed) {
                     // The source of the marker being edited, on a tint of its
                     // own colour.
+                    for (left, right) in RowPoints::new(row).spans(
+                        pin.range.start.max(row.range.start),
+                        pin.range.end.min(row.range.end),
+                        self.ctx.column,
+                    ) {
+                        self.frame.pins.push(PinGeometry {
+                            scene: slot,
+                            block: index,
+                            range: pin.range.clone(),
+                            kind: pin.kind,
+                            state: PinState::Editing,
+                            x: self.column_left + left,
+                            y,
+                            width: right - left,
+                            height: row.height,
+                        });
+                    }
                     let tint = tinted(
                         token_colour(self.ctx.theme, pins::token_of(pin.kind)),
                         pins::TINT_ALPHA,
@@ -500,6 +561,21 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
                             block: index,
                             start: pin.range.start,
                         });
+                    self.frame.pins.push(PinGeometry {
+                        scene: slot,
+                        block: index,
+                        range: pin.range.clone(),
+                        kind: pin.kind,
+                        state: if over {
+                            PinState::Hover
+                        } else {
+                            PinState::Collapsed
+                        },
+                        x: left + pin.x,
+                        y,
+                        width: pins::FOOTPRINT,
+                        height: row.height,
+                    });
                     self.frame.items.push(PaintItem::Pin {
                         left: left + pin.x,
                         top: y,

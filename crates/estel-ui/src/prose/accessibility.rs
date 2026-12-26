@@ -51,6 +51,51 @@ pub fn rows_for(frame: &FrameRows, scale: f32, origin: (f32, f32)) -> Vec<A11yRo
         .collect()
 }
 
+/// One marker of a frame as assistive technology and the driver get it: its
+/// name, whether it is a pin or open as source, and where it is.
+pub struct A11yPin {
+    name: &'static str,
+    state: &'static str,
+    bounds: accesskit::Rect,
+}
+
+/// The markers of a frame. `scale` and `origin` are as for [`rows_for`].
+pub fn pins_for(frame: &FrameRows, scale: f32, origin: (f32, f32)) -> Vec<A11yPin> {
+    frame
+        .pins()
+        .iter()
+        .map(|pin| {
+            let (x, y) = (origin.0 + pin.x, origin.1 + pin.y);
+            A11yPin {
+                name: estel_core::marker::REGISTERED
+                    .get(pin.kind)
+                    .copied()
+                    .unwrap_or(""),
+                state: pin.state.word(),
+                bounds: accesskit::Rect {
+                    x0: f64::from(x * scale),
+                    y0: f64::from(y * scale),
+                    x1: f64::from((x + pin.width) * scale),
+                    y1: f64::from((y + pin.height) * scale),
+                },
+            }
+        })
+        .collect()
+}
+
+/// Pushes one node for each marker: a button named for the marker, whose value
+/// is what it shows as.
+pub fn push_pins(pins: &[A11yPin], builder: &mut A11ySubtreeBuilder) {
+    for (index, pin) in pins.iter().enumerate() {
+        let mut node = accesskit::Node::new(accesskit::Role::Button);
+        node.set_label(pin.name);
+        node.set_value(pin.state);
+        node.set_bounds(pin.bounds);
+        let id = builder.synthetic_node_id(("pin", index));
+        builder.push_child(id, node);
+    }
+}
+
 /// The lengths in bytes of the characters of `text` and the indexes of the
 /// characters that start a word. A character is a grapheme, as the caret
 /// moves over it; a word starts at the first character after whitespace.

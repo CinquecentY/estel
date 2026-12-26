@@ -781,3 +781,185 @@ fn a_backslash_typed_before_a_marker_keeps_it_plain_text_with_no_pin() {
     assert!(pin_items(&page).is_empty());
     assert_eq!(pins_of(&page), [] as [(std::ops::Range<usize>, bool); 0]);
 }
+
+fn pin_geometry(page: &Page) -> Vec<estel_ui::prose::frame::PinGeometry> {
+    page.view.read_with(&page.cx, |window, cx| {
+        window.prose().read(cx).pin_geometry().to_vec()
+    })
+}
+
+fn row_geometry(page: &Page) -> Vec<(f32, f32, f32, f32)> {
+    page.view.read_with(&page.cx, |window, cx| {
+        window
+            .prose()
+            .read(cx)
+            .rows()
+            .iter()
+            .map(|row| (row.x, row.y, row.width, row.height))
+            .collect()
+    })
+}
+
+#[test]
+fn the_frame_says_where_each_marker_is_and_what_it_shows() {
+    use estel_ui::prose::frame::PinState;
+    let mut page = with_text("a [TODO] b [Retcon: note] c\n");
+    let pins = pin_geometry(&page);
+    assert_eq!(pins.len(), 2);
+    assert!(pins.iter().all(|pin| pin.state == PinState::Collapsed));
+    assert!(pins.iter().all(|pin| (pin.width - FOOTPRINT).abs() < 0.01));
+    assert_eq!((pins[0].kind, pins[1].kind), (0, 1));
+    let (x, y) = pin_point(&page);
+    hover(&mut page, (x, y));
+    let over = pin_geometry(&page);
+    assert_eq!(over[0].state, PinState::Hover);
+    assert_eq!(over[1].state, PinState::Collapsed);
+    key(&mut page, "right right right");
+    let open = pin_geometry(&page);
+    assert_eq!(open.len(), 2);
+    assert_eq!(open[0].state, PinState::Editing);
+    assert!(open[0].width > FOOTPRINT, "the source is wider than a pin");
+}
+
+#[test]
+fn hovering_moves_no_pixel_of_the_prose_and_none_of_the_pin() {
+    let mut page = with_text("a [TODO] b [Retcon: note] c\n\nsecond paragraph\n");
+    let rows = row_geometry(&page);
+    let before = pin_geometry(&page);
+    let (x, y) = pin_point(&page);
+    hover(&mut page, (x, y));
+    assert_eq!(row_geometry(&page), rows);
+    let during = pin_geometry(&page);
+    for (a, b) in before.iter().zip(&during) {
+        assert_eq!((a.x, a.y, a.width, a.height), (b.x, b.y, b.width, b.height));
+    }
+}
+
+#[test]
+fn a_pin_in_a_selection_is_filled_over_its_whole_room_and_drawn_over_the_fill() {
+    let mut page = with_text("a [TODO] b\n");
+    key(&mut page, "ctrl-a");
+    page.frame();
+    let items = page.view.read_with(&page.cx, |window, cx| {
+        window.prose().read(cx).paint_items().to_vec()
+    });
+    let fills: Vec<(f32, f32)> = items
+        .iter()
+        .filter_map(|item| match item {
+            PaintItem::Fill { left, right, .. } => Some((*left, *right)),
+            _ => None,
+        })
+        .collect();
+    let pin = pin_geometry(&page)[0].clone();
+    assert!(
+        fills
+            .iter()
+            .any(|&(left, right)| left <= pin.x + 0.01 && right >= pin.x + pin.width - 0.01),
+        "one fill covers {pin:?}: {fills:?}"
+    );
+    let fill_at = items
+        .iter()
+        .position(|item| matches!(item, PaintItem::Fill { .. }))
+        .expect("a fill");
+    let pin_at = items
+        .iter()
+        .position(|item| matches!(item, PaintItem::Pin { .. }))
+        .expect("a pin");
+    assert!(fill_at < pin_at, "the pin is painted after the fill");
+}
+
+fn laid(
+    system: &gpui_kit::WindowTextSystem,
+    markdown: &str,
+    editing: Option<usize>,
+) -> estel_ui::prose::layout::BlockLayout {
+    use estel_ui::prose::layout::{LayoutContext, layout_block_with};
+    use estel_ui::prose::typography::{ParagraphStyle, Typography};
+    use estel_ui::theme::{Theme, ThemeName};
+    let blocks = super::common::blocks_of(markdown);
+    let theme = Theme::new(ThemeName::SlateDark);
+    layout_block_with(
+        &blocks[0],
+        &LayoutContext {
+            text: system,
+            typography: &Typography::STANDARD,
+            style: ParagraphStyle::WebSerialBlock,
+            theme: &theme,
+            column: 700.0,
+        },
+        editing,
+    )
+}
+
+fn font_at(row: &VisualRow, byte: usize) -> gpui_kit::FontId {
+    row.pieces[0]
+        .line
+        .runs
+        .iter()
+        .find(|run| run.glyphs.iter().any(|glyph| glyph.index == byte))
+        .unwrap_or_else(|| panic!("a glyph for byte {byte}"))
+        .font_id
+}
+
+#[test]
+fn the_source_of_an_open_marker_is_monospace_and_the_text_around_it_is_not() {
+    let system = text_system();
+    let mono = system.resolve_font(&super::common::font_of("JetBrains Mono", 400.0, false));
+    let body = system.resolve_font(&super::common::font_of("Merriweather", 400.0, false));
+    let open = laid(&system, "Alpha [TODO: note] beta\n", Some(6));
+    let row = &open.rows[0];
+    assert_eq!(font_at(row, 8), mono);
+    assert_eq!(font_at(row, 0), body);
+    assert_eq!(font_at(row, 19), body);
+    assert!(!row.pins[0].collapsed);
+    let shut = laid(&system, "Alpha [TODO: note] beta\n", None);
+    assert!(shut.rows[0].pins[0].collapsed);
+    assert_eq!(shut.rows.len(), open.rows.len());
+    near(shut.rows[0].height, open.rows[0].height);
+}
+
+#[test]
+fn a_pin_is_in_headings_quotes_and_items_and_not_in_source_text_or_an_escaped_marker() {
+    let system = text_system();
+    for markdown in [
+        "# a [TODO] b\n",
+        "> a [TODO] b\n",
+        "- a [TODO] b\n",
+        "a [TODO] b\n",
+    ] {
+        let layout = laid(&system, markdown, None);
+        assert_eq!(layout.rows[0].pins.len(), 1, "{markdown:?}");
+    }
+    for markdown in [
+        "```\na [TODO] b\n```\n",
+        "a \\[TODO] b\n",
+        "a [QUERY] [REDACTED] [b] c\n",
+    ] {
+        let layout = laid(&system, markdown, None);
+        assert!(
+            layout.rows.iter().all(|row| row.pins.is_empty()),
+            "{markdown:?}"
+        );
+    }
+}
+
+#[test]
+fn a_pin_in_right_to_left_text_takes_its_room_and_the_caret_never_stops_inside_it() {
+    let system = text_system();
+    let text = "\u{5e9}\u{5dc}\u{5d5}\u{5dd} [TODO] \u{5e2}\u{5d5}\u{5dc}\u{5dd}\n";
+    let layout = laid(&system, text, None);
+    let row = &layout.rows[0];
+    assert_eq!(row.pins.len(), 1);
+    let range = row.pins[0].range.clone();
+    let points = RowPoints::new(row);
+    near(
+        (points.caret_x(range.end, WIDE) - points.caret_x(range.start, WIDE)).abs(),
+        FOOTPRINT,
+    );
+    assert!(
+        points
+            .bytes()
+            .iter()
+            .all(|&byte| byte <= range.start || byte >= range.end)
+    );
+}
