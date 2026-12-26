@@ -79,7 +79,7 @@ pub fn scroll_top(page: &Page) -> f64 {
 }
 
 /// The screen row of the head: its top and height, when it is on screen.
-fn head_row(page: &Page) -> Option<(f32, f32)> {
+pub fn head_row(page: &Page) -> Option<(f32, f32)> {
     let (scene, block, byte) = head(page);
     page.view.read_with(&page.cx, |window, cx| {
         window

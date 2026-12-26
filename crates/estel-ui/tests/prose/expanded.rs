@@ -2255,3 +2255,83 @@ fn a_note_on_the_left_does_not_enter_the_head_of_the_pin_before_it_at_any_scale(
         }
     }
 }
+
+// The caret stays on screen with the notes open ----------------------------------
+
+/// A page of lines with a note each, taller than the pane, with the notes open
+/// and the caret at its top.
+fn long_page_with_notes() -> Page {
+    let text: String = (0..60)
+        .map(|n| format!("line {n} with [TODO: note number {n}] in it\n\n"))
+        .collect();
+    let mut page = with_text(&text);
+    open_now(&mut page);
+    key(&mut page, "ctrl-home");
+    page.frame();
+    page
+}
+
+/// The caret's row is on screen, whole, on the frame after a key.
+#[track_caller]
+fn caret_is_shown(page: &mut Page, what: &str) {
+    page.frame();
+    let (y, height) = super::caret::head_row(page).unwrap_or_else(|| panic!("{what}: no row"));
+    assert!(
+        y >= 0.0 && y + height <= 1080.0,
+        "{what}: the caret's row is at {y}, {height} high, in a pane 1080 high"
+    );
+}
+
+#[test]
+fn walking_down_with_the_notes_open_keeps_the_caret_on_screen() {
+    let mut page = long_page_with_notes();
+    for step in 0..60 {
+        key(&mut page, "down");
+        caret_is_shown(&mut page, &format!("down {step}"));
+    }
+}
+
+#[test]
+fn walking_down_from_the_end_of_a_row_with_the_notes_open_keeps_the_caret_on_screen() {
+    let mut page = long_page_with_notes();
+    for step in 0..60 {
+        key(&mut page, "end");
+        key(&mut page, "down");
+        caret_is_shown(&mut page, &format!("end, down {step}"));
+    }
+}
+
+#[test]
+fn typing_a_new_row_at_the_bottom_with_the_notes_open_keeps_the_caret_on_screen() {
+    let mut page = long_page_with_notes();
+    // Down to the last row that is on screen.
+    let mut steps = 0;
+    while super::caret::head_row(&page).is_some_and(|(y, height)| y + height < 1000.0) {
+        key(&mut page, "down");
+        page.frame();
+        steps += 1;
+        assert!(steps < 100, "the pane has a bottom");
+    }
+    for n in 0..8 {
+        key(&mut page, "end");
+        key(&mut page, "enter");
+        type_text(&mut page, &format!("new {n}"));
+        caret_is_shown(&mut page, &format!("typed {n}"));
+    }
+}
+
+#[test]
+fn ctrl_end_with_the_notes_open_brings_the_caret_to_the_end_of_the_page() {
+    let mut page = long_page_with_notes();
+    key(&mut page, "ctrl-end");
+    caret_is_shown(&mut page, "ctrl-end");
+    key(&mut page, "ctrl-home");
+    caret_is_shown(&mut page, "ctrl-home");
+    // Down to the last row on the screen, then to the end.
+    while super::caret::head_row(&page).is_some_and(|(y, height)| y + height < 1000.0) {
+        key(&mut page, "down");
+        page.frame();
+    }
+    key(&mut page, "ctrl-end");
+    caret_is_shown(&mut page, "ctrl-end from the last row on screen");
+}
