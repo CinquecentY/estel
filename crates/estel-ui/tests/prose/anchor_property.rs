@@ -265,6 +265,20 @@ fn pressing(page: &mut Page, keys: &str) -> Option<Kept> {
     })
 }
 
+/// The row at the top of the screen.
+fn top_row(page: &Page) -> Option<Kept> {
+    let row = geometry(page)
+        .into_iter()
+        .find(|row| row.block.is_some() && row.y + row.height > 0.0)?;
+    Some(Kept {
+        scene: row.scene,
+        block: row.block?,
+        byte: row.range.start,
+        upstream: false,
+        y: row.y,
+    })
+}
+
 /// Where the text of `kept` stands now.
 fn now(page: &Page, kept: &Kept) -> Option<f32> {
     holding(
@@ -410,6 +424,7 @@ fn toggles(
     go_to(&mut page, shape, target, moves);
     scrolled(&mut page, how);
     let start = scroll(&page);
+    let top = top_row(&page);
     // Ten toggles on half of the pages, four on the others.
     let count = if seed % 2 == 0 { 10 } else { 4 };
     for press in 0..count {
@@ -425,11 +440,18 @@ fn toggles(
             page.frame();
         }
     }
+    // The text at the top of the page is where it was. The scroll itself
+    // may differ on a page of several scenes: a scene above the screen that
+    // is not laid out only has an estimated height after a change of the lift.
     let end = scroll(&page);
-    if (end - start).abs() > 0.5 {
-        failures.push(format!(
-            "{label}: {count} toggles moved the page {start} -> {end}"
-        ));
+    if let Some(top) = top {
+        let y = now(&page, &top);
+        let moved = y.map(|y| y - top.y);
+        if !moved.is_some_and(|d| d.abs() < 0.6 || forbidden(&mut page, d)) {
+            failures.push(format!(
+                "{label}: {count} toggles moved the page {start} -> {end}, the top row {top:?} is at {y:?}"
+            ));
+        }
     }
     failures
 }
@@ -639,6 +661,32 @@ fn the_row_being_read_keeps_its_place_whenever_a_lift_changes() {
             .collect::<Vec<_>>()
             .join("\n")
     );
+}
+
+/// Pages of several scenes that held a row only by luck: a marker closed
+/// above the caret's row, a scene heading at the top of the screen over a
+/// scene that grew above it, and heights above the screen that are only
+/// guesses after a lift changed.
+#[test]
+fn the_row_being_read_keeps_its_place_on_pages_of_several_scenes() {
+    let pages = [
+        (6, vec![1, 10], false),
+        (14, vec![12, 12], false),
+        (118, vec![1, 8, 12], true),
+    ];
+    let mut failures = Vec::new();
+    for (seed, blocks, rtl) in pages {
+        let spread = blocks.iter().sum::<usize>() / 8 + 1;
+        failures.extend(failures_of(
+            seed,
+            &Shape {
+                blocks,
+                rtl,
+                spread,
+            },
+        ));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 /// The wide run: more seeds, longer pages, pages of several scenes and rows
