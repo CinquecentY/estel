@@ -152,7 +152,35 @@ pub(super) fn check_placed(name: &str, source: &str, width: f32, glyphs: &[(usiz
                             ));
                         }
                     }
-                    check_what_is_drawn(&in_visual_order(&list), source, column, &rows).map(|_| ())
+                    check_what_is_drawn(&in_visual_order(&list), source, column, &rows)?;
+                    let marks: Vec<Mark> = struck
+                        .iter()
+                        .map(|range| Mark {
+                            range: range.clone(),
+                            flags: MarkFlags::STRIKE,
+                        })
+                        .collect();
+                    for row in &rows {
+                        let text_end =
+                            row.range.start + source[row.range.clone()].trim_end_matches(' ').len();
+                        for piece in &row.pieces {
+                            check_piece_strikes(piece, source, text_end, &marks)?;
+                            let drawn_to = piece
+                                .line
+                                .runs
+                                .iter()
+                                .flat_map(|run| run.glyphs.iter())
+                                .map(|glyph| f32::from(glyph.position.x))
+                                .fold(0.0, f32::max);
+                            if piece.width + 0.01 < drawn_to {
+                                return Err(format!(
+                                    "the piece {:?} is {} wide and has a glyph at {drawn_to}",
+                                    piece.range, piece.width
+                                ));
+                            }
+                        }
+                    }
+                    Ok(())
                 });
             }
         }
