@@ -264,6 +264,18 @@ fn a_block_form_leaves_the_armed_marks_as_they_were() {
     page.pending = Some(MarkFlags::ITALIC);
     page.key(' ');
     assert_eq!(page.shown(), vec!["h1:"]);
+    assert_eq!(
+        page.last.as_ref().expect("typed").pending,
+        Some(MarkFlags::ITALIC)
+    );
+}
+
+#[test]
+fn a_block_form_with_nothing_armed_arms_nothing() {
+    let mut page = Page::empty();
+    page.type_str("#");
+    page.key(' ');
+    assert_eq!(page.shown(), vec!["h1:"]);
     assert_eq!(page.last.as_ref().expect("typed").pending, None);
 }
 
