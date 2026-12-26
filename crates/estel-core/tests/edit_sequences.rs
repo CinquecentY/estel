@@ -76,7 +76,8 @@
 //! The run prints how many documents used each of the entries 6 to 11.
 //!
 //! A document that once failed is kept by the state it prints, in
-//! `FIXED_STATES`, and runs again with every run of the tests.
+//! `FIXED_STATES`, `FIXED_WIDE_STATES` or `FIXED_TYPED_STATES`, and runs again
+//! with every run of the tests.
 //!
 //! The generator is deterministic; a failure prints the seed and the document
 //! so it can be repeated.
@@ -1174,6 +1175,9 @@ fn expected(blocks: &[Block]) -> Vec<Item> {
             > 0);
     // Whether an empty block that is not written stands after the last item.
     let mut gap = false;
+    // Where in `flat` the last source text stands that was edited and has a
+    // line that opens a list.
+    let mut edited_list_source: Option<usize> = None;
     for (at, block) in blocks.iter().enumerate() {
         let last_is_item = matches!(
             flat.last(),
@@ -1204,12 +1208,17 @@ fn expected(blocks: &[Block]) -> Vec<Item> {
         }
         gap = false;
         if block.kind() != BlockKind::RawPassthrough {
+            let own_text = written(std::slice::from_ref(block));
+            let own_text = own_text.trim_matches('\n');
+            // An unedited paragraph whose source line starts with two spaces
+            // or a tab, directly after edited source text with a list-opening
+            // line, may read back as part of that text (difference 10).
+            let goes_on_with_source = edited_list_source == flat.len().checked_sub(1)
+                && edited_list_source.is_some()
+                && (own_text.starts_with("  ") || own_text.starts_with('\t'));
             if block.rev() == 0
-                && last_is_item
                 && block.kind() == BlockKind::Paragraph
-                && written(std::slice::from_ref(block))
-                    .trim_matches('\n')
-                    .starts_with([' ', '\t'])
+                && (goes_on_with_source || (last_is_item && own_text.starts_with([' ', '\t'])))
             {
                 // A paragraph that was not edited is written as it was read,
                 // indented; after a list item that is the item going on.
@@ -1255,10 +1264,12 @@ fn expected(blocks: &[Block]) -> Vec<Item> {
             if closes {
                 used(7);
             }
+            let list_opening = source.lines().any(starts_a_list);
             flat.push(Item::Source {
                 text: source,
                 closes,
             });
+            edited_list_source = list_opening.then(|| flat.len() - 1);
         } else {
             let source = block.text().trim_matches('\n');
             if source.lines().next().is_some_and(starts_a_list) {
@@ -2612,7 +2623,7 @@ fn documents_that_failed_before_stay_fixed() {
 
 /// States of the wider generator (marks on one word, bracketed words, a
 /// definition inside a code block) that once failed, kept like the others.
-const FIXED_WIDE_STATES: [u64; 19] = [
+const FIXED_WIDE_STATES: [u64; 21] = [
     8_357_857_123_447_666_016,
     17_231_201_486_903_931_680,
     10_644_234_520_007_608_994,
@@ -2632,6 +2643,8 @@ const FIXED_WIDE_STATES: [u64; 19] = [
     7_131_407_370_940_348_620,
     176_565_649_065_452_678,
     5_910_411_201_283_880_358,
+    2_028_024_047_456_867_646,
+    2_541_182_329_547_362_611,
 ];
 
 #[test]
@@ -2640,6 +2653,22 @@ fn wide_documents_that_failed_before_stay_fixed() {
         .iter()
         .filter_map(|&state| {
             run(&mut Rng(state))
+                .err()
+                .map(|why| format!("state {state}: {why}"))
+        })
+        .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// States of the generator with the keys that type and paste that once failed.
+const FIXED_TYPED_STATES: [u64; 2] = [12_521_987_249_085_323_589, 682_119_306_940_301_380];
+
+#[test]
+fn typed_documents_that_failed_before_stay_fixed() {
+    let failures: Vec<String> = FIXED_TYPED_STATES
+        .iter()
+        .filter_map(|&state| {
+            run_typed(&mut Rng(state))
                 .err()
                 .map(|why| format!("state {state}: {why}"))
         })
@@ -2717,6 +2746,89 @@ fn only_source_text_merges_into_a_block_of_definitions() {
         )];
         assert!(reads_back(&typed, &wrong).is_err(), "{:?}", other.kind());
     }
+}
+
+/// An unedited paragraph indented two spaces or a tab, directly after edited
+/// source text with a list-opening line, may read back as part of that text.
+/// Nothing else is excused by it: a paragraph that was typed or edited, a
+/// heading, a quote, a list item, source text that was not edited, edited
+/// source text without a list-opening line, and a paragraph with one space.
+#[test]
+fn an_indented_paragraph_after_edited_list_source_is_excused_and_nothing_wider() {
+    let edited_source = |text: &str| {
+        Block::created(
+            BlockId(1),
+            BlockKind::RawPassthrough,
+            text.to_owned(),
+            Vec::new(),
+        )
+    };
+    let typed = |kind: BlockKind, text: &str| {
+        Block::created(BlockId(2), kind, text.to_owned(), Vec::new())
+    };
+    let unedited = |file: &str| SceneDoc::parse(file).unwrap().blocks.remove(0);
+    let list_source = "| a | b |\n|---|---|\n| 1 | 2 |\n+ a\nb\nc";
+    let indented = unedited("  indented after a list\n");
+    assert_eq!(indented.rev(), 0);
+    assert_eq!(indented.kind(), BlockKind::Paragraph);
+
+    let second_is_source = |blocks: &[Block]| {
+        matches!(expected(blocks).get(1), Some(Item::Source { .. }))
+    };
+    // The class: it is excused, and the file reads back as one source block
+    // with the paragraph in it, and writes the same bytes again.
+    let blocks = [edited_source(list_source), indented.clone()];
+    assert!(second_is_source(&blocks));
+    let file = written(&blocks);
+    let back = SceneDoc::parse(&file).unwrap().blocks;
+    // (a blank line goes between the table and the list the source holds.)
+    assert_eq!(back.len(), 2, "{file:?}");
+    assert_eq!(back[1].kind(), BlockKind::RawPassthrough);
+    assert!(back[1].text().ends_with("  indented after a list"), "{file:?}");
+    assert!(reads_back(&blocks, &back).is_ok(), "{file:?}");
+    assert_eq!(written(&back), file);
+    // Nothing wider: each of these is an exact block, and the merged read-back
+    // is refused for it.
+    let refused = |second: Block, first: Block| {
+        let blocks = [first, second];
+        assert!(!second_is_source(&blocks), "{blocks:?}");
+        assert!(reads_back(&blocks, &back).is_err(), "{blocks:?}");
+    };
+    // A list item is not made source text by this rule. (A list item next to
+    // list-shaped source text has its own allowance, further up, so the merged
+    // read-back is not refused for it.)
+    let item = typed(
+        BlockKind::ListItem {
+            ordered: false,
+            index: 0,
+            depth: 0,
+        },
+        "indented after a list",
+    );
+    assert!(!second_is_source(&[edited_source(list_source), item]));
+    // Typed or edited paragraph.
+    refused(
+        typed(BlockKind::Paragraph, "indented after a list"),
+        edited_source(list_source),
+    );
+    // Heading, quote and list item.
+    refused(
+        typed(BlockKind::Heading(1), "indented after a list"),
+        edited_source(list_source),
+    );
+    refused(
+        typed(BlockKind::Blockquote, "indented after a list"),
+        edited_source(list_source),
+    );
+    // Edited source text with no list-opening line.
+    refused(indented.clone(), edited_source("| a | b |\n|---|---|\n| 1 | 2 |"));
+    // Source text that was not edited.
+    let plain = unedited("+ a\nb\nc\n");
+    assert_eq!(plain.rev(), 0);
+    refused(indented.clone(), plain);
+    // One space is not an indent that goes on with a list.
+    let one_space = unedited(" indented after a list\n");
+    refused(one_space, edited_source(list_source));
 }
 
 /// The wide run: many more seeds than the test above, with no limit on the
