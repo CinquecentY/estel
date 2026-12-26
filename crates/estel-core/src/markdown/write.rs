@@ -1449,4 +1449,413 @@ mod tests {
         // The limit is what ended the search for at least one of them.
         assert!(reached > 0);
     }
+
+    /// A small generator, the same on every machine.
+    struct Dice(u64);
+
+    impl Dice {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((self.0 >> 33) as usize) % n
+        }
+    }
+
+    /// A character from the sets that make marks hard to write: Latin,
+    /// Arabic and Chinese letters, digits, punctuation, the characters of
+    /// Markdown, blanks and a line break.
+    fn a_character(dice: &mut Dice) -> char {
+        const SETS: [&str; 8] = [
+            "abcdefghijklmnopqrstuvwxyz",
+            "مرحباسلامكتاب",
+            "漢字仮名文章書物",
+            "0123456789",
+            ".,;:!?()[]{}<>\"'/@&%$^=|",
+            "_*~#>-+\\`",
+            " ",
+            "\n",
+        ];
+        const WEIGHTS: [usize; 8] = [45, 8, 8, 4, 15, 12, 6, 2];
+        let mut at = dice.below(WEIGHTS.iter().sum());
+        let mut set = 0;
+        while at >= WEIGHTS[set] {
+            at -= WEIGHTS[set];
+            set += 1;
+        }
+        let chars: Vec<char> = SETS[set].chars().collect();
+        chars[dice.below(chars.len())]
+    }
+
+    /// A character of punctuation or Markdown.
+    fn a_punctuation(dice: &mut Dice) -> char {
+        let chars: Vec<char> = ".,;:!?()[]{}<>\"'/@&%$^=|_*~#>-+\\`".chars().collect();
+        chars[dice.below(chars.len())]
+    }
+
+    /// The flags of the marks of a run, `flags` in all, as sets of one, two
+    /// or three of the three, in an order the dice give.
+    fn a_chain_of_flags(dice: &mut Dice, flags: usize) -> Vec<MarkFlags> {
+        const SETS: [[MarkFlags; 3]; 3] = [
+            [MarkFlags::BOLD, MarkFlags::ITALIC, MarkFlags::STRIKE],
+            [MarkFlags::ITALIC, MarkFlags::STRIKE, MarkFlags::BOLD],
+            [MarkFlags::STRIKE, MarkFlags::BOLD, MarkFlags::ITALIC],
+        ];
+        let mut chain = Vec::new();
+        let mut left = flags;
+        while left > 0 {
+            let size = 1 + dice.below(left.min(3));
+            let first = dice.below(3);
+            let mut set = MarkFlags::NONE;
+            // One flag, or two of the three, or all three.
+            for flag in &SETS[first][..size] {
+                set = set.with(*flag);
+            }
+            chain.push(set);
+            left -= size;
+        }
+        chain
+    }
+
+    /// The flags of a block's run of touching marks, the most of any.
+    fn flags_of_the_run(block: &Block) -> usize {
+        let mut most = 0;
+        let mut now = 0;
+        let mut end = None;
+        for mark in block.marks() {
+            if end != Some(mark.range.start) {
+                now = 0;
+            }
+            now += DELIMITERS
+                .iter()
+                .filter(|(flag, _)| mark.flags.contains(*flag))
+                .count();
+            most = most.max(now);
+            end = Some(mark.range.end);
+        }
+        most
+    }
+
+    /// A block with one run of touching marks of `flags` flags in all, each
+    /// mark on one to three characters, in text of `length` bytes at least.
+    fn a_run_of_marks(dice: &mut Dice, flags: usize, length: usize) -> (Block, bool) {
+        let chain = a_chain_of_flags(dice, flags);
+        let mut text = String::new();
+        for _ in 0..dice.below(6) {
+            text.push(a_character(dice));
+        }
+        let mut marks = Vec::new();
+        for set in chain {
+            let from = text.len();
+            let width = [1, 1, 2, 2, 3, 3, 4][dice.below(7)];
+            // Marks of punctuation only, or with punctuation at the edges,
+            // are the ones that may be written over several ranges.
+            let kind = dice.below(4);
+            for at in 0..width {
+                let edge = at == 0 || at + 1 == width;
+                text.push(match kind {
+                    0 => a_punctuation(dice),
+                    1 if edge => a_punctuation(dice),
+                    _ => a_character(dice),
+                });
+            }
+            marks.push((from..text.len(), set));
+        }
+        for _ in 0..dice.below(6) {
+            text.push(a_character(dice));
+        }
+        // The rest of the length, in words around the run: before or after.
+        let mut more = String::new();
+        let mut words = "lorem ipsum ".chars().cycle();
+        while text.len() + more.len() < length {
+            more.extend(words.next());
+        }
+        if dice.below(2) == 0 {
+            text.push_str(&more);
+        } else {
+            let shift = more.len();
+            text.insert_str(0, &more);
+            for (range, _) in &mut marks {
+                *range = range.start + shift..range.end + shift;
+            }
+        }
+        let heading = !text.contains('\n') && dice.below(4) == 0;
+        (block(&text, &marks), heading)
+    }
+
+    /// The ways a complete search asks about for one block: no limit on the
+    /// ways, 4096 orders as usual.
+    fn tries_of_a_complete_search(block: &Block, heading: bool) -> usize {
+        let search = Search::within(usize::MAX / 2, 4096);
+        inline_within(block, heading, true, &[], &search);
+        search.tries.get()
+    }
+
+    /// Every sequence of the sets of flags with `flags` flags in all.
+    fn every_chain(flags: usize) -> Vec<Vec<MarkFlags>> {
+        let all: [MarkFlags; 7] = [
+            MarkFlags::BOLD,
+            MarkFlags::ITALIC,
+            MarkFlags::STRIKE,
+            MarkFlags::BOLD.with(MarkFlags::ITALIC),
+            MarkFlags::BOLD.with(MarkFlags::STRIKE),
+            MarkFlags::ITALIC.with(MarkFlags::STRIKE),
+            MarkFlags::BOLD
+                .with(MarkFlags::ITALIC)
+                .with(MarkFlags::STRIKE),
+        ];
+        fn go(
+            all: &[MarkFlags],
+            left: usize,
+            so_far: &mut Vec<MarkFlags>,
+            out: &mut Vec<Vec<MarkFlags>>,
+        ) {
+            if left == 0 {
+                out.push(so_far.clone());
+                return;
+            }
+            for &set in all {
+                let size = DELIMITERS
+                    .iter()
+                    .filter(|(flag, _)| set.contains(*flag))
+                    .count();
+                if size <= left {
+                    so_far.push(set);
+                    go(all, left - size, so_far, out);
+                    so_far.pop();
+                }
+            }
+        }
+        let mut out = Vec::new();
+        go(&all, flags, &mut Vec::new(), &mut out);
+        out
+    }
+
+    /// The most ways a complete search asks about, for runs of touching marks
+    /// of each number of flags, with the block it was for. Every run of marks
+    /// on one character each is tried over ten texts, up to eight flags, as a
+    /// paragraph and as a heading; random runs of one to four characters in
+    /// blocks of up to 600 bytes are tried besides. `cargo test --release -p
+    /// estel-core --lib the_most_tries -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a long measurement, for the limits the other tests name"]
+    fn the_most_tries_a_complete_search_needs_by_flags() {
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        const TEXTS: [&str; 10] = [
+            "abcdefghij",
+            "مرحباسلام",
+            "漢字仮名文章書物",
+            "a.b(c)d,e;f:",
+            "a_b*c~d_e*f~",
+            "a\\b#c>d-e+f",
+            "a1b2c3d4e5f6",
+            "ab cd ef gh i",
+            "a\nb\nc\nd\ne\nf",
+            "aم漢b_c*d~e.f",
+        ];
+        // One job: the flags and how it is made, by number.
+        let mut jobs: Vec<(usize, Vec<MarkFlags>, usize, bool)> = Vec::new();
+        for flags in 1..=8 {
+            for chain in every_chain(flags) {
+                for text in 0..TEXTS.len() {
+                    for heading in [false, true] {
+                        jobs.push((flags, chain.clone(), text, heading));
+                    }
+                }
+            }
+        }
+        // `ESTEL_ENUMERATE=0` leaves the enumeration out, and
+        // `ESTEL_RANDOM_UP_TO` the numbers of flags above it.
+        if std::env::var("ESTEL_ENUMERATE").is_ok_and(|v| v == "0") {
+            jobs.clear();
+        }
+        let up_to: usize = std::env::var("ESTEL_RANDOM_UP_TO")
+            .ok()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(10);
+        let enumerated = jobs.len();
+        // Random runs: as many for each number of flags as the search takes
+        // time for, with the number of flags 1 to 10.
+        let scale: usize = std::env::var("ESTEL_RANDOM_RUNS")
+            .ok()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(10_000);
+        let shares = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1];
+        let weights = [10, 10, 10, 10, 10, 5, 3, 2, 1, 1];
+        let randoms: Vec<usize> = (0..up_to.min(10))
+            .flat_map(|at| std::iter::repeat_n(at + 1, scale * weights[at] * shares[at] / 10))
+            .collect();
+        let random = randoms.len();
+        let next = AtomicUsize::new(0);
+        // Per number of flags: runs tried, the most ways, and the block.
+        let found: Mutex<Vec<(usize, usize, String)>> = Mutex::new(vec![(0, 0, String::new()); 12]);
+        let workers = std::thread::available_parallelism().map_or(4, usize::from);
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    loop {
+                        let job = next.fetch_add(1, Ordering::Relaxed);
+                        if job >= enumerated + random {
+                            return;
+                        }
+                        let (flags, block, heading, how) = if job < enumerated {
+                            let (flags, chain, text, heading) = &jobs[job];
+                            let chars: Vec<char> = TEXTS[*text].chars().collect();
+                            let mut text = String::from("x");
+                            let mut marks = Vec::new();
+                            for (at, set) in chain.iter().enumerate() {
+                                let from = text.len();
+                                text.push(chars[at % chars.len()]);
+                                marks.push((from..text.len(), *set));
+                            }
+                            text.push('y');
+                            let heading = *heading && !text.contains('\n');
+                            (*flags, block(&text, &marks), heading, "enumerated")
+                        } else {
+                            let at = job - enumerated;
+                            let flags = randoms[at];
+                            let mut dice = Dice(at as u64 * 7919 + 13);
+                            let length = [0, 40, 120, 300, 600][dice.below(5)];
+                            let (block, heading) = a_run_of_marks(&mut dice, flags, length);
+                            (flags, block, heading, "random")
+                        };
+                        let tries = tries_of_a_complete_search(&block, heading);
+                        let mut found = found.lock().unwrap();
+                        let slot = &mut found[flags_of_the_run(&block).min(11)];
+                        slot.0 += 1;
+                        if tries > slot.1 {
+                            slot.1 = tries;
+                            slot.2 = format!(
+                                "{how} heading {heading} {} bytes {:?} {:?}",
+                                block.text().len(),
+                                block.text(),
+                                block.marks()
+                            );
+                        }
+                        let _ = flags;
+                    }
+                });
+            }
+        });
+        println!("{enumerated} runs enumerated, {random} random");
+        for (flags, (runs, most, block)) in found.lock().unwrap().iter().enumerate() {
+            if *runs > 0 {
+                println!("flags {flags}: {runs} runs, most ways asked about {most}: {block}");
+            }
+        }
+    }
+
+    /// The most flags in a run of touching marks for which the search must
+    /// never stop on its limit, and the longest block, in bytes, for which it
+    /// must not. The sequence test (`edit_sequences`) asks the writer for the
+    /// best way in just these runs; the numbers are the same there. The limit
+    /// is `600_000 / (length + 16)` ways asked about, and the most a complete
+    /// search took for a run of 3 flags was 286 (4 flags: 1056), so 1032 bytes
+    /// is the longest block whose limit, 572, is twice that.
+    const ASKED_FLAGS: usize = 3;
+    const ASKED_BYTES: usize = 1032;
+
+    /// A search for a run within the two numbers above never stops on its
+    /// limit, in any paragraph or heading: it asked about no more ways than
+    /// the limit allows, and the limit was not what ended it.
+    #[test]
+    fn the_search_for_a_run_the_test_asks_the_best_of_never_stops_on_its_limit() {
+        let mut asked = 0;
+        let mut most = 0;
+        let mut check = |block: &Block, heading: bool| {
+            let search = Search::usual_for(block.text().len());
+            inline_within(block, heading, true, &[], &search);
+            most = most.max(search.tries.get());
+            assert!(
+                search.tries.get() <= search.most_tries,
+                "{} ways asked about of {} for {:?} {:?}",
+                search.tries.get(),
+                search.most_tries,
+                block.text(),
+                block.marks()
+            );
+            asked += 1;
+        };
+        // Every run of up to three flags on one character each, in texts of
+        // the longest length.
+        const TEXTS: [&str; 6] = [
+            "abcdefgh",
+            "a.b(c)d*e_f~",
+            "مرحباسلام",
+            "漢字仮名文章",
+            "a\\b#c>d-e+f",
+            "ab cd ef gh",
+        ];
+        for flags in 1..=ASKED_FLAGS {
+            for chain in every_chain(flags) {
+                for text in TEXTS {
+                    let mut body = String::from("x");
+                    let mut marks = Vec::new();
+                    for (at, set) in chain.iter().enumerate() {
+                        let ch = text.chars().cycle().nth(at).unwrap();
+                        let from = body.len();
+                        body.push(ch);
+                        marks.push((from..body.len(), *set));
+                    }
+                    let mut words = "lorem ipsum ".chars().cycle();
+                    while body.len() < ASKED_BYTES {
+                        body.extend(words.next());
+                    }
+                    assert!(body.len() <= ASKED_BYTES);
+                    check(&block(&body, &marks), false);
+                    if !body.contains('\n') {
+                        check(&block(&body, &marks), true);
+                    }
+                }
+            }
+        }
+        // The runs that took the most ways of a complete search for one, two
+        // and three flags, in the longest block, the words before them and
+        // after them.
+        let (b, i, st) = (MarkFlags::BOLD, MarkFlags::ITALIC, MarkFlags::STRIKE);
+        #[allow(clippy::type_complexity)]
+        let worst: [(&str, Vec<(std::ops::Range<usize>, MarkFlags)>, bool); 3] = [
+            ("%!}\"ت<漢m", vec![(0..4, b)], true),
+            ("仮 \\:-$|>_} \n j", vec![(5..9, st), (9..12, b)], false),
+            (",vo文,>:)*,%-", vec![(6..9, b), (9..13, i | st)], true),
+        ];
+        for (text, marks, heading) in worst {
+            // Where the block ends changes the ways asked about, so every
+            // length of the last dozen bytes is tried.
+            for length in ASKED_BYTES - 12..=ASKED_BYTES {
+                for before in [true, false] {
+                    let mut words = "lorem ipsum ".chars().cycle();
+                    let mut more = String::new();
+                    while text.len() + more.len() < length {
+                        more.extend(words.next());
+                    }
+                    let (body, marks) = if before {
+                        let shifted = marks
+                            .iter()
+                            .map(|(r, f)| (r.start + more.len()..r.end + more.len(), *f))
+                            .collect::<Vec<_>>();
+                        (format!("{more}{text}"), shifted)
+                    } else {
+                        (format!("{text}{more}"), marks.clone())
+                    };
+                    check(&block(&body, &marks), heading);
+                }
+            }
+        }
+        // And runs of one to four characters, of punctuation and of letters,
+        // in blocks of every length up to the longest.
+        for case in 0..4000_u64 {
+            let mut dice = Dice(case * 104_729 + 7);
+            let flags = 1 + dice.below(ASKED_FLAGS);
+            let length = [0, 30, 100, 300, 600, 1000, ASKED_BYTES][dice.below(7)];
+            let (block, heading) = a_run_of_marks(&mut dice, flags, length);
+            assert!(block.text().len() <= ASKED_BYTES, "{}", block.text().len());
+            check(&block, heading);
+        }
+        println!("{asked} runs, the most ways asked about {most}");
+        assert!(asked > 4000, "{asked}");
+        assert!(most > 0);
+    }
 }
