@@ -131,6 +131,48 @@ fn place(doc: DocId, block: BlockId, byte: usize) -> Place {
     }
 }
 
+/// The collapsed pins of the laid-out scenes, with the pane's place of each
+/// pin's hit area.
+pub(super) fn pins_among(
+    laid: &std::collections::HashMap<usize, super::flow::SceneLayout>,
+    page: &estel_workspace::MultibufferState,
+    column_left: f32,
+) -> Vec<(Hovered, f32, f32, f32, f32)> {
+    let scroll_top = page.scroll_top() as f32;
+    let mut found = Vec::new();
+    for (&scene, scene_layout) in laid {
+        let top = page.offset(scene) as f32 - scroll_top;
+        for (block, placed) in scene_layout.blocks.iter().enumerate() {
+            for row in &placed.layout.rows {
+                let row_top = top + placed.y + row.y;
+                for pin in row.pins.iter().filter(|pin: &&PinPlace| pin.collapsed) {
+                    let (left, up, right, down) =
+                        hit_area(column_left + pin.x, row_top, row.height, row.size);
+                    found.push((
+                        Hovered {
+                            scene,
+                            block,
+                            start: pin.range.start,
+                        },
+                        left,
+                        up,
+                        right,
+                        down,
+                    ));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// The pin of `pins` whose hit area holds `x`, `y`; the edges are in it.
+pub(super) fn pin_in(pins: &[(Hovered, f32, f32, f32, f32)], x: f32, y: f32) -> Option<Hovered> {
+    pins.iter()
+        .find(|(_, left, up, right, down)| x >= *left && x <= *right && y >= *up && y <= *down)
+        .map(|(pin, ..)| *pin)
+}
+
 impl ProseView {
     /// The bytes of the marker that is being edited, or none when it is not
     /// a marker any more (the page then shows its text as text).
@@ -214,46 +256,19 @@ impl ProseView {
     /// The pins of the laid-out rows, with the pane's place of each pin's hit
     /// area.
     fn pins_in_pane(&self) -> Vec<(Hovered, f32, f32, f32, f32)> {
-        let scroll_top = self.page.scroll_top() as f32;
-        let mut found = Vec::new();
-        for (&scene, laid) in &self.laid {
-            let top = self.page.offset(scene) as f32 - scroll_top;
-            for (block, placed) in laid.blocks.iter().enumerate() {
-                for row in &placed.layout.rows {
-                    let row_top = top + placed.y + row.y;
-                    for pin in row.pins.iter().filter(|pin: &&PinPlace| pin.collapsed) {
-                        let (left, up, right, down) =
-                            hit_area(self.column_left + pin.x, row_top, row.height, row.size);
-                        found.push((
-                            Hovered {
-                                scene,
-                                block,
-                                start: pin.range.start,
-                            },
-                            left,
-                            up,
-                            right,
-                            down,
-                        ));
-                    }
-                }
-            }
-        }
-        found
+        pins_among(&self.laid, &self.page, self.column_left)
     }
 
     /// The pin at `x`, `y` of the pane, if one is. The edges of the hit area
     /// are part of it, the left one and the right one alike.
     pub fn pin_at(&self, x: f32, y: f32) -> Option<Hovered> {
-        self.pins_in_pane()
-            .into_iter()
-            .find(|(_, left, up, right, down)| x >= *left && x <= *right && y >= *up && y <= *down)
-            .map(|(pin, ..)| pin)
+        pin_in(&self.pins_in_pane(), x, y)
     }
 
     /// The pointer moved over the pane without a button: a pin under it is
     /// drawn brighter.
     pub fn hover_at(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
+        self.pointer = Some((x, y));
         let over = self.pin_at(x, y);
         if over != self.hovered_pin {
             self.hovered_pin = over;
@@ -263,6 +278,7 @@ impl ProseView {
 
     /// The pointer left the pane.
     pub fn hover_off(&mut self, cx: &mut Context<Self>) {
+        self.pointer = None;
         if self.hovered_pin.take().is_some() {
             cx.notify();
         }

@@ -1265,3 +1265,47 @@ fn both_edges_of_the_hit_area_of_a_pin_hit_and_a_hair_beyond_them_misses() {
     assert!(pin_at(&page, (middle, top - 0.01)).is_none());
     assert!(pin_at(&page, (middle, bottom + 0.01)).is_none());
 }
+
+/// Scrolls the page as the wheel does, without the pointer moving (the
+/// harness's own wheel puts the pointer on the middle of the page first).
+fn wheel(page: &mut Page, delta: f32) {
+    let prose = page
+        .view
+        .read_with(&page.cx, |window, _| window.prose().clone());
+    page.with_window(|_, cx| {
+        prose.update(cx, |prose, cx| {
+            prose.scroll(gpui_kit::ScrollDelta::Pixels(gpui_kit::point(
+                gpui_kit::px(0.0),
+                gpui_kit::px(delta),
+            )));
+            cx.notify();
+        });
+    });
+    page.frame();
+}
+
+#[test]
+fn a_page_that_scrolls_under_a_still_pointer_moves_the_hover_with_it() {
+    let filler = "words of the line before\n\n".repeat(6);
+    let mut page = with_text(&format!("{filler}a [TODO] b\n\n{filler}{filler}{filler}"));
+    // The pin is in the seventh block: the point is the first pin's, the row
+    // is that block's.
+    let (x, _) = pin_point(&page);
+    let y = page.view.read_with(&page.cx, |window, cx| {
+        let rows = window.prose().read(cx).rows().to_vec();
+        let row = rows
+            .iter()
+            .find(|row| row.block == Some(6))
+            .expect("the row of the pin");
+        row.y + row.height / 2.0
+    });
+    let plain = pin_items(&page)[0].1;
+    hover(&mut page, (x, y));
+    assert_ne!(pin_items(&page)[0].1, plain, "under the pointer");
+    // The page goes up and the pin with it: the pointer has not moved.
+    wheel(&mut page, -100.0);
+    assert_eq!(pin_items(&page)[0].1, plain, "the pin left the pointer");
+    // And back: the pin comes under a pointer that did not move.
+    wheel(&mut page, 100.0);
+    assert_ne!(pin_items(&page)[0].1, plain, "the pin came back under it");
+}

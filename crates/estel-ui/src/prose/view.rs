@@ -254,6 +254,9 @@ pub struct ProseView {
     pub(super) editing: Option<EditingMarker>,
     /// The pin the pointer is over.
     pub(super) hovered_pin: Option<super::pins::Hovered>,
+    /// Where the pointer rests over the pane, so that the pin under it is
+    /// found again when the page moves under it.
+    pub(super) pointer: Option<(f32, f32)>,
     /// Where the caret was when the window was last told, so it is told when
     /// it moves.
     reported_caret: Option<Selection<super::place::Place>>,
@@ -311,6 +314,7 @@ impl ProseView {
             dash: None,
             editing: None,
             hovered_pin: None,
+            pointer: None,
             reported_caret: None,
             _subscriptions: vec![watch],
         }
@@ -620,6 +624,28 @@ impl ProseView {
                 )
             })
             .collect();
+        for &(slot, _) in &visible {
+            if !layouts.contains_key(&slot)
+                && let Some(scene) = lay_out_scene(
+                    &mut self.cache,
+                    session,
+                    self.page.slots(),
+                    slot,
+                    &ctx,
+                    hash,
+                    self.editing,
+                )
+            {
+                layouts.insert(slot, scene);
+            }
+        }
+        // The page may have moved under a pointer that did not: the pin under
+        // it is the one of this frame.
+        if let Some((x, y)) = self.pointer {
+            let left = ((pane_width - column) / 2.0).max(0.0);
+            let pins = super::marker_edit::pins_among(&layouts, &self.page, left);
+            self.hovered_pin = super::marker_edit::pin_in(&pins, x, y);
+        }
         let mut builder = FrameBuilder::new(&ctx, pane_width, pane_height);
         let slots = self.page.slots();
         let selection = self.caret.selection.and_then(|selection| {
