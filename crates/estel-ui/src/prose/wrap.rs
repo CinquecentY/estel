@@ -12,7 +12,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use estel_core::{break_opportunities, grapheme_starts};
-use gpui_kit::{LineLayout, ShapedGlyphs, ShapedLine, ShapedRun, SharedString};
+use gpui_kit::{
+    LineLayout, ShapedGlyph, ShapedGlyphs, ShapedLine, ShapedRun, SharedString, point, px,
+};
 
 /// How far apart, in logical pixels, the first and the last letter of a list
 /// have to be for the list to have a direction. Letters sit at least a glyph
@@ -123,23 +125,25 @@ pub fn text_to_shape(source: &str) -> Cow<'_, str> {
 /// Whether the glyphs of `line` are listed from right to left: the first
 /// letter of the list is to the right of the last one.
 ///
-/// A letter is a character that starts a grapheme and draws something; its
-/// place is the leftmost of its glyphs. What does not count is what the shaper
+/// A letter is a glyph that starts a grapheme and draws something (a glyph
+/// draws if any character of its cluster does; see `draws`); its place is the
+/// leftmost of the glyphs of its byte. What does not count is what the shaper
 /// draws beside a letter: a mark (it is no grapheme of its own), and the
-/// characters that draw nothing (`is_silent`), whose glyph can sit to either
-/// side of the letter next to it, anywhere in the list. The list of a line
+/// glyphs of characters that draw nothing (`is_silent`) on their own, which
+/// can sit to either side of the letter next to them, anywhere in the list. The list of a line
 /// that has fewer than two letters, or whose first and last letter share a
 /// place, has no direction by its letters and is left as it is, with one
 /// exception (see `room_is_left_to_a_silent_glyph`).
 fn listed_right_to_left(line: &ShapedLine) -> bool {
     let starts = grapheme_starts(&line.text);
+    let clusters = glyph_starts(line);
     let letters = || {
         line.runs
             .iter()
             .flat_map(|run| run.glyphs.iter())
             .filter(|glyph| {
                 (glyph.index == 0 || starts.binary_search(&glyph.index).is_ok())
-                    && char_at(&line.text, glyph.index).is_some_and(|c| !is_silent(c))
+                    && draws(&clusters, &line.text, glyph.index)
             })
     };
     let place = |index: usize| {
@@ -161,7 +165,8 @@ fn listed_right_to_left(line: &ShapedLine) -> bool {
 /// of this kind is the mirrored one.
 fn room_is_left_to_a_silent_glyph(line: &ShapedLine) -> bool {
     let glyphs = || line.runs.iter().flat_map(|run| run.glyphs.iter());
-    let silent = |index: usize| char_at(&line.text, index).is_some_and(is_silent);
+    let clusters = glyph_starts(line);
+    let silent = |index: usize| !draws(&clusters, &line.text, index);
     let xs = || glyphs().map(|glyph| f32::from(glyph.position.x));
     let (least, most) = (xs().fold(f32::MAX, f32::min), xs().fold(f32::MIN, f32::max));
     match (glyphs().next(), glyphs().last()) {
@@ -359,9 +364,35 @@ fn leftmost(line: &ShapedLine, shown: usize) -> f32 {
         .unwrap_or(0.0)
 }
 
-/// The character that starts at byte `at` of `text`, if one does.
-fn char_at(text: &str, at: usize) -> Option<char> {
-    text.get(at..)?.chars().next()
+/// Every byte a glyph of `line` starts at, once, in order.
+fn glyph_starts(line: &ShapedLine) -> Vec<usize> {
+    let mut starts: Vec<usize> = line
+        .runs
+        .iter()
+        .flat_map(|run| run.glyphs.iter())
+        .map(|glyph| glyph.index)
+        .collect();
+    starts.sort_unstable();
+    starts.dedup();
+    starts
+}
+
+/// Where the cluster of the glyph that starts at `index` ends: at the start of
+/// the next glyph, or at the end of `text`. A text system can put a character
+/// that draws nothing into the cluster of the one next to it, and give all the
+/// glyphs of that cluster the byte of the first character.
+fn cluster_end(starts: &[usize], text: &str, index: usize) -> usize {
+    let next = starts.partition_point(|&start| start <= index);
+    starts.get(next).copied().unwrap_or(text.len())
+}
+
+/// Whether the glyph that starts at `index` draws anything: whether any
+/// character of its cluster does. What a glyph draws is told by its cluster and
+/// not by the character at its byte, which can be one that draws nothing with
+/// an emoji or a letter behind it in the same cluster.
+fn draws(starts: &[usize], text: &str, index: usize) -> bool {
+    text.get(index..cluster_end(starts, text, index))
+        .is_some_and(|cluster| cluster.chars().any(|c| !is_silent(c)))
 }
 
 /// Whether `byte` is in struck text. `struck` holds the struck byte ranges of
@@ -380,6 +411,7 @@ fn strikes_in_order(row: &ShapedLine, start: usize, struck: &[Range<usize>]) -> 
         return Vec::new();
     }
     let glyphs = || row.runs.iter().flat_map(|run| run.glyphs.iter());
+    let clusters = glyph_starts(row);
     let row_end = glyphs()
         .next()
         .map_or(0.0, |glyph| f32::from(glyph.position.x))
@@ -389,7 +421,7 @@ fn strikes_in_order(row: &ShapedLine, start: usize, struck: &[Range<usize>]) -> 
     for glyph in glyphs() {
         // A glyph that draws nothing does not begin or end a line: it can lie
         // to either side of the letter next to it.
-        if char_at(&row.text, glyph.index).is_some_and(is_silent) {
+        if !draws(&clusters, &row.text, glyph.index) {
             continue;
         }
         let x = f32::from(glyph.position.x);
@@ -432,7 +464,7 @@ fn strikes_drawn(
     let mut previous: Option<usize> = None;
     for &place in places {
         let (byte, _) = drawn.glyphs[place];
-        if char_at(source, byte).is_some_and(is_silent) {
+        if !draws(&drawn.clusters, source, byte) {
             continue;
         }
         if !is_struck(struck, byte) {
@@ -497,7 +529,14 @@ fn settle(
     core: &dyn Fn(&ShapedLine, &Range<usize>) -> Ink,
 ) -> Vec<Piece> {
     let text = &source[range.clone()];
-    let lead = text.len() - text.trim_start_matches(is_silent).len();
+    // Controls in front are cut off only where no glyph reaches over the cut: a
+    // glyph whose cluster holds them draws what is behind them too, and keeps
+    // them with it.
+    let lead = outside_clusters(
+        line,
+        text,
+        text.len() - text.trim_start_matches(is_silent).len(),
+    );
     let trail = text.len() - text.trim_end_matches(is_silent).len();
     // Its glyphs take no room, so it ends where its last glyph is.
     let silent = |line: ShapedLine, range: Range<usize>, x: f32, shift: f32| Piece {
@@ -530,6 +569,26 @@ fn settle(
             width,
             strikes,
         } = core(&line, &range);
+        // A cut starts the line at the first glyph of its list, which is not
+        // always the leftmost one: a mark listed before the glyph it sits on
+        // can be drawn to its right. Where a glyph lies left of that start,
+        // every glyph is moved right by as much and the text is drawn that
+        // much further left, so that nothing lies left of the start of the
+        // line and nothing is drawn anywhere else.
+        if shift < 0.0 {
+            let by = -shift;
+            return Piece {
+                range,
+                x,
+                shift: 0.0,
+                width: width + by,
+                strikes: strikes
+                    .into_iter()
+                    .map(|strike| strike.start + by..strike.end + by)
+                    .collect(),
+                line: Rc::new(moved_right(&line, by)),
+            };
+        }
         Piece {
             range,
             x,
@@ -581,6 +640,48 @@ fn settle(
         pieces.push(silent(tail, stop..range.end, x + reach, 0.0));
     }
     pieces
+}
+
+/// `at`, a place of `text` that a line is to be cut at, moved back to where a
+/// glyph of `line` starts when the cluster of that glyph reaches over it. A cut
+/// there would take the glyphs of the cluster with the bytes before it.
+fn outside_clusters(line: &ShapedLine, text: &str, at: usize) -> usize {
+    let starts = glyph_starts(line);
+    let before = starts.partition_point(|&start| start < at);
+    match before.checked_sub(1).map(|last| starts[last]) {
+        Some(start) if at < cluster_end(&starts, text, start) => start,
+        _ => at,
+    }
+}
+
+/// `line` with every glyph `by` pixels further right.
+fn moved_right(line: &ShapedLine, by: f32) -> ShapedLine {
+    let runs = line
+        .runs
+        .iter()
+        .map(|run| ShapedRun {
+            font_id: run.font_id,
+            glyphs: ShapedGlyphs::from_vec(
+                run.glyphs
+                    .iter()
+                    .map(|glyph| ShapedGlyph {
+                        position: point(glyph.position.x + px(by), glyph.position.y),
+                        ..glyph.clone()
+                    })
+                    .collect(),
+            ),
+        })
+        .collect();
+    let mut moved = line.clone();
+    *moved = Arc::new(LineLayout {
+        font_size: line.font_size,
+        width: line.width,
+        ascent: line.ascent,
+        descent: line.descent,
+        runs,
+        len: line.len(),
+    });
+    moved
 }
 
 /// How a row cut from a line that is not drawn in the order of its bytes is
