@@ -709,7 +709,11 @@ fn check_cuts(
             total += all;
         }
         check_fill(line, limit, &pushes, &rows)?;
-        if (total - f32::from(shaped.width())).abs() > 0.05 {
+        // The glyphs of a long line sit at places that are rounded to a
+        // fraction of a pixel that grows with the line, and sum to its width
+        // within as much.
+        let width = f32::from(shaped.width());
+        if (total - width).abs() > 0.05_f32.max(width * 1e-5) {
             return Err(format!(
                 "the rows take {total} together but the line is {} wide",
                 shaped.width()
@@ -1056,12 +1060,24 @@ pub(super) fn check_piece_strikes(
     for (at, &(x, byte)) in glyphs.iter().enumerate() {
         // Where the last glyph ends is not told by the list, which is all
         // there is: a point at its start is looked at in its place. A glyph
-        // with no room before the end of the piece (a mark listed at the
-        // pen, after the last letter) is left out.
+        // with no room (a mark listed at the pen, where a space that hangs
+        // after it is listed too, or at the end of the piece) is left out.
         let next = match glyphs.get(at + 1) {
             Some(&(next, _)) => next,
-            None if x + 2.0 * MEASURABLE <= piece.width => x + 2.0 * MEASURABLE,
-            None => continue,
+            None => {
+                let crowded = piece
+                    .line
+                    .runs
+                    .iter()
+                    .flat_map(|run| run.glyphs.iter())
+                    .filter(|glyph| piece.range.start + glyph.index != byte)
+                    .map(|glyph| f32::from(glyph.position.x))
+                    .any(|other| other >= x && other - x < MEASURABLE);
+                if crowded || x + 2.0 * MEASURABLE > piece.width {
+                    continue;
+                }
+                x + 2.0 * MEASURABLE
+            }
         };
         if next - x < MEASURABLE {
             continue;

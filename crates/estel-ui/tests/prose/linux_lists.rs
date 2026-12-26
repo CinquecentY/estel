@@ -463,3 +463,25 @@ fn a_line_over_the_glyph_at_the_end_of_a_piece_that_is_not_struck_is_seen() {
         "the last glyph is not struck and has a line over it"
     );
 }
+
+#[test]
+fn a_mark_listed_where_a_struck_space_hangs_after_it_is_not_judged_for_a_line() {
+    // The accent has no room of its own: the spaces that hang after the
+    // letter are struck, and the line over them is not over the accent.
+    let source = " \u{301}   ";
+    let list = hand_made(
+        source,
+        18.0,
+        &[(0, 0.0), (0, 4.5), (3, 4.5), (4, 9.0), (5, 13.5)],
+    );
+    let marks = [Mark {
+        range: 3..6,
+        flags: MarkFlags::STRIKE,
+    }];
+    let end = source.trim_end_matches(' ').len();
+    for row in rows_of(&list, source, &[3..6], 14.0, 14.0) {
+        for piece in &row.pieces {
+            check_piece_strikes(piece, source, end, &marks).expect("no fault in the line");
+        }
+    }
+}
