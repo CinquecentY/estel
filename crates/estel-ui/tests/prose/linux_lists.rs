@@ -479,7 +479,7 @@ fn a_mark_listed_where_a_struck_space_hangs_after_it_is_not_judged_for_a_line() 
         flags: MarkFlags::STRIKE,
     }];
     let end = source.trim_end_matches(' ').len();
-    for row in rows_of(&list, source, &[3..6], 14.0, 14.0) {
+    for row in rows_of(&list, source, std::slice::from_ref(&(3..6)), 14.0, 14.0) {
         for piece in &row.pieces {
             check_piece_strikes(piece, source, end, &marks).expect("no fault in the line");
         }
