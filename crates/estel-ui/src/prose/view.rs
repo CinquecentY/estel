@@ -89,6 +89,22 @@ pub(super) fn lift_through(scene: &SceneLayout, block: usize, byte: usize, upstr
     above + rows.iter().take(held + 1).map(|row| row.lift).sum::<f32>()
 }
 
+/// Where the row of `block` that holds `byte` is in `scene`: how far its top is
+/// from the scene's top, and how tall it is.
+pub(super) fn row_inside(
+    scene: &SceneLayout,
+    block: usize,
+    byte: usize,
+    upstream: bool,
+) -> Option<(f32, f32)> {
+    let placed = scene.blocks.get(block)?;
+    let row = placed
+        .layout
+        .rows
+        .get(row_holding(&placed.layout.rows, byte, upstream))?;
+    Some((placed.y + row.y, row.height))
+}
+
 impl RowPlace {
     /// The place of the first row of text that shows now, found in the scenes
     /// of the last frame at the page's scroll position as it is now, so that

@@ -467,7 +467,19 @@ impl ProseView {
                 let head = live.pos_of(place)?;
                 let rows = live.rows(head.scene, head.block);
                 let row = nav::row_of(&rows, head.byte, head.upstream);
-                let regained = drawn.get(&head.scene).map_or(0.0, |was| {
+                // The page holds the row the last frame drew on the screen
+                // where it was, whatever else changed above it, such as a
+                // marker that closed. Where a row stands otherwise is guessed
+                // from the room it gained. The page is moved only when the
+                // row needs it by the guess and where it is held.
+                let was = drawn.get(&head.scene);
+                let held = was.and_then(|was| {
+                    let (inside, height) =
+                        super::view::row_inside(was, head.block, head.byte, head.upstream)?;
+                    let y = page.offset(head.scene) - page.scroll_top() + f64::from(inside);
+                    (y + f64::from(height) > 0.0 && y < pane_height).then_some(inside)
+                });
+                let regained = was.map_or(0.0, |was| {
                     let lift = |scene: &SceneLayout| {
                         super::view::lift_through(scene, head.block, head.byte, head.upstream)
                     };
@@ -479,12 +491,25 @@ impl ProseView {
                     margin: f64::from(Typography::STANDARD.caret_margin()),
                     near: page.materialize_range().contains(&head.scene),
                 };
-                scroll_to_show(
-                    page.offset(head.scene),
-                    f64::from(live.row_top(head.scene, head.block, row) - regained),
-                    f64::from(live.row_height(head.scene, head.block, row)),
-                    reach,
-                )
+                let show = |top: f32| {
+                    scroll_to_show(
+                        page.offset(head.scene),
+                        f64::from(top),
+                        f64::from(live.row_height(head.scene, head.block, row)),
+                        reach,
+                    )
+                };
+                let guessed = show(live.row_top(head.scene, head.block, row) - regained);
+                let Some(held) = held else {
+                    return guessed;
+                };
+                let held = show(held);
+                let way = |to: Option<f64>| to.map(|to| to > reach.scroll_top);
+                if way(guessed) == way(held) {
+                    guessed
+                } else {
+                    None
+                }
             })
             .flatten();
         if !drawn.is_empty() {
