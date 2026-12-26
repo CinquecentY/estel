@@ -811,3 +811,375 @@ fn two_hundred_open_pins_scrolled_a_little_shape_no_note_again() {
     // And the notes on screen are laid out: a lift on every visible pin row.
     assert!(rows(&page).iter().filter(|row| row.lift > 0.0).count() > 3);
 }
+
+// Which side a note takes ----------------------------------------------------------
+
+use estel_ui::prose::layout::{BlockLayout, LayoutContext, PinPlace, RowKind, layout_block_with};
+use estel_ui::prose::notes::Notes;
+use estel_ui::prose::typography::{ParagraphStyle, Typography};
+use estel_ui::theme::{Theme, ThemeName};
+
+fn lay(markdown: &str, column: f32) -> BlockLayout {
+    let system = super::common::text_system();
+    let blocks = super::common::blocks_of(markdown);
+    let theme = Theme::new(ThemeName::SlateDark);
+    layout_block_with(
+        &blocks[0],
+        &LayoutContext {
+            text: &system,
+            typography: &Typography::STANDARD,
+            style: ParagraphStyle::WebSerialBlock,
+            theme: &theme,
+            column,
+            notes: Notes {
+                cache: None,
+                lifted: true,
+            },
+        },
+        None,
+    )
+}
+
+/// Where a pin's note stands: from where its box starts to where it ends.
+fn extent(pin: &PinPlace) -> (f32, f32) {
+    let note = pin.note.as_ref().expect("a note");
+    match pin.side {
+        Side::Right => (pin.x + 4.0, pin.x + 4.0 + note.box_width),
+        Side::Left => (pin.x + 6.0 - note.box_width, pin.x + 6.0),
+    }
+}
+
+fn pins_of(layout: &BlockLayout) -> Vec<PinPlace> {
+    layout
+        .rows
+        .iter()
+        .flat_map(|row| row.pins.iter().cloned())
+        .collect()
+}
+
+#[test]
+fn a_note_that_fits_on_the_right_stands_there_on_one_line() {
+    let layout = lay("one [TODO: short] two", 700.0);
+    let pin = &pins_of(&layout)[0];
+    assert_eq!(pin.side, Side::Right);
+    assert_eq!(
+        pin.note
+            .as_ref()
+            .unwrap()
+            .lines
+            .as_ref()
+            .unwrap()
+            .lines
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn a_note_that_does_not_fit_on_the_right_but_fits_on_the_left_stands_on_the_left() {
+    let text = format!(
+        "{}[TODO: a note that needs more room than is left]",
+        "a".repeat(58)
+    );
+    let layout = lay(&text, 700.0);
+    let pin = &pins_of(&layout)[0];
+    assert_eq!(pin.side, Side::Left);
+    let (from, to) = extent(pin);
+    assert!(from >= 0.0 && to <= 700.0, "{from}..{to}");
+    assert_eq!(
+        pin.note
+            .as_ref()
+            .unwrap()
+            .lines
+            .as_ref()
+            .unwrap()
+            .lines
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn a_note_that_fits_on_neither_side_is_wrapped_on_the_wider_one() {
+    let words = "alpha bravo charlie delta echo foxtrot golf hotel ".repeat(4);
+    let text = format!("{}[TODO: {words}]", "a".repeat(30));
+    let layout = lay(&text, 700.0);
+    let pin = &pins_of(&layout)[0];
+    // The pin is nearer the left: the right side is the wider.
+    assert_eq!(pin.side, Side::Right);
+    let lines = pin.note.as_ref().unwrap().lines.as_ref().unwrap();
+    assert!(lines.lines.len() > 1 && lines.lines.len() <= 3);
+    let (from, to) = extent(pin);
+    assert!(to <= 700.0 + 0.01 && from >= 0.0);
+}
+
+#[test]
+fn no_note_crosses_the_next_pin_the_edge_or_the_rule_of_a_quote_or_the_bullet_of_a_list_item() {
+    let notes = [
+        "[TODO: first note that is long enough to matter here]",
+        "[RETCON: second]",
+        "[TODO: third one with a few more words in it too]",
+        "[TODO]",
+    ];
+    for prefix in ["", "> ", "- ", "# "] {
+        for gap in [1, 3, 8, 15, 30] {
+            let filler = "w".repeat(gap);
+            let text = format!(
+                "{prefix}start {} {filler} {} {filler} {} {filler} {} end",
+                notes[0], notes[1], notes[2], notes[3]
+            );
+            let layout = lay(&text, 700.0);
+            let text_left = layout.rows[0].x;
+            for row in &layout.rows {
+                let mut spans: Vec<(f32, f32)> = Vec::new();
+                for pin in &row.pins {
+                    let (from, to) = extent(pin);
+                    assert!(
+                        from >= text_left - 0.01 && to <= 700.0 + 0.01,
+                        "{prefix:?} {gap}: {from}..{to} against {text_left}..700"
+                    );
+                    spans.push((from, to));
+                }
+                spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+                for pair in spans.windows(2) {
+                    // A note ends where the next pin's head begins at the most.
+                    assert!(
+                        pair[0].1 <= pair[1].0 + 8.0 || pair[1].0 >= pair[0].1 - 8.0,
+                        "{prefix:?} {gap}: {pair:?}"
+                    );
+                }
+            }
+            assert!(matches!(
+                layout.kind,
+                RowKind::Paragraph | RowKind::Quote | RowKind::ListItem | RowKind::Heading(_)
+            ));
+        }
+    }
+}
+
+#[test]
+fn a_pin_with_no_room_keeps_a_hairline_and_its_row_is_still_lifted_by_fourteen() {
+    // A column barely wider than the pin.
+    let layout = lay("[TODO: words that cannot be placed]", 20.0);
+    let pin = &pins_of(&layout)[0];
+    let note = pin.note.as_ref().expect("a note");
+    assert!(note.lines.is_none(), "no room for words");
+    assert!(note.box_width >= 0.0 && note.box_width < 20.0);
+    assert_eq!(layout.rows[0].lift, 14.0);
+}
+
+#[test]
+fn the_earlier_pin_of_the_text_has_the_first_choice_of_a_gap() {
+    // Two pins close together: the first note takes the room to its right,
+    // the second has none on its left and goes to its own right.
+    let layout = lay(
+        &format!(
+            "{}[TODO: first]{}[TODO: second]{}",
+            "a".repeat(10),
+            "b".repeat(14),
+            "c".repeat(20)
+        ),
+        700.0,
+    );
+    let pins = pins_of(&layout);
+    assert_eq!(pins.len(), 2);
+    let first = extent(&pins[0]);
+    let second = extent(&pins[1]);
+    assert!(
+        first.1 <= second.0 + 8.0 || second.1 <= first.0 + 8.0,
+        "{first:?} {second:?}"
+    );
+}
+
+// What it leaves alone ---------------------------------------------------------------
+
+#[test]
+fn a_marker_being_edited_has_no_note_no_lift_and_the_key_does_not_close_it() {
+    let mut page = with_text("a [TODO: note] b\n\nsecond [RETCON: two] row\n");
+    open_now(&mut page);
+    assert_eq!(rows(&page).iter().filter(|row| row.lift > 0.0).count(), 2);
+    key(&mut page, "right right right");
+    page.frame();
+    assert!(editing(&page), "the caret entered the marker");
+    let lifts: Vec<f32> = laid(&page)
+        .iter()
+        .flat_map(|layout| layout.rows.iter().map(|row| (row.lift, row.pins.len())))
+        .map(|(lift, _)| lift)
+        .collect();
+    assert_eq!(
+        lifts.iter().filter(|lift| **lift > 0.0).count(),
+        1,
+        "{lifts:?}"
+    );
+    assert!(
+        items(&page)
+            .iter()
+            .any(|item| matches!(item, PaintItem::Tint { .. })),
+        "the source on its tint"
+    );
+    // The key changes the flag and leaves the marker open.
+    reduce_motion(&mut page, true);
+    key(&mut page, "ctrl-k m");
+    assert!(!expanded(&page));
+    assert!(editing(&page));
+    key(&mut page, "ctrl-k m");
+    assert!(expanded(&page));
+    assert!(editing(&page));
+}
+
+#[test]
+fn a_pin_that_comes_back_while_the_state_is_on_is_open_at_once_with_no_motion() {
+    let mut page = with_text("a [TODO: note] b\n");
+    open_now(&mut page);
+    key(&mut page, "right right right");
+    page.frame();
+    assert!(editing(&page));
+    // Leave the marker: it is a pin again, open, and nothing moves.
+    reduce_motion(&mut page, false);
+    key(&mut page, "escape");
+    page.frame();
+    assert!(!editing(&page));
+    assert_eq!(pins(&page)[0].state, PinState::Open);
+    assert_eq!(pins(&page)[0].reveal, 1.0);
+    assert_eq!(
+        page.view
+            .read_with(&page.cx, |window, cx| window.prose().read(cx).pin_motions()),
+        0
+    );
+    assert!(!animating(&page));
+}
+
+#[test]
+fn the_flag_is_changed_by_the_key_alone() {
+    let mut page = with_text("a [TODO: note] b\n");
+    key(&mut page, "ctrl-k m");
+    assert!(expanded(&page));
+    // Typing, undo, a theme change, a resize, scrolling and a lost focus leave it.
+    super::edit::type_text(&mut page, "x");
+    key(&mut page, "ctrl-z");
+    page.resize(900.0, 500.0);
+    nudge(&mut page, -20.0);
+    gpui_kit::VisualTestContext::from_window(page.handle, &page.cx).deactivate_window();
+    page.frame();
+    assert!(expanded(&page));
+}
+
+#[test]
+fn a_resize_in_the_middle_of_a_motion_goes_on_with_it() {
+    let mut page = with_text("one [TODO: first] two\n");
+    key(&mut page, "ctrl-k m");
+    wait(&mut page, 100);
+    let at_100 = bar(&page);
+    page.resize(800.0, 500.0);
+    assert!(animating(&page));
+    assert!(bar(&page) >= at_100 - 0.5, "the bar did not start over");
+    wait(&mut page, 260);
+    near(bar(&page), corner());
+    assert_eq!(reveal(&page), 1.0);
+}
+
+#[test]
+fn reduced_motion_is_read_at_the_press_and_a_motion_already_running_runs_out() {
+    let mut page = with_text("one [TODO: first] two\n");
+    key(&mut page, "ctrl-k m");
+    wait(&mut page, 50);
+    reduce_motion(&mut page, true);
+    wait(&mut page, 400);
+    near(bar(&page), corner());
+    assert_eq!(reveal(&page), 1.0);
+    assert!(!animating(&page));
+}
+
+// What the driver is told ---------------------------------------------------------------
+
+#[cfg(feature = "driver")]
+#[test]
+fn the_driver_reads_an_open_pin_as_its_bar_and_its_note_as_a_node_as_wide_as_what_shows() {
+    use gpui_kit::test::TestWindowExt;
+    let mut page = with_text("one [TODO: first] two\n");
+    let bounds = |page: &mut Page, id: &'static str| {
+        page.with_window(|window, _| {
+            let found = window.try_find((id, 0_usize)).map(|node| node.bounds());
+            found.map(|b| (f32::from(b.size.width), f32::from(b.size.height)))
+        })
+    };
+    assert!(
+        bounds(&mut page, "marker-note").is_none(),
+        "closed: no note node"
+    );
+    key(&mut page, "ctrl-k m");
+    wait(&mut page, 150);
+    let (pin_width, bar_now) = bounds(&mut page, "marker").expect("the pin");
+    assert_eq!(pin_width, 10.0);
+    // The node sits on a device pixel.
+    assert!((bar_now - pins(&page)[0].bar_height).abs() < 0.5);
+    let (note_width, _) = bounds(&mut page, "marker-note").expect("the note");
+    assert!(note_width > 0.0, "{note_width}");
+    wait(&mut page, 300);
+    let (full, _) = bounds(&mut page, "marker-note").expect("the note");
+    assert!(full > note_width);
+    let value = page.with_window(|window, _| {
+        window
+            .try_find(("marker-note", 0_usize))
+            .and_then(|node| node.value().map(str::to_owned))
+    });
+    assert_eq!(value.as_deref(), Some("TODO: first"));
+}
+
+// What it costs in a release build: `cargo test --release -p estel-ui --test prose
+// -- --ignored expanded::cost`. The numbers are printed; the checks are the limits
+// the page is held to.
+
+fn long_scene() -> String {
+    (0..1000)
+        .map(|n| {
+            if n % 2 == 0 {
+                format!(
+                    "Paragraph {n} with some words in the middle [TODO: note {n} about the thing] and more words to finish the line, enough of them to wrap onto a second row of text.\n\n"
+                )
+            } else {
+                format!(
+                    "Paragraph {n} with no marker at all, only words to fill the line, enough of them to wrap onto a second row of text as well.\n\n"
+                )
+            }
+        })
+        .collect()
+}
+
+fn timed(page: &mut Page, mut body: impl FnMut(&mut Page)) -> f64 {
+    let start = std::time::Instant::now();
+    body(page);
+    start.elapsed().as_secs_f64() * 1000.0
+}
+
+#[test]
+#[ignore = "timing: run in a release build"]
+fn cost_of_a_keystroke_and_of_the_toggle() {
+    const KEYS: usize = 40;
+    let mut page = with_text(&long_scene());
+    let mut typed = |page: &mut Page| -> f64 {
+        let mut all: Vec<f64> = (0..KEYS)
+            .map(|_| timed(page, |page| super::edit::type_text(page, "x")))
+            .collect();
+        all.sort_by(f64::total_cmp);
+        all[all.len() / 2]
+    };
+    let off = typed(&mut page);
+    reduce_motion(&mut page, true);
+    let open = timed(&mut page, |page| {
+        key(page, "ctrl-k m");
+        page.frame();
+    });
+    let on = typed(&mut page);
+    let close = timed(&mut page, |page| {
+        key(page, "ctrl-k m");
+        page.frame();
+    });
+    page.resize(600.0, 700.0);
+    let column = timed(&mut page, |page| page.resize(500.0, 700.0));
+    eprintln!(
+        "COST keystroke off {off:.3} ms, on {on:.3} ms; toggle open {open:.3} ms, close {close:.3} ms; column change {column:.3} ms"
+    );
+    assert!(on - off <= 2.0, "a keystroke costs {} ms more", on - off);
+    assert!(open <= column && close <= column, "the toggle costs more than a column change");
+}

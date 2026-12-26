@@ -12,6 +12,7 @@ use super::geometry::RowPoints;
 use super::layout::{LayoutContext, RowKind, VisualRow, token_colour};
 use super::motion::{PinKey, PinMotions, Pose};
 use super::nav::{Pos, row_of};
+use super::notes;
 use super::notes::NoteLines;
 use super::pins::{self, Hovered, Side};
 use super::place::Selection;
@@ -190,6 +191,10 @@ pub struct PinGeometry {
     pub reveal: f32,
     /// The note's words while the pin is open.
     pub words: String,
+    /// While the pin is open: the top of the drawn bar, and the part of the
+    /// note's box that shows (left, top, width, height), in the pane.
+    pub bar_top: f32,
+    pub note_box: Option<(f32, f32, f32, f32)>,
 }
 
 /// The rows of a frame and what is drawn for them.
@@ -574,6 +579,8 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
                             bar_height: 0.0,
                             reveal: 0.0,
                             words: String::new(),
+                            bar_top: 0.0,
+                            note_box: None,
                         });
                     }
                     let tint = tinted(
@@ -712,6 +719,23 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
                             .as_ref()
                             .filter(|_| shown.is_some())
                             .map_or_else(String::new, |note| note.words.clone()),
+                        bar_top: shown.map_or(0.0, |(pose, _)| {
+                            y + row.height - pins::foot_rise(row.height, row.size) - pose.bar
+                        }),
+                        note_box: shown.and_then(|(pose, _)| {
+                            let note = pin.note.as_ref()?;
+                            let shown_width = note.box_width * pose.reveal;
+                            let top =
+                                y + row.height - pins::foot_rise(row.height, row.size) - pose.bar;
+                            let lines = note.lines.as_ref().map_or(0, |l| l.lines.len());
+                            let height = notes::FIRST_LINE_DROP + notes::NOTE_LINE * lines as f32;
+                            let bar_left = left + pin.x + pins::BAR_LEFT;
+                            let at = match pin.side {
+                                Side::Right => bar_left,
+                                Side::Left => bar_left + pins::BAR_WIDTH - shown_width,
+                            };
+                            Some((at, top, shown_width, height))
+                        }),
                     });
                     match shown {
                         None => self.frame.items.push(PaintItem::Pin {

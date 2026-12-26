@@ -354,8 +354,12 @@ pub fn open_pin_shape(
 /// How tall the bar of an open pin is at the corner of a row lifted by `lift`:
 /// from the foot of the bar up to a pixel under the top of the lifted room.
 pub fn corner_height(height: f32, size: f32, lift: f32) -> f32 {
-    let rise = (height - size) / 2.0 + FOOT_EM * size - FOOT_TRIM;
-    height - rise + lift - CORNER_BELOW_TOP
+    height - foot_rise(height, size) + lift - CORNER_BELOW_TOP
+}
+
+/// How far above the bottom of the row's line box the foot of a bar stands.
+pub fn foot_rise(height: f32, size: f32) -> f32 {
+    (height - size) / 2.0 + FOOT_EM * size - FOOT_TRIM
 }
 
 /// How far under the top of its lifted room the top of an open bar stands.

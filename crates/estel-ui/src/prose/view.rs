@@ -769,7 +769,7 @@ fn pin_nodes(frame: &FrameRows) -> Vec<AnyElement> {
         .pins()
         .iter()
         .enumerate()
-        .map(|(index, pin)| {
+        .flat_map(|(index, pin)| {
             // An open pin reads as its note's words, and says how it stands
             // in the description; any other pin reads as its state.
             let (value, description) = if pin.open {
@@ -802,16 +802,47 @@ fn pin_nodes(frame: &FrameRows) -> Vec<AnyElement> {
                 Some(description) => node.aria_description(description),
                 None => node,
             };
-            node.absolute()
+            // While the pin is open the node is the bar as drawn at the
+            // moment of the frame, and the note has a node of its own that is
+            // as wide as the part of it that shows.
+            let (top, height) = if pin.open {
+                (pin.bar_top, pin.bar_height)
+            } else {
+                (pin.y, pin.height)
+            };
+            let bar = node
+                .absolute()
                 .left(px(pin.x))
-                .top(px(pin.y))
+                .top(px(top))
                 .w(px(pin.width))
-                .h(px(pin.height))
+                .h(px(height))
                 .test_support()
-                .into_any_element()
+                .into_any_element();
+            match pin.note_box {
+                Some((left, top, width, height)) => vec![
+                    bar,
+                    div()
+                        .id(("marker-note", index))
+                        .role(Role::Label)
+                        .aria_label(NOTE_LABEL)
+                        .aria_value(pin.words.clone())
+                        .absolute()
+                        .left(px(left))
+                        .top(px(top))
+                        .w(px(width))
+                        .h(px(height))
+                        .test_support()
+                        .into_any_element(),
+                ],
+                None => vec![bar],
+            }
         })
         .collect()
 }
+
+/// What the node of a note is called.
+#[cfg(feature = "driver")]
+const NOTE_LABEL: &str = "note";
 
 #[cfg(not(feature = "driver"))]
 fn pin_nodes(_: &FrameRows) -> Vec<AnyElement> {
