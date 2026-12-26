@@ -133,16 +133,29 @@ struct Wrapped {
 
 /// Notes shaped so far. What a note took to shape is kept for as long as the
 /// block it is in is laid out, whether or not the page shows it open: a note
-/// is shaped once per text, and once more per room it is wrapped to.
+/// is shaped once per text, and once more per room it is wrapped to. A block
+/// that is laid out again keeps what that layout asked for, so the old words
+/// of a note that was edited, and the rooms a block no longer has, are let go.
 #[derive(Default)]
 pub struct NoteCache {
     measures: HashMap<String, Measured>,
     lines: HashMap<LinesKey, Wrapped>,
     /// The block the next notes are laid out for.
     current: Option<Owner>,
+    /// What the layout that is being made asks for, until it is done.
+    building: Option<Building>,
     /// The blocks the frame laid out, or took from the layout cache.
     alive: HashSet<Owner>,
     shaped: usize,
+}
+
+/// What one block's layout asks of the cache: the words of its notes and,
+/// where it is laid out with the notes open, the lines it wrapped them to.
+struct Building {
+    owner: Owner,
+    open: bool,
+    words: HashSet<String>,
+    lines: HashSet<LinesKey>,
 }
 
 fn shape(system: &WindowTextSystem, text: &str, color: Hsla) -> ShapedLine {
@@ -187,10 +200,64 @@ impl NoteCache {
         self.current = Some(owner);
     }
 
+    /// A layout of the block's notes starts: what it asks for is noted until
+    /// [`NoteCache::end_layout`], and the block's notes are kept as it is
+    /// laid out. `open` says the page lifts its rows for the notes, which is
+    /// when their wrapped lines are asked for.
+    pub fn begin_layout(&mut self, owner: Owner, open: bool) {
+        self.own(owner);
+        self.building = Some(Building {
+            owner,
+            open,
+            words: HashSet::new(),
+            lines: HashSet::new(),
+        });
+    }
+
+    /// The layout is made: the block keeps only what it asked for. A note
+    /// whose words it does not have any more is let go, and so is a line
+    /// wrapped to a room an open layout did not ask for. A closed layout does
+    /// not wrap, so it keeps the lines of the words it still has: they are
+    /// what it opens with.
+    pub fn end_layout(&mut self) {
+        let Some(built) = self.building.take() else {
+            return;
+        };
+        let owner = built.owner;
+        self.measures.retain(|words, found| {
+            if !built.words.contains(words) {
+                found.owners.remove(&owner);
+            }
+            !found.owners.is_empty()
+        });
+        self.lines.retain(|key, found| {
+            let wanted = if built.open {
+                built.lines.contains(key)
+            } else {
+                built.words.contains(&key.0)
+            };
+            if !wanted {
+                found.owners.remove(&owner);
+            }
+            !found.owners.is_empty()
+        });
+    }
+
+    /// How many notes and lines the cache holds. For tests.
+    #[doc(hidden)]
+    pub fn kept(&self) -> usize {
+        self.measures.len() + self.lines.len()
+    }
+
     /// How wide `words` is on one line, without the room round it. A note not
     /// shaped yet is shaped in `color`, and that line is kept for its own
     /// one-line setting.
     pub fn measure(&mut self, system: &WindowTextSystem, words: &str, color: Hsla) -> f32 {
+        if let Some(building) = &mut self.building
+            && !building.words.contains(words)
+        {
+            building.words.insert(words.to_owned());
+        }
         if !self.measures.contains_key(words) {
             self.shaped += 1;
             let whole = shape(system, &text_to_shape(words), color);
@@ -238,6 +305,10 @@ impl NoteCache {
             wrap_to.map(f32::to_bits),
             color_bits(color),
         );
+        if let Some(building) = &mut self.building {
+            building.words.insert(words.to_owned());
+            building.lines.insert(key.clone());
+        }
         if let Some(found) = self.lines.get_mut(&key) {
             found.owners.extend(self.current);
             return found.lines.clone();

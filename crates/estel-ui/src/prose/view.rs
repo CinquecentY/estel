@@ -203,14 +203,25 @@ pub(super) fn lay_out_scene(
                 markers_expanded: ctx.notes.lifted && holds_pins(block),
                 editing: open,
             };
-            if let Some(notes) = ctx.notes.cache
-                && holds_pins(block)
-            {
+            let notes = ctx.notes.cache.filter(|_| holds_pins(block));
+            let owner = (doc, block.id);
+            if let Some(notes) = notes {
                 // The notes of a block are kept while the block is laid out,
                 // whether its layout is made now or taken from the cache.
-                notes.borrow_mut().own((doc, block.id));
+                notes.borrow_mut().own(owner);
             }
-            cache.get_or_layout(key, || layout_block_with(block, ctx, open))
+            cache.get_or_layout(key, || {
+                // A block laid out again keeps the notes its layout asks
+                // for, and no others.
+                if let Some(notes) = notes {
+                    notes.borrow_mut().begin_layout(owner, ctx.notes.lifted);
+                }
+                let laid = layout_block_with(block, ctx, open);
+                if let Some(notes) = notes {
+                    notes.borrow_mut().end_layout();
+                }
+                laid
+            })
         })
         .collect();
     let before_divider = slot + 1 < slots.len();

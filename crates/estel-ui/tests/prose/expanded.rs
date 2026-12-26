@@ -885,6 +885,82 @@ fn wrapped_notes_are_shaped_once_per_room_over_open_close_open() {
     }
 }
 
+fn kept(page: &Page) -> usize {
+    page.view
+        .read_with(&page.cx, |window, cx| window.prose().read(cx).notes_kept())
+}
+
+/// A page whose one note is `edited` times typed into, and put back each time.
+fn after_edits(edited: usize, expanded: bool) -> (Page, String) {
+    let mut page = with_text("a [TODO: note] b\n\nplain\n");
+    if expanded {
+        open_now(&mut page);
+    }
+    // Into the marker, and to the end of its words.
+    key(&mut page, "ctrl-home");
+    for _ in 0..13 {
+        key(&mut page, "right");
+    }
+    let mut typed = String::new();
+    for n in 0..edited {
+        if n > 0 {
+            key(&mut page, "left");
+        }
+        assert!(editing(&page), "edit {n}");
+        let word = format!(" w{n}");
+        type_text(&mut page, &word);
+        typed.push_str(&word);
+        key(&mut page, "escape");
+        assert!(!editing(&page));
+    }
+    wait(&mut page, 0);
+    assert_eq!(
+        blocks(&page, 0)[0],
+        format!("p:a [TODO: note{typed}] b"),
+        "the words were typed at their end"
+    );
+    (page, typed)
+}
+
+#[test]
+fn forty_edits_of_a_note_leave_what_one_layout_of_it_needs() {
+    for expanded in [true, false] {
+        let (page, typed) = after_edits(40, expanded);
+        let mut fresh = with_text(&format!("a [TODO: note{typed}] b\n\nplain\n"));
+        if expanded {
+            open_now(&mut fresh);
+        }
+        assert!(kept(&fresh) > 0);
+        assert_eq!(
+            kept(&page),
+            kept(&fresh),
+            "open: {expanded}: the old texts of the note are not kept"
+        );
+    }
+}
+
+#[test]
+fn undoing_edits_of_a_note_keeps_only_the_note_that_is_there() {
+    let (mut page, _) = after_edits(3, true);
+    let one = kept(&page);
+    key(&mut page, "ctrl-z ctrl-z ctrl-z");
+    wait(&mut page, 0);
+    assert_eq!(kept(&page), one, "the note is the old one, and only it");
+}
+
+#[test]
+fn the_notes_of_a_block_that_lost_its_pin_are_let_go() {
+    let mut page = with_text("a [TODO: one] b\n\nc [RETCON: two] d\n");
+    open_now(&mut page);
+    let both = kept(&page);
+    key(&mut page, "ctrl-home shift-end backspace");
+    wait(&mut page, 0);
+    let mut alone = with_text("c [RETCON: two] d\n");
+    open_now(&mut alone);
+    assert!(kept(&alone) > 0 && kept(&alone) < both);
+    assert_eq!(kept(&page), kept(&alone));
+}
+
 // Which side a note takes ----------------------------------------------------------
 
 use estel_ui::prose::layout::{BlockLayout, LayoutContext, PinPlace, RowKind, layout_block_with};

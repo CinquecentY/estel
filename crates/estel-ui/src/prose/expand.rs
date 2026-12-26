@@ -34,6 +34,12 @@ impl ProseView {
         self.notes.borrow().shaped()
     }
 
+    /// How many notes and lines of notes the page keeps. For tests.
+    #[doc(hidden)]
+    pub fn notes_kept(&self) -> usize {
+        self.notes.borrow().kept()
+    }
+
     /// The key that opens the notes of every pin, or puts them away. It reads
     /// the system's wish for reduced motion first: with it the page is in its
     /// new state in the next frame. It touches nothing the writer wrote, the
