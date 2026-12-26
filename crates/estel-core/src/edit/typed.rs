@@ -85,10 +85,29 @@ pub fn type_char(
         return Some(typed);
     }
     let literal = splice(blocks, selection, c.encode_utf8(&mut [0; 4]), flags)?;
+    // Marks the typed character was given, armed or taken from the character
+    // before it, but the edit took off it again (a marker it closed carries
+    // none) stay armed for what is typed next.
+    let given = flags.or_else(|| {
+        let start = selection.start();
+        blocks
+            .get(start.index)
+            .map(|block| super::marks::flags_before(block.marks(), start.byte))
+    });
+    let held = given.filter(|given| {
+        literal
+            .change
+            .inserted
+            .iter()
+            .find(|block| block.id == literal.head.block)
+            .is_some_and(|block| {
+                super::marks::flags_before(block.marks(), literal.head.byte) != *given
+            })
+    });
     let plain = |literal: Edit| Typed {
         edits: vec![literal],
         literal: true,
-        pending: None,
+        pending: held,
         dash: None,
         kinds: Vec::new(),
     };

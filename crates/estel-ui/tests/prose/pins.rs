@@ -1196,3 +1196,30 @@ fn an_edit_that_moves_an_open_marker_leaves_it_edited_or_closes_it_normalised() 
     assert_eq!(editing(&page), None);
     assert_eq!(blocks(&page, 0), ["p:zb [TODO] c"]);
 }
+
+#[test]
+fn a_marker_typed_with_a_format_armed_is_saved_whole_and_the_format_stays_armed() {
+    for (armed, delimiter) in [("ctrl-b", "**"), ("ctrl-i", "*"), ("ctrl-shift-x", "~~")] {
+        for one_by_one in [true, false] {
+            let mut page = with_text("ab\n");
+            key(&mut page, "right");
+            key(&mut page, armed);
+            if one_by_one {
+                typed(&mut page, "[TODO]");
+            } else {
+                type_text(&mut page, "[TODO]");
+            }
+            assert_eq!(blocks(&page, 0), ["p:a[TODO]b"], "{armed} {one_by_one}");
+            assert_eq!(editing(&page), Some(1..7), "open at the closing bracket");
+            typed(&mut page, "c");
+            assert_eq!(blocks(&page, 0), ["p:a[TODO]cb"]);
+            key(&mut page, "ctrl-s");
+            let saved = std::fs::read_to_string(page.folder.path().join("a.md")).expect("the file");
+            assert_eq!(
+                saved,
+                format!("a[TODO]{delimiter}c{delimiter}b\n"),
+                "{armed}, one by one {one_by_one}"
+            );
+        }
+    }
+}

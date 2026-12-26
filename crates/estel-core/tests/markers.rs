@@ -455,3 +455,162 @@ fn an_unedited_block_the_reader_takes_as_an_image_stays_source_text_with_its_byt
     assert_eq!(blocks[0].kind(), BlockKind::RawPassthrough);
     assert_eq!(saved, file);
 }
+
+const ARMS: [(estel_core::MarkFlags, &str); 3] = [
+    (estel_core::MarkFlags::BOLD, "**"),
+    (estel_core::MarkFlags::ITALIC, "*"),
+    (estel_core::MarkFlags::STRIKE, "~~"),
+];
+
+/// A paragraph `ab` with the caret between the letters and `flags` armed.
+fn armed_between_letters(flags: estel_core::MarkFlags) -> Page {
+    let mut page = Page::paragraphs(&["ab"]);
+    page.caret(0, 1);
+    page.pending = Some(flags);
+    page
+}
+
+/// What the page writes, read again: one block, the marker a pin, the text the
+/// same, and the marker's bytes standing whole in the file. A second save is
+/// the same.
+fn saved_whole(page: &Page, marker: &str) -> String {
+    let saved = write(page.blocks.clone());
+    assert!(
+        saved.contains(marker),
+        "{marker:?} stands whole in {saved:?}"
+    );
+    let back = read(&saved);
+    assert_eq!(back.len(), page.blocks.len(), "{saved:?}");
+    for (was, now) in page.blocks.iter().zip(&back) {
+        assert_eq!(was.text(), now.text(), "{saved:?}");
+        assert_eq!(sources(was), sources(now), "{saved:?}");
+    }
+    assert_eq!(write(back), saved, "a second save");
+    saved
+}
+
+#[test]
+fn an_armed_format_never_leaves_a_mark_edge_inside_a_marker_that_is_typed() {
+    for (flags, delimiter) in ARMS {
+        // Letter by letter.
+        let mut page = armed_between_letters(flags);
+        page.type_str("[TODO]");
+        assert_eq!(page.text(), "a[TODO]b");
+        assert!(
+            page.blocks[0]
+                .marks()
+                .iter()
+                .all(|m| m.range.end <= 1 || m.range.start >= 7),
+            "{delimiter}: {:?}",
+            page.blocks[0].marks()
+        );
+        assert_eq!(saved_whole(&page, "a[TODO]b"), "a[TODO]b\n");
+        // The format is still armed for what comes after.
+        assert_eq!(page.pending, Some(flags));
+        page.type_str("c");
+        assert_eq!(page.text(), "a[TODO]cb");
+        let saved = saved_whole(&page, "[TODO]");
+        assert!(
+            saved.contains(&format!("{delimiter}c{delimiter}")),
+            "{saved:?}"
+        );
+
+        // The same with a note.
+        let mut page = armed_between_letters(flags);
+        page.type_str("[Retcon: new name]");
+        assert_eq!(
+            saved_whole(&page, "[Retcon: new name]"),
+            "a[Retcon: new name]b\n"
+        );
+
+        // The format is switched off in the middle of the marker.
+        let mut page = armed_between_letters(flags);
+        page.type_str("[TO");
+        page.pending = Some(estel_core::MarkFlags::NONE);
+        page.type_str("DO]");
+        assert_eq!(saved_whole(&page, "a[TODO]b"), "a[TODO]b\n");
+        // And switched on in the middle.
+        let mut page = armed_between_letters(estel_core::MarkFlags::NONE);
+        page.type_str("[TO");
+        page.pending = Some(flags);
+        page.type_str("DO]");
+        assert_eq!(saved_whole(&page, "a[TODO]b"), "a[TODO]b\n");
+    }
+}
+
+#[test]
+fn a_marker_typed_whole_with_a_format_given_carries_none_on_its_bytes() {
+    use estel_core::edit::{Selection, splice};
+    for (flags, _) in ARMS {
+        let mut page = armed_between_letters(flags);
+        let edit = splice(&page.blocks, page.selection, "[TODO]", Some(flags)).expect("the edit");
+        edit.change.apply(&mut page.blocks).expect("it applies");
+        assert_eq!(page.text(), "a[TODO]b");
+        assert_eq!(saved_whole(&page, "a[TODO]b"), "a[TODO]b\n");
+        let _: Option<Selection> = None;
+    }
+}
+
+#[test]
+fn a_marker_typed_into_a_run_of_the_format_stays_whole_in_the_file() {
+    // The mark runs through it with marked characters on both sides: it stays.
+    for (_, delimiter) in ARMS {
+        let file = format!("{delimiter}some  bold{delimiter}\n");
+        let mut page = Page::with(read(&file));
+        page.caret(0, 5);
+        page.type_str("[TODO]");
+        assert_eq!(page.text(), "some [TODO] bold");
+        let saved = saved_whole(&page, "[TODO]");
+        assert_eq!(saved, format!("{delimiter}some [TODO] bold{delimiter}\n"));
+
+        // At the start of the run: it has no letter before it, so it is plain.
+        let mut page = Page::with(read(&format!("{delimiter}bold{delimiter}\n")));
+        page.caret(0, 0);
+        page.type_str("[TODO]");
+        let saved = saved_whole(&page, "[TODO]");
+        assert_eq!(saved, format!("[TODO]{delimiter}bold{delimiter}\n"));
+
+        // At its end: the format would go on into it with a letter on one
+        // side only, so the marker is left out of the run and the format stays
+        // armed for what comes after.
+        let mut page = Page::with(read(&format!("{delimiter}bold{delimiter}\n")));
+        page.caret(0, 4);
+        page.type_str("[TODO]");
+        let saved = saved_whole(&page, "[TODO]");
+        assert_eq!(saved, format!("{delimiter}bold{delimiter}[TODO]\n"));
+        page.type_str("c");
+        let saved = saved_whole(&page, "[TODO]");
+        assert_eq!(
+            saved,
+            format!("{delimiter}bold{delimiter}[TODO]{delimiter}c{delimiter}\n")
+        );
+    }
+}
+
+#[test]
+fn text_that_closes_a_marker_over_a_mark_leaves_the_marker_whole() {
+    // The closing bracket comes last, over bold letters that are inside.
+    let mut page = Page::with(read("a [TO**DO**\n"));
+    page.caret(0, 7);
+    page.type_str("]");
+    assert_eq!(page.text(), "a [TODO]");
+    let saved = saved_whole(&page, "[TODO]");
+    assert_eq!(saved, "a [TODO]\n");
+    // A marker that was loaded with a mark inside and is not touched keeps it.
+    let file = "a [TODO: **b** c] d\n";
+    let blocks = read(file);
+    let marks_before = blocks[0].marks().to_vec();
+    let mut page = Page::with(blocks);
+    page.caret(0, 0);
+    page.type_str("x");
+    assert_eq!(
+        page.blocks[0].marks(),
+        marks_before
+            .iter()
+            .map(|m| estel_core::Mark {
+                range: m.range.start + 1..m.range.end + 1,
+                flags: m.flags
+            })
+            .collect::<Vec<_>>()
+    );
+}

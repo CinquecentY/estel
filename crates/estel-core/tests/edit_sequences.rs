@@ -3108,6 +3108,53 @@ fn inside_a_word_nothing_closes(
     Ok(true)
 }
 
+/// In the file, every unescaped marker of a block that was edited stands as
+/// its own characters in one piece: nothing the writer puts for a mark sits
+/// between its brackets. Only a backslash before a punctuation character
+/// (what the writer puts on note characters) may be there.
+fn markers_stand_in_one_piece(blocks: &[Block], read: &[Block], file: &str) -> Result<(), String> {
+    let mut plain = String::with_capacity(file.len());
+    let mut chars = file.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\'
+            && let Some(next) = chars.next_if(char::is_ascii_punctuation)
+        {
+            plain.push(next);
+            continue;
+        }
+        plain.push(c);
+    }
+    for block in blocks {
+        if is_as_read(read, block) {
+            continue;
+        }
+        for marker in block.markers().iter().filter(|marker| !marker.escaped) {
+            let text = &block.text()[marker.found.range.clone()];
+            let wanted = blocks
+                .iter()
+                .filter(|other| !is_as_read(read, other))
+                .flat_map(|other| {
+                    other
+                        .markers()
+                        .into_iter()
+                        .filter(|marker| !marker.escaped)
+                        .map(|marker| other.text()[marker.found.range].to_owned())
+                        .collect::<Vec<_>>()
+                })
+                .filter(|other| other == text)
+                .count();
+            if plain.matches(text).count() < wanted {
+                return Err(format!(
+                    "the marker {text:?} of block {:?} (marks {:?}) does not stand in the file as its own characters in one piece",
+                    block.text(),
+                    block.marks()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Every non-blank character of the blocks, in order, is in the file in order.
 fn all_words_in_file(blocks: &[Block], file: &str) -> Result<(), String> {
     let mut chars = file.chars().filter(|&c| !is_blank(c) && c != '\n');
@@ -3400,6 +3447,10 @@ fn generated_document(rng: &mut Rng, wide: bool, typed: bool, markers: bool) -> 
             .collect();
         format!("{why}\nfile {file:?}\nblocks {blocks:#?}")
     })?;
+    if markers {
+        markers_stand_in_one_piece(&edited.blocks, &start, &file)
+            .map_err(|why| format!("{why}\nfile {file:?}\nkeys {:#?}", writer.trail))?;
+    }
     reads_back(&edited.blocks, &start, &reloaded.blocks).map_err(|why| {
         let blocks: Vec<String> = edited
             .blocks
@@ -3775,11 +3826,15 @@ fn typed_documents_that_failed_before_stay_fixed() {
 }
 
 /// States of the generator with markers that once failed.
-const FIXED_MARKER_STATES: [u64; 4] = [
+const FIXED_MARKER_STATES: [u64; 8] = [
     15_144_669_403_639_999_766,
     6_854_542_231_919_924_222,
     5_691_588_306_486_901_511,
     1_657_244_584_499_561_248,
+    12_614_106_364_764_022_279,
+    12_756_307_267_343_906_803,
+    11_493_985_435_123_153_111,
+    468_927_911_547_481_694,
 ];
 
 #[test]

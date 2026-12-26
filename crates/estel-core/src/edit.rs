@@ -249,6 +249,7 @@ impl<'a> Draft<'a> {
     fn finish(mut self, mut anchor: (usize, usize), mut head: (usize, usize)) -> Option<Edit> {
         let above = text::ListState::before(self.all, self.lo);
         text::normalize(&mut self.new, &mut [&mut anchor, &mut head], above);
+        markers::keep_marks_off_markers(&self.all[self.lo..self.hi], &mut self.new);
         // A block that stood for an empty scene is a real block now.
         if let Some(index) = self.new.iter().position(|b| b.id == BlockId::VIRTUAL) {
             let id = self.fresh_id();

@@ -138,8 +138,38 @@ impl ProseView {
         self.run_edit(Intent::Typing, cx, |blocks, selection| {
             edit::splice(blocks, selection, &text, flags)
         });
+        self.keep_armed_flags(flags, cx);
         if closes {
             self.open_marker_just_closed(cx);
+        }
+    }
+
+    /// The format that was armed for the text just typed stays armed for the
+    /// next letter when the edit left none of it on the characters before the
+    /// caret (a marker that was typed carries no format).
+    fn keep_armed_flags(&mut self, armed: Option<MarkFlags>, cx: &App) {
+        let (Some(armed), Some(selection)) = (armed, self.caret.selection) else {
+            return;
+        };
+        let head = selection.head;
+        let carried = self
+            .session
+            .read(cx)
+            .store()
+            .get(head.doc)
+            .and_then(|open| {
+                let block = open
+                    .doc
+                    .blocks
+                    .iter()
+                    .find(|block| block.id == head.block)?;
+                Some(edit::flags_before(block, head.byte))
+            });
+        if carried.is_some_and(|carried| carried != armed) {
+            self.caret.pending = Some(Pending {
+                place: head,
+                flags: armed,
+            });
         }
     }
 
