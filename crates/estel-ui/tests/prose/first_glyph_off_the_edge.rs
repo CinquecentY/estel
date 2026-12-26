@@ -39,7 +39,6 @@ fn strikes_with_the_first_glyph_at(first: f32, struck: std::ops::Range<usize>) -
 }
 
 #[test]
-#[ignore = "a known fault: the lines through the text of such a row lie too far right"]
 fn the_lines_through_text_do_not_depend_on_where_the_first_glyph_of_the_list_is() {
     // The text is drawn from the row's left edge whatever room the first glyph
     // has before it, and the line goes over the tab and the letter after it.
