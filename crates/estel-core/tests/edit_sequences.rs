@@ -42,12 +42,11 @@
 //!     (never edited, or edited back to what it was) that holds `[` may read
 //!     back as source text when a definition in another block makes a
 //!     bracketed word of it a link, the writer having written it as it was
-//!     read; the same bytes, every character kept. The first is judged by
-//!     what the writer wrote for the block, not by its revision; the second by
-//!     the block's own state (the same block as the file gave it, with the same
-//!     kind, words and marks) and by the reader's verdict on the file (it finds
-//!     a link in the block's bytes), never by the bytes the writer wrote for
-//!     the block. A paragraph the writer typed or edited, and a list item,
+//!     read; the same bytes, every character kept. Both are judged by the
+//!     block's own state (the same block as the file gave it, with the same
+//!     kind, words and marks) and by the file: the first by the indent the
+//!     file holds for the block, the second by the reader finding a link in the
+//!     block's bytes; never by what the writer wrote for the block alone. A paragraph the writer typed or edited, and a list item,
 //!     never falls under either (the writer gives a typed or edited bracketed
 //!     word a backslash where a definition would make it a link), and a
 //!     heading or quote never falls under the first. Source
@@ -1258,34 +1257,41 @@ fn is_as_read(read: &[Block], block: &Block) -> bool {
         .any(|was| was.id == block.id && was.same_content(block))
 }
 
-/// Whether the reader finds a link in the bytes the file holds for block `at`
-/// of `blocks`: a bracketed word that a definition elsewhere in the file
-/// defines. The bytes are found as the chunk the file loses when the block is
-/// taken out (a paragraph, heading or quote is one chunk); what the writer
-/// wrote for the block is not asked.
-fn reader_finds_a_link_in(blocks: &[Block], at: usize) -> bool {
+/// The file `blocks` are written to, and the bytes it holds for block `at`:
+/// the chunk the file loses when the block is taken out (a paragraph, heading
+/// or quote is one chunk), with where it stands in the file. What the writer
+/// wrote for the block alone is not asked.
+fn file_chunk(blocks: &[Block], at: usize) -> Option<(String, String, std::ops::Range<usize>)> {
     let mut without = blocks.to_vec();
     without.remove(at);
     let (file, rest) = (written(blocks), written(&without));
-    let file = file.trim_matches('\n');
+    let file = file.trim_matches('\n').to_owned();
     let chunks = |text: &str| -> Vec<String> {
         text.trim_matches('\n')
             .split("\n\n")
             .map(str::to_owned)
             .collect()
     };
-    let (all, rest) = (chunks(file), chunks(&rest));
+    let (all, rest) = (chunks(&file), chunks(&rest));
     let index = all
         .iter()
         .zip(&rest)
         .position(|(a, b)| a != b)
         .unwrap_or(rest.len());
-    let Some(chunk) = all.get(index) else {
-        return false;
-    };
+    let chunk = all.get(index)?.clone();
     let from: usize = all[..index].iter().map(|chunk| chunk.len() + 2).sum();
     let range = from..from + chunk.len();
-    pulldown_cmark::Parser::new_ext(file, pulldown_cmark::Options::ENABLE_STRIKETHROUGH)
+    Some((file, chunk, range))
+}
+
+/// Whether the reader finds a link in the bytes the file holds for block `at`
+/// of `blocks`: a bracketed word that a definition elsewhere in the file
+/// defines.
+fn reader_finds_a_link_in(blocks: &[Block], at: usize) -> bool {
+    let Some((file, _, range)) = file_chunk(blocks, at) else {
+        return false;
+    };
+    pulldown_cmark::Parser::new_ext(&file, pulldown_cmark::Options::ENABLE_STRIKETHROUGH)
         .into_offset_iter()
         .any(|(event, at)| {
             matches!(
@@ -1357,26 +1363,32 @@ fn expected(blocks: &[Block], read: &[Block]) -> Vec<Item> {
         }
         gap = false;
         if block.kind() != BlockKind::RawPassthrough {
-            let own_text = written(std::slice::from_ref(block));
-            let own_text = own_text.trim_matches('\n');
-            // A paragraph written as it was read, whose source line starts with two spaces
-            // or a tab, directly after edited source text with a list-opening
-            // line, may read back as part of that text (difference 10).
-            let goes_on_with_source = (edited_list_source == flat.len().checked_sub(1)
+            // A paragraph that still is what the file gave (never edited, or
+            // edited back to what it was) is written with the bytes of its
+            // source, and a source line that starts with two spaces or a tab,
+            // directly after edited source text with a list-opening line,
+            // may read back as part of that text (difference 10). The
+            // indent is read from the bytes the file holds for the block,
+            // and only for a block in that state: a typed or changed
+            // paragraph never falls under it.
+            let after_list_source = edited_list_source == flat.len().checked_sub(1)
                 && edited_list_source.is_some()
-                || indented_paragraph == flat.len().checked_sub(1) && indented_paragraph.is_some())
-                && (own_text.starts_with("  ") || own_text.starts_with('\t'));
-            // (A paragraph is written indented only when it is written as it
-            // was read: never edited, or edited back to what it was.)
-            if block.kind() == BlockKind::Paragraph
-                && (goes_on_with_source || (last_is_item && own_text.starts_with([' ', '\t'])))
+                || indented_paragraph == flat.len().checked_sub(1) && indented_paragraph.is_some();
+            let indented = if block.kind() == BlockKind::Paragraph
+                && (after_list_source || last_is_item)
+                && is_as_read(read, block)
             {
-                // A paragraph that was not edited is written as it was read,
-                // indented; after a list item that is the item going on.
+                file_chunk(blocks, at).filter(|(_, chunk, _)| {
+                    (after_list_source && (chunk.starts_with("  ") || chunk.starts_with('\t')))
+                        || (last_is_item && chunk.starts_with([' ', '\t']))
+                })
+            } else {
+                None
+            };
+            if let Some((_, chunk, _)) = indented {
+                // After a list item that is the item going on.
                 flat.push(Item::Source {
-                    text: written(std::slice::from_ref(block))
-                        .trim_matches('\n')
-                        .to_owned(),
+                    text: chunk.trim_matches('\n').to_owned(),
                     closes: false,
                 });
                 indented_paragraph = Some(flat.len() - 1);
@@ -3645,16 +3657,24 @@ fn an_indented_paragraph_after_edited_list_source_is_excused_and_nothing_wider()
             Vec::new(),
         )
     };
-    let typed =
-        |kind: BlockKind, text: &str| Block::created(BlockId(2), kind, text.to_owned(), Vec::new());
+    let typed = |kind: BlockKind, text: &str| {
+        Block::created(BlockId(9_002), kind, text.to_owned(), Vec::new())
+    };
     let unedited = |file: &str| SceneDoc::parse(file).unwrap().blocks.remove(0);
     let list_source = "| a | b |\n|---|---|\n| 1 | 2 |\n+ a\nb\nc";
     let indented = unedited("  indented after a list\n");
+    let plain = unedited("+ a\nb\nc\n");
+    let one_space = unedited(" indented after a list\n");
+    let read_blocks = [indented.clone(), plain.clone(), one_space.clone()];
     assert_eq!(indented.rev(), 0);
     assert_eq!(indented.kind(), BlockKind::Paragraph);
 
-    let second_is_source =
-        |blocks: &[Block]| matches!(expected(blocks, &[]).get(1), Some(Item::Source { .. }));
+    let second_is_source = |blocks: &[Block]| {
+        matches!(
+            expected(blocks, &read_blocks).get(1),
+            Some(Item::Source { .. })
+        )
+    };
     // The class: it is excused, and the file reads back as one source block
     // with the paragraph in it, and writes the same bytes again.
     let blocks = [edited_source(list_source), indented.clone()];
@@ -3668,14 +3688,17 @@ fn an_indented_paragraph_after_edited_list_source_is_excused_and_nothing_wider()
         back[1].text().ends_with("  indented after a list"),
         "{file:?}"
     );
-    assert!(reads_back(&blocks, &[], &back).is_ok(), "{file:?}");
+    assert!(reads_back(&blocks, &read_blocks, &back).is_ok(), "{file:?}");
     assert_eq!(written(&back), file);
     // Nothing wider: each of these is an exact block, and the merged read-back
     // is refused for it.
     let refused = |second: Block, first: Block| {
         let blocks = [first, second];
         assert!(!second_is_source(&blocks), "{blocks:?}");
-        assert!(reads_back(&blocks, &[], &back).is_err(), "{blocks:?}");
+        assert!(
+            reads_back(&blocks, &read_blocks, &back).is_err(),
+            "{blocks:?}"
+        );
     };
     // A list item is not made source text by this rule. (A list item next to
     // list-shaped source text has its own allowance, further up, so the merged
@@ -3709,12 +3732,27 @@ fn an_indented_paragraph_after_edited_list_source_is_excused_and_nothing_wider()
         edited_source("| a | b |\n|---|---|\n| 1 | 2 |"),
     );
     // Source text that was not edited.
-    let plain = unedited("+ a\nb\nc\n");
     assert_eq!(plain.rev(), 0);
     refused(indented.clone(), plain);
     // One space is not an indent that goes on with a list.
-    let one_space = unedited(" indented after a list\n");
     refused(one_space, edited_source(list_source));
+    // A typed paragraph that starts with blanks is not what the file gave,
+    // whatever the writer wrote for it.
+    refused(
+        typed(BlockKind::Paragraph, "  indented after a list"),
+        edited_source(list_source),
+    );
+    refused(
+        typed(BlockKind::Paragraph, "\tindented after a list"),
+        edited_source(list_source),
+    );
+    // Read, edited and edited back to what it was: excused, as the writer
+    // keeps its source bytes.
+    let mut back_again = indented.clone();
+    back_again.set_text("changed", Vec::new());
+    back_again.set_text(indented.text(), indented.marks().to_vec());
+    assert!(back_again.rev() > 0);
+    assert!(second_is_source(&[edited_source(list_source), back_again]));
 }
 
 /// The reader counts only a space and a tab as blank: a line of two spaces and
