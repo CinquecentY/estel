@@ -944,6 +944,30 @@ pub(super) fn check_piece_strikes(
     marks: &[Mark],
 ) -> Result<(), String> {
     let struck = |byte: usize| marks.iter().any(|mark| mark.range.contains(&byte));
+    // The bytes where a glyph starts: a glyph draws the characters from its
+    // byte to the next one, which may be several of them (an accent, a joiner
+    // and what it joins), and the glyphs of one cluster have the same byte.
+    let starts: std::collections::BTreeSet<usize> = piece
+        .line
+        .runs
+        .iter()
+        .flat_map(|run| run.glyphs.iter())
+        .map(|glyph| piece.range.start + glyph.index)
+        .collect();
+    // Whether the cluster that starts at `byte` is struck, or none when only
+    // some of its characters are: which of its glyphs they are is not told by
+    // the list.
+    let cluster_struck = |byte: usize| {
+        let end = starts
+            .range(byte + 1..)
+            .next()
+            .map_or(piece.range.end, |&end| end);
+        let mut chars = text[byte..end.min(text.len())]
+            .char_indices()
+            .map(|(at, _)| struck(byte + at));
+        let first = chars.next()?;
+        chars.all(|struck| struck == first).then_some(first)
+    };
     for strike in &piece.strikes {
         if strike.end <= strike.start {
             return Err(format!(
@@ -988,13 +1012,16 @@ pub(super) fn check_piece_strikes(
         let covered = piece.strikes.iter().any(|strike| {
             strike.start - MEASURABLE / 2.0 <= middle && middle <= strike.end + MEASURABLE / 2.0
         });
-        if struck(byte) && !covered {
+        let Some(is_struck) = cluster_struck(byte) else {
+            continue;
+        };
+        if is_struck && !covered {
             return Err(format!(
                 "the struck glyph of byte {byte} at {x} has no line over it in {:?}: {:?}",
                 piece.range, piece.strikes
             ));
         }
-        if !struck(byte)
+        if !is_struck
             && covered
             && piece.strikes.iter().any(|strike| {
                 strike.start + MEASURABLE / 2.0 < middle && middle < strike.end - MEASURABLE / 2.0
