@@ -3,13 +3,16 @@
 
 use std::ops::Range;
 use std::rc::Rc;
+use std::time::Instant;
 
 use gpui_kit::{Hsla, ShapedLine, SharedString};
 
 use super::flow::SceneLayout;
 use super::geometry::RowPoints;
 use super::layout::{LayoutContext, RowKind, VisualRow, token_colour};
+use super::motion::{PinKey, PinMotions, Pose};
 use super::nav::{Pos, row_of};
+use super::notes::NoteLines;
 use super::pins::{self, Hovered, Side};
 use super::place::Selection;
 use super::scene_break;
@@ -102,6 +105,38 @@ pub enum PaintItem {
         side: Side,
         color: Hsla,
     },
+    /// A pin that is open or moving: its bar runs up to `bar_height` above its
+    /// foot, its head and hairline stand on the top of it, and its note, if it
+    /// shows any of it, hangs from the hairline.
+    OpenPin {
+        left: f32,
+        top: f32,
+        height: f32,
+        size: f32,
+        side: Side,
+        /// How tall the bar is when it rests at the corner of its lifted row,
+        /// and how tall it is now.
+        corner: f32,
+        bar_height: f32,
+        head_at_corner: bool,
+        /// The colour of the bar and the head, brighter under the pointer.
+        color: Hsla,
+        /// The colour of the hairline.
+        line: Hsla,
+        note: Option<NotePaint>,
+    },
+}
+
+/// The note of an open pin as it is painted.
+#[derive(Clone)]
+pub struct NotePaint {
+    /// The note's lines, or none when the pin has no room for words and keeps
+    /// its hairline only.
+    pub lines: Option<Rc<NoteLines>>,
+    /// How wide the note's box is, and how long the hairline.
+    pub box_width: f32,
+    /// How much of the note shows, from 0 to 1.
+    pub reveal: f32,
 }
 
 /// What a marker is showing as.
@@ -111,6 +146,8 @@ pub enum PinState {
     Collapsed,
     /// A pin with the pointer over it.
     Hover,
+    /// A pin open for its note to show.
+    Open,
     /// The marker's source, open for editing.
     Editing,
 }
@@ -121,6 +158,7 @@ impl PinState {
         match self {
             Self::Collapsed => "collapsed",
             Self::Hover => "hover",
+            Self::Open => "open",
             Self::Editing => "editing",
         }
     }
@@ -140,6 +178,18 @@ pub struct PinGeometry {
     pub y: f32,
     pub width: f32,
     pub height: f32,
+    /// Whether the pin's row is lifted for its note, and the side, the number
+    /// of lines and the room above the row. Zero lines for a pin with no room.
+    pub open: bool,
+    pub side: Side,
+    pub note_lines: usize,
+    pub lift: f32,
+    /// How tall the bar is and how much of the note shows at the moment of the
+    /// frame, for pins that are open or moving.
+    pub bar_height: f32,
+    pub reveal: f32,
+    /// The note's words while the pin is open.
+    pub words: String,
 }
 
 /// The rows of a frame and what is drawn for them.
@@ -231,6 +281,8 @@ pub struct FrameBuilder<'a, 'b> {
     viewport_height: f32,
     frame: FrameRows,
     marks: Marks,
+    /// The motions of the pins and the moment of the frame.
+    motions: Option<(&'b PinMotions, Instant)>,
 }
 
 impl<'a, 'b> FrameBuilder<'a, 'b> {
@@ -241,7 +293,13 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
             viewport_height,
             frame: FrameRows::default(),
             marks: Marks::default(),
+            motions: None,
         }
+    }
+
+    /// Draws the pins that have a motion as it is at `now`.
+    pub fn motion(&mut self, motions: &'b PinMotions, now: Instant) {
+        self.motions = Some((motions, now));
     }
 
     /// Shows `selection` as a fill behind its text, and `caret` as a bar, in
@@ -462,16 +520,27 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
                     block.rows.iter().map(|row| row.range.clone()).collect();
                 row_of(&ranges, at.byte, at.upstream)
             });
+            let mut lifted = 0.0;
+            let mut ordinal = 0;
             for (row_index, row) in block.rows.iter().enumerate() {
                 let y = block_top + row.y;
-                if !self.shows(y, row.height) {
+                lifted += row.lift;
+                let first_ordinal = ordinal;
+                ordinal += row
+                    .pins
+                    .iter()
+                    .filter(|pin| pin.range.start >= row.range.start)
+                    .count();
+                if !self.shows(y - row.lift, row.height + row.lift) {
                     continue;
                 }
                 if let Some(selected) = &selected {
                     // The same expression for the bottom of one row and the
-                    // top of the next, so that they meet to the last bit.
-                    let top = block_top + row_index as f32 * row.height;
-                    let bottom = block_top + (row_index + 1) as f32 * row.height;
+                    // top of the next, so that they meet to the last bit. The
+                    // room a row lifts is not selected: the fill is the text's
+                    // own line.
+                    let top = block_top + row.y;
+                    let bottom = block_top + ((row_index + 1) as f32 * row.height + lifted);
                     self.fill_row(
                         selected,
                         row,
@@ -498,6 +567,13 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
                             y,
                             width: right - left,
                             height: row.height,
+                            open: false,
+                            side: Side::Right,
+                            note_lines: 0,
+                            lift: 0.0,
+                            bar_height: 0.0,
+                            reveal: 0.0,
+                            words: String::new(),
                         });
                     }
                     let tint = tinted(
@@ -566,7 +642,16 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
                             .collect(),
                     });
                 }
-                for pin in row.pins.iter().filter(|pin| pin.collapsed) {
+                for (nth, pin) in row
+                    .pins
+                    .iter()
+                    .filter(|pin| pin.range.start >= row.range.start)
+                    .enumerate()
+                {
+                    let at = first_ordinal + nth;
+                    if !pin.collapsed {
+                        continue;
+                    }
                     let base = token_colour(self.ctx.theme, pins::token_of(pin.kind));
                     let over = self.marks.hovered
                         == Some(Hovered {
@@ -574,6 +659,29 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
                             block: index,
                             start: pin.range.start,
                         });
+                    let corner = pins::corner_height(row.height, row.size, row.lift);
+                    let moving = self.motions.and_then(|(motions, now)| {
+                        let key = PinKey {
+                            scene: slot,
+                            block: index,
+                            ordinal: at,
+                        };
+                        motions
+                            .get(&key)
+                            .map(|motion| (motion.pose(now), motion.corner))
+                    });
+                    // A lifted row's pin is open at rest; a pin with a motion
+                    // is as the motion has it.
+                    let shown = match (moving, &pin.note) {
+                        (Some(moving), _) => Some(moving),
+                        (None, Some(_)) => Some((Pose::open(corner), corner)),
+                        (None, None) => None,
+                    };
+                    let color = if over {
+                        brightened(base, pins::HOVER_BRIGHTNESS)
+                    } else {
+                        base
+                    };
                     self.frame.pins.push(PinGeometry {
                         scene: slot,
                         block: index,
@@ -581,6 +689,8 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
                         kind: pin.kind,
                         state: if over {
                             PinState::Hover
+                        } else if shown.is_some() {
+                            PinState::Open
                         } else {
                             PinState::Collapsed
                         },
@@ -588,19 +698,54 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
                         y,
                         width: pins::FOOTPRINT,
                         height: row.height,
+                        open: shown.is_some(),
+                        side: pin.side,
+                        note_lines: pin
+                            .note
+                            .as_ref()
+                            .map_or(0, |note| note.lines.as_ref().map_or(0, |l| l.lines.len())),
+                        lift: row.lift,
+                        bar_height: shown.map_or(0.0, |(pose, _)| pose.bar),
+                        reveal: shown.map_or(0.0, |(pose, _)| pose.reveal),
+                        words: pin
+                            .note
+                            .as_ref()
+                            .filter(|_| shown.is_some())
+                            .map_or_else(String::new, |note| note.words.clone()),
                     });
-                    self.frame.items.push(PaintItem::Pin {
-                        left: left + pin.x,
-                        top: y,
-                        height: row.height,
-                        size: row.size,
-                        side: Side::Right,
-                        color: if over {
-                            brightened(base, pins::HOVER_BRIGHTNESS)
-                        } else {
-                            base
-                        },
-                    });
+                    match shown {
+                        None => self.frame.items.push(PaintItem::Pin {
+                            left: left + pin.x,
+                            top: y,
+                            height: row.height,
+                            size: row.size,
+                            side: pin.side,
+                            color,
+                        }),
+                        Some((pose, corner)) => {
+                            let note =
+                                pin.note.as_ref().filter(|_| pose.reveal > 0.0).map(|note| {
+                                    NotePaint {
+                                        lines: note.lines.clone(),
+                                        box_width: note.box_width,
+                                        reveal: pose.reveal,
+                                    }
+                                });
+                            self.frame.items.push(PaintItem::OpenPin {
+                                left: left + pin.x,
+                                top: y,
+                                height: row.height,
+                                size: row.size,
+                                side: pin.side,
+                                corner,
+                                bar_height: pose.bar,
+                                head_at_corner: pose.head_at_corner,
+                                color,
+                                line: base,
+                                note,
+                            });
+                        }
+                    }
                 }
                 if let Some(composed) = &composed {
                     self.underline_row(composed, row, y);

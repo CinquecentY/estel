@@ -873,6 +873,7 @@ fn lay_out(
                 style,
                 theme,
                 column,
+                notes: estel_ui::prose::notes::Notes::OFF,
             },
         )
     }))

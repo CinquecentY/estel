@@ -902,6 +902,7 @@ fn laid(
             style: ParagraphStyle::WebSerialBlock,
             theme: &theme,
             column: 700.0,
+            notes: estel_ui::prose::notes::Notes::OFF,
         },
         editing,
     )

@@ -27,6 +27,7 @@ fn middle_of_a_scene(markdown: &str) -> FrameRows {
         style: ParagraphStyle::WebSerialBlock,
         theme: &theme,
         column: COLUMN,
+        notes: estel_ui::prose::notes::Notes::OFF,
     };
     let mut builder = FrameBuilder::new(&ctx, 900.0, 200.0);
     let blocks = blocks_of(markdown)

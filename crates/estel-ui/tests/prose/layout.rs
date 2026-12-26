@@ -33,6 +33,7 @@ fn layout_in(
             style,
             theme: &theme,
             column,
+            notes: estel_ui::prose::notes::Notes::OFF,
         },
     )
 }

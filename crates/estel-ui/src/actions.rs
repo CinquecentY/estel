@@ -48,5 +48,6 @@ gpui_kit::actions!(
         Undo,
         Redo,
         CollapseMarker,
+        ToggleMarkerNotes,
     ]
 );

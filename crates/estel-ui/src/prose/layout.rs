@@ -13,7 +13,8 @@ use gpui_kit::{
     WindowTextSystem, font, px,
 };
 
-use super::pins::{blanked, make_room, token_of};
+use super::notes::{self, Fit, NoteBox, Notes, Slot};
+use super::pins::{Side, blanked, make_room, token_of};
 use super::typography::{ParagraphStyle, Typography};
 use super::wrap::{Piece, rows_of_atoms, text_to_shape};
 use crate::theme::{Theme, Token};
@@ -52,6 +53,9 @@ pub struct LayoutContext<'a> {
     pub theme: &'a Theme,
     /// The width of the text column.
     pub column: f32,
+    /// What the notes of marker pins need: where their shaped lines are kept,
+    /// and whether the rows are lifted for them.
+    pub notes: Notes<'a>,
 }
 
 /// One row of a block, as drawn.
@@ -71,8 +75,12 @@ pub struct VisualRow {
     pub text: SharedString,
     /// Where the row's text starts, from the left edge of the column.
     pub x: f32,
-    /// The top of the row, from the top of the block.
+    /// The top of the row's line of text, from the top of the block. The room
+    /// above it that [`lift`](Self::lift) gives the row belongs to the row.
     pub y: f32,
+    /// How much room the row has above its line of text for the notes of its
+    /// pins: nothing unless the rows are lifted and the row holds a pin.
+    pub lift: f32,
     /// How wide the row's text is, without the spaces at its end: from `x` to
     /// the right edge of the last piece.
     pub width: f32,
@@ -91,7 +99,7 @@ pub struct VisualRow {
 }
 
 /// A marker of a block as one of its rows shows it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub struct PinPlace {
     /// The bytes of the block's text the whole marker takes.
     pub range: Range<usize>,
@@ -103,6 +111,11 @@ pub struct PinPlace {
     /// Where the pin's room starts, from the left edge of the column. Only a
     /// collapsed pin has one.
     pub x: f32,
+    /// The side the note of a collapsed pin would take, which is the side the
+    /// pin's nib swells to.
+    pub side: Side,
+    /// The note, while the rows are lifted, for a collapsed pin.
+    pub note: Option<NoteBox>,
 }
 
 /// The bullet or the number of a list item.
@@ -346,6 +359,8 @@ struct Column {
 struct Shown {
     range: Range<usize>,
     kind: usize,
+    /// The note's bytes, as the writer typed them.
+    note: Range<usize>,
     /// A pin, or (when it is the one being edited) its source.
     collapsed: bool,
     color: Hsla,
@@ -363,6 +378,7 @@ fn markers_shown(block: &Block, theme: &Theme, editing: Option<usize>) -> Vec<Sh
             collapsed: editing != Some(marker.found.range.start),
             color: token_colour(theme, token_of(marker.found.kind)),
             kind: marker.found.kind,
+            note: marker.found.note,
             range: marker.found.range,
         })
         .collect()
@@ -433,12 +449,15 @@ fn text_rows(
                 })
                 .collect();
             let x = column.x + indent;
-            let pins = here
+            let in_row: Vec<&&Shown> = here
                 .iter()
                 .filter(|marker| {
                     marker.range.start < range.end.max(range.start + 1)
                         && range.start < marker.range.end
                 })
+                .collect();
+            let mut pins: Vec<PinPlace> = in_row
+                .iter()
                 .map(|marker| PinPlace {
                     range: marker.range.clone(),
                     kind: marker.kind,
@@ -448,14 +467,25 @@ fn text_rows(
                     } else {
                         0.0
                     },
+                    side: Side::Right,
+                    note: None,
                 })
                 .collect();
+            let lift = place_notes(
+                ctx,
+                text,
+                &in_row,
+                &mut pins,
+                column.x,
+                column.x + column.width,
+            );
             rows.push(VisualRow {
                 text: SharedString::from(text[range.clone()].to_owned()),
                 pieces,
                 range,
                 x,
-                y: rows.len() as f32 * face.line_height,
+                y: 0.0,
+                lift,
                 width: cut.width,
                 hang: cut.hang,
                 height: face.line_height,
@@ -465,7 +495,75 @@ fn text_rows(
             });
         }
     }
+    // A row's lift is room above its text, so the text of the row after it
+    // starts below it: each row is at its own place in the block's lines, and
+    // the lifts of the rows up to it.
+    let mut lifted = 0.0;
+    for (index, row) in rows.iter_mut().enumerate() {
+        lifted += row.lift;
+        row.y = index as f32 * face.line_height + lifted;
+    }
     rows
+}
+
+/// Gives each collapsed pin of a row the side its note takes and, while the
+/// rows are lifted, its note. Returns how much room the row needs above its
+/// text for the notes.
+fn place_notes(
+    ctx: &LayoutContext,
+    text: &str,
+    shown: &[&&Shown],
+    pins: &mut [PinPlace],
+    left: f32,
+    right: f32,
+) -> f32 {
+    let collapsed: Vec<usize> = (0..pins.len()).filter(|&at| pins[at].collapsed).collect();
+    if collapsed.is_empty() {
+        return 0.0;
+    }
+    let words: Vec<String> = collapsed
+        .iter()
+        .map(|&at| notes::note_words(pins[at].kind, &text[shown[at].note.clone()]))
+        .collect();
+    ctx.notes.with(|cache| {
+        let slots: Vec<Slot> = collapsed
+            .iter()
+            .zip(&words)
+            .map(|(&at, words)| Slot {
+                x: pins[at].x,
+                measure: cache.measure(ctx.text, words),
+            })
+            .collect();
+        let placed = notes::place(&slots, left, right);
+        let mut most = 0;
+        for ((&at, words), placed) in collapsed.iter().zip(&words).zip(&placed) {
+            pins[at].side = placed.side;
+            if !ctx.notes.lifted {
+                continue;
+            }
+            let color = shown[at].color;
+            let (lines, box_width) = match placed.fit {
+                Fit::OneLine => {
+                    let lines = cache.lines(ctx.text, words, None, color);
+                    let width = lines.box_width();
+                    (Some(lines), width)
+                }
+                Fit::Wrapped(to) => {
+                    let lines = cache.lines(ctx.text, words, Some(to), color);
+                    let width = lines.box_width();
+                    (Some(lines), width)
+                }
+                Fit::Bare(length) => (None, length),
+            };
+            most = most.max(lines.as_ref().map_or(1, |lines| lines.lines.len()));
+            pins[at].note = Some(NoteBox {
+                lines,
+                box_width,
+                words: words.clone(),
+            });
+        }
+        notes::lift_of(most)
+    })
 }
 
 /// Where the room of the pin that starts at `byte` begins, from the row's
@@ -496,7 +594,8 @@ pub(super) fn finish(
 ) -> BlockLayout {
     BlockLayout {
         kind,
-        content_height: rows.len() as f32 * line_height,
+        content_height: rows.len() as f32 * line_height
+            + rows.iter().map(|row| row.lift).sum::<f32>(),
         rows,
         margin_top,
         margin_bottom,

@@ -7,6 +7,7 @@ mod clipboard;
 mod common;
 mod edit;
 mod edited_text;
+mod expanded;
 mod flow;
 mod frame;
 mod generated;

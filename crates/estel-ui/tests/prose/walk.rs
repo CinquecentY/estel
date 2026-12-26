@@ -251,6 +251,7 @@ fn every_grapheme_boundary_of_every_row_has_a_place_and_the_places_never_run_bac
         style: ParagraphStyle::WebSerialBlock,
         theme: &theme,
         column: 420.0,
+        notes: estel_ui::prose::notes::Notes::OFF,
     };
     let mut rows_seen = 0;
     let mut ligatures_seen = 0;

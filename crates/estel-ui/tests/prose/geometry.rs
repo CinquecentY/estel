@@ -273,6 +273,7 @@ fn rows_of_text(text: &str, column: f32) -> Vec<VisualRow> {
             style: ParagraphStyle::WebSerialBlock,
             theme: &theme,
             column,
+            notes: estel_ui::prose::notes::Notes::OFF,
         },
     );
     assert_eq!(layout.kind, RowKind::Paragraph);
@@ -425,6 +426,7 @@ fn an_empty_row_has_one_place_at_its_start() {
             style: ParagraphStyle::BookIndent,
             theme: &theme,
             column: COLUMN,
+            notes: estel_ui::prose::notes::Notes::OFF,
         },
     );
     let row = &layout.rows[0];

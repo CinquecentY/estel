@@ -26,7 +26,7 @@ pub use actions::{
     CollapseMarker, CopySelection, CutSelection, DeleteBackward, DeleteForward, DeleteWordBackward,
     DeleteWordForward, IndentItem, InsertNewline, InsertSoftBreak, MoveCaret, OutdentItem, Paste,
     PasteAsPlainText, Redo, SaveAll, SelectAll, SetParagraphStyle, SetTheme, ToggleBold,
-    ToggleItalic, ToggleStrike, Undo,
+    ToggleItalic, ToggleMarkerNotes, ToggleStrike, Undo,
 };
 pub use options::Options;
 use theme::{ActiveTheme, Theme, ThemeName, Token};
@@ -124,6 +124,7 @@ fn bind_edit_keys(cx: &mut App) {
         editor("ctrl-z", Undo),
         editor("ctrl-y", Redo),
         editor("ctrl-shift-z", Redo),
+        editor("ctrl-k m", ToggleMarkerNotes),
         KeyBinding::new("ctrl-s", SaveAll, Some(WINDOW_CONTEXT)),
     ]);
 }

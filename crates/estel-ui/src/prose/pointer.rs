@@ -74,7 +74,8 @@ pub fn hit_test(
             for (row, laid_row) in placed.layout.rows.iter().enumerate() {
                 let row_top = top + placed.y + laid_row.y;
                 targets.push(Target {
-                    top: row_top,
+                    // The room a row lifts for its notes is the row's.
+                    top: row_top - laid_row.lift,
                     bottom: row_top + laid_row.height,
                     scene: slot,
                     block,

@@ -375,6 +375,10 @@ impl ProseView {
             style: self.style(),
             theme: &theme,
             column,
+            notes: super::notes::Notes {
+                cache: Some(&self.notes),
+                lifted: self.lifted,
+            },
         };
         let hash = typography.hash(self.style(), theme.name());
         let session = self.session.read(cx);

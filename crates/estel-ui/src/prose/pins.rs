@@ -267,6 +267,138 @@ pub fn pin_shape(left: f32, top: f32, height: f32, size: f32, scale: f32, side: 
     }
 }
 
+/// How far lower the head of an open pin is than the top of its bar.
+pub const HEAD_STEP: f32 = 1.0;
+/// How thick the hairline over a note is.
+pub const HAIRLINE: f32 = 1.5;
+
+/// An open pin as it is drawn: the bar and head as a collapsed pin has them,
+/// and the hairline the note hangs from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenShape {
+    pub shape: PinShape,
+    /// The hairline's top and thickness in logical pixels. Its centre is the
+    /// head's centre.
+    pub hairline_top: f32,
+    pub hairline_height: f32,
+}
+
+/// Where an open pin is drawn. The foot and the nib stay where a collapsed pin
+/// has them; the top of the bar is `bar_height` above the foot, and `corner`
+/// is how tall the bar is when it rests at the corner of its lifted row. The
+/// part of the height above the corner is a whole number of device pixels of
+/// its own, so an overshoot is the same size at every display scale. The head
+/// and the hairline share one centre, which is the top of the bar, a pixel
+/// lower once the head has stepped.
+#[allow(clippy::too_many_arguments)]
+pub fn open_pin_shape(
+    left: f32,
+    top: f32,
+    height: f32,
+    size: f32,
+    scale: f32,
+    side: Side,
+    corner: f32,
+    bar_height: f32,
+    head_at_corner: bool,
+) -> OpenShape {
+    let base = pin_shape(left, top, height, size, scale, side);
+    let [left_device, right_device, _, foot] = base.bar;
+    let corner_device = (corner * scale).round();
+    let top_device = if bar_height > corner {
+        foot - corner_device - ((bar_height - corner) * scale).round()
+    } else {
+        foot - (bar_height * scale).round()
+    };
+    let outline = base
+        .outline
+        .iter()
+        .enumerate()
+        .map(|(at, &(x, y))| {
+            if at < 2 {
+                (x, top_device / scale)
+            } else {
+                (x, y)
+            }
+        })
+        .collect();
+    let thick = (HAIRLINE * scale).floor().max(FULL);
+    let step = if head_at_corner {
+        (HEAD_STEP * scale).round()
+    } else {
+        0.0
+    };
+    let hairline_device = (top_device + step - thick / 2.0).round();
+    let head_y = if head_at_corner {
+        hairline_device + thick / 2.0
+    } else {
+        top_device
+    };
+    OpenShape {
+        shape: PinShape {
+            bar: [left_device, right_device, top_device, foot],
+            bar_logical: [
+                left_device / scale,
+                top_device / scale,
+                right_device / scale,
+                foot / scale,
+            ],
+            head: (base.head.0, head_y / scale, HEAD_DIAMETER / 2.0),
+            outline,
+        },
+        hairline_top: hairline_device / scale,
+        hairline_height: thick / scale,
+    }
+}
+
+/// How tall the bar of an open pin is at the corner of a row lifted by `lift`:
+/// from the foot of the bar up to a pixel under the top of the lifted room.
+pub fn corner_height(height: f32, size: f32, lift: f32) -> f32 {
+    let rise = (height - size) / 2.0 + FOOT_EM * size - FOOT_TRIM;
+    height - rise + lift - CORNER_BELOW_TOP
+}
+
+/// How far under the top of its lifted room the top of an open bar stands.
+const CORNER_BELOW_TOP: f32 = 1.0;
+
+/// How wide the area that takes a click on an open pin is: the drawn bar and
+/// head, a little wider than the head.
+pub const OPEN_HIT_WIDTH: f32 = 12.0;
+
+/// The area that takes a click on an open pin, as `(left, top, right, bottom)`
+/// in the pane: from the foot of the bar up to the top of the head as the pin
+/// rests open.
+pub fn open_hit_area(
+    left: f32,
+    top: f32,
+    height: f32,
+    size: f32,
+    corner: f32,
+    pane: Pane,
+) -> (f32, f32, f32, f32) {
+    let (ox, oy) = pane.origin;
+    let open = open_pin_shape(
+        ox + left,
+        oy + top,
+        height,
+        size,
+        pane.scale,
+        Side::Right,
+        corner,
+        corner,
+        true,
+    );
+    let centre = open.shape.head.0 - ox;
+    let up = open.shape.head.1 - open.shape.head.2 - oy;
+    let foot = open.shape.bar_logical[3] - oy;
+    (
+        centre - OPEN_HIT_WIDTH / 2.0,
+        up,
+        centre + OPEN_HIT_WIDTH / 2.0,
+        foot,
+    )
+}
+
 /// Where the pane stands in the window and how many device pixels a logical
 /// pixel is: what the painter snaps a pin to, so what a click is measured
 /// against.

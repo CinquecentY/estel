@@ -10,8 +10,9 @@ use gpui_kit::{
     ShapedLine, StrikethroughStyle, Style, TextAlign, Window, fill, outline, point, px, relative,
 };
 
-use super::frame::{PaintItem, Strike};
-use super::pins;
+use super::frame::{NotePaint, PaintItem, Strike};
+use super::notes::{FIRST_LINE_DROP, NOTE_LINE, PAD_FAR, PAD_NEAR};
+use super::pins::{self, Side};
 use super::typography::Typography;
 use super::view::ProseView;
 
@@ -102,6 +103,58 @@ fn paint_pin(window: &mut Window, shape: &pins::PinShape, color: Hsla) {
     );
     head.corner_radii = px(radius).into();
     window.paint_quad(head);
+}
+
+/// The note of an open pin: the hairline from the pin outward and, under it,
+/// the lines of words, both cut off at the share of the box the reveal says.
+/// `shape` is the pin as it is drawn, which the hairline's place comes from.
+fn paint_note(
+    window: &mut Window,
+    cx: &mut App,
+    shape: &pins::OpenShape,
+    side: Side,
+    note: &NotePaint,
+    line_color: Hsla,
+) {
+    let width = note.box_width * note.reveal.clamp(0.0, WHOLE);
+    let (box_left, box_right) = match side {
+        Side::Right => {
+            let left = shape.shape.bar_logical[0];
+            (left, left + note.box_width)
+        }
+        Side::Left => {
+            let right = shape.shape.bar_logical[2];
+            (right - note.box_width, right)
+        }
+    };
+    let (from, to) = match side {
+        Side::Right => (box_left, box_left + width),
+        Side::Left => (box_right - width, box_right),
+    };
+    let top = shape.hairline_top;
+    window.paint_quad(fill(
+        Bounds::from_corners(
+            point(px(from), px(top)),
+            point(px(to), px(top + shape.hairline_height)),
+        ),
+        line_color,
+    ));
+    let Some(lines) = &note.lines else { return };
+    let text_left = match side {
+        Side::Right => box_left + PAD_NEAR,
+        Side::Left => box_left + PAD_FAR,
+    };
+    let first = top + FIRST_LINE_DROP;
+    let clip = Bounds::from_corners(
+        point(px(from), px(top)),
+        point(px(to), px(first + NOTE_LINE * lines.lines.len() as f32)),
+    );
+    window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+        for (at, line) in lines.lines.iter().enumerate() {
+            let origin = point(px(text_left), px(first + NOTE_LINE * at as f32));
+            let _ = line.paint(origin, px(NOTE_LINE), TextAlign::Left, None, window, cx);
+        }
+    });
 }
 
 /// A frame around the pane, drawn just inside its edge.
@@ -346,6 +399,36 @@ impl Element for ProseCanvasElement {
                             *side,
                         );
                         paint_pin(window, &shape, *color);
+                    }
+                    PaintItem::OpenPin {
+                        left,
+                        top,
+                        height,
+                        size,
+                        side,
+                        corner,
+                        bar_height,
+                        head_at_corner,
+                        color,
+                        line,
+                        note,
+                    } => {
+                        let scale = window.scale_factor();
+                        let shape = pins::open_pin_shape(
+                            f32::from(bounds.origin.x) + left,
+                            f32::from(bounds.origin.y) + top,
+                            *height,
+                            *size,
+                            scale,
+                            *side,
+                            *corner,
+                            *bar_height,
+                            *head_at_corner,
+                        );
+                        if let Some(note) = note {
+                            paint_note(window, cx, &shape, *side, note, *line);
+                        }
+                        paint_pin(window, &shape.shape, *color);
                     }
                     PaintItem::Rect {
                         x,

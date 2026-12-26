@@ -468,7 +468,7 @@ fn a_folder_without_scenes_has_no_page() {
 }
 
 #[test]
-fn the_page_has_no_motion_and_no_spacing_of_its_own() {
+fn the_page_moves_only_its_pins_and_has_no_spacing_of_its_own() {
     let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = vec![here.join("lib.rs")];
     let mut folders = vec![here.join("prose")];
@@ -487,6 +487,16 @@ fn the_page_has_no_motion_and_no_spacing_of_its_own() {
         // The one timer of the page is the caret's blink, in `blink.rs`; no
         // other file starts a task or waits for a time.
         let own = file.ends_with("blink.rs");
+        // The one motion of the page is the pins': its curves and times are
+        // in `motion.rs` and nowhere else, and the page asks for a frame only
+        // in `view.rs`, while one of them runs.
+        let curves = file.ends_with("motion.rs");
+        let frames = file.ends_with("view.rs");
+        assert!(
+            curves || !text.contains("cubic_bezier"),
+            "a curve in {}: curves are in the motion file",
+            file.display()
+        );
         for word in [
             "Animation",
             "with_animation",
@@ -505,6 +515,9 @@ fn the_page_has_no_motion_and_no_spacing_of_its_own() {
             "CursorStyle",
         ] {
             if own && matches!(word, "spawn" | "Timer" | ".timer(") {
+                continue;
+            }
+            if frames && word == "request_animation_frame" {
                 continue;
             }
             assert!(!text.contains(word), "{word} in {}", file.display());

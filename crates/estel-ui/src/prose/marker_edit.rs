@@ -16,7 +16,9 @@ use gpui_kit::{App, Context};
 use super::edit::{cursor_of, point_of};
 use super::layout::PinPlace;
 use super::nav::Page;
-use super::pins::{EditingMarker, Hovered, Pane, area_holds, hit_area};
+use super::pins::{
+    EditingMarker, Hovered, Pane, area_holds, corner_height, hit_area, open_hit_area,
+};
 use super::place::{Affinity, Place, Selection};
 use super::view::ProseView;
 
@@ -138,6 +140,7 @@ pub(super) fn pins_among(
     page: &estel_workspace::MultibufferState,
     column_left: f32,
     pane: Pane,
+    open: bool,
 ) -> Vec<(Hovered, f32, f32, f32, f32)> {
     let scroll_top = page.scroll_top() as f32;
     let mut found = Vec::new();
@@ -147,8 +150,21 @@ pub(super) fn pins_among(
             for row in &placed.layout.rows {
                 let row_top = top + placed.y + row.y;
                 for pin in row.pins.iter().filter(|pin: &&PinPlace| pin.collapsed) {
-                    let (left, up, right, down) =
-                        hit_area(column_left + pin.x, row_top, row.height, row.size, pane);
+                    // While the page has its pins open the whole drawn bar and
+                    // head take the pointer, and the note takes none.
+                    let (left, up, right, down) = if open && pin.note.is_some() {
+                        let corner = corner_height(row.height, row.size, row.lift);
+                        open_hit_area(
+                            column_left + pin.x,
+                            row_top,
+                            row.height,
+                            row.size,
+                            corner,
+                            pane,
+                        )
+                    } else {
+                        hit_area(column_left + pin.x, row_top, row.height, row.size, pane)
+                    };
                     found.push((
                         Hovered {
                             scene,
@@ -257,7 +273,13 @@ impl ProseView {
     /// The pins of the laid-out rows, with the pane's place of each pin's hit
     /// area.
     fn pins_in_pane(&self) -> Vec<(Hovered, f32, f32, f32, f32)> {
-        pins_among(&self.laid, &self.page, self.column_left, self.pin_pane)
+        pins_among(
+            &self.laid,
+            &self.page,
+            self.column_left,
+            self.pin_pane,
+            self.markers_expanded,
+        )
     }
 
     /// The pin at `x`, `y` of the pane, if one is. The edges of the hit area

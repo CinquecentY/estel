@@ -31,6 +31,7 @@ fn frame_of(scenes: &[(&str, f32)], viewport: f32) -> FrameRows {
         style: ParagraphStyle::WebSerialBlock,
         theme: &theme,
         column: COLUMN,
+        notes: estel_ui::prose::notes::Notes::OFF,
     };
     let mut builder = FrameBuilder::new(&ctx, PANE, viewport);
     for (slot, (markdown, top)) in scenes.iter().enumerate() {
@@ -109,6 +110,7 @@ fn a_scene_after_the_first_shows_its_divider_with_two_lines_and_a_title() {
             PaintItem::Text { .. }
             | PaintItem::Fill { .. }
             | PaintItem::Pin { .. }
+            | PaintItem::OpenPin { .. }
             | PaintItem::Tint { .. } => None,
         })
         .collect();
@@ -138,6 +140,7 @@ fn a_quote_has_a_rule_over_all_its_rows_at_the_columns_left_edge() {
             PaintItem::Text { .. }
             | PaintItem::Fill { .. }
             | PaintItem::Pin { .. }
+            | PaintItem::OpenPin { .. }
             | PaintItem::Tint { .. } => None,
         })
         .collect();
@@ -195,6 +198,7 @@ fn glyph_starts(frame: &FrameRows) -> Vec<Vec<f32>> {
             PaintItem::Rect { .. }
             | PaintItem::Fill { .. }
             | PaintItem::Pin { .. }
+            | PaintItem::OpenPin { .. }
             | PaintItem::Tint { .. } => None,
         })
         .collect()
@@ -255,6 +259,7 @@ fn rows_of_left_to_right_text_are_drawn_exactly_where_they_always_were() {
             PaintItem::Rect { .. }
             | PaintItem::Fill { .. }
             | PaintItem::Pin { .. }
+            | PaintItem::OpenPin { .. }
             | PaintItem::Tint { .. } => None,
         })
         .collect();
@@ -274,6 +279,7 @@ fn the_rows_report_the_writers_own_characters_not_the_ones_the_shaper_got() {
         style: ParagraphStyle::WebSerialBlock,
         theme: &theme,
         column: COLUMN,
+        notes: estel_ui::prose::notes::Notes::OFF,
     };
     // One of each character that is shaped as another.
     let text =
@@ -304,6 +310,7 @@ fn a_divider_title_with_separators_is_reported_as_the_writer_wrote_it() {
         style: ParagraphStyle::WebSerialBlock,
         theme: &theme,
         column: COLUMN,
+        notes: estel_ui::prose::notes::Notes::OFF,
     };
     let title = "Night\u{85}\u{85}\u{85}\u{85}shift\u{2028}two";
     let scene = layout_scene(Vec::new(), false, false, title, &ctx);
@@ -350,6 +357,7 @@ fn rows_of_a_line_that_mixes_directions_tile_it_at_every_width_without_panicking
                 style,
                 theme: &theme,
                 column,
+                notes: estel_ui::prose::notes::Notes::OFF,
             };
             for text in mixed_lines() {
                 cases.assert(String::new, || {
@@ -426,6 +434,7 @@ fn check_mixed_rows(cases: &mut Cases, text: &str, columns: &[f32]) -> Mixed {
                 style: ParagraphStyle::WebSerialBlock,
                 theme: &theme,
                 column,
+                notes: estel_ui::prose::notes::Notes::OFF,
             };
             let block = Block::new(BlockId(1), BlockKind::Paragraph, text.to_owned());
             let layout = layout_block(&block, &ctx);
@@ -618,6 +627,7 @@ fn marked(
         style: ParagraphStyle::WebSerialBlock,
         theme: &theme,
         column: COLUMN,
+        notes: estel_ui::prose::notes::Notes::OFF,
     };
     let mut builder = FrameBuilder::new(&ctx, PANE, 4000.0);
     builder.mark(selection, caret);
@@ -856,6 +866,7 @@ fn the_caret_of_an_empty_row_is_at_its_start_and_the_scene_breaks_at_its_mark() 
         style: ParagraphStyle::BookIndent,
         theme: &theme,
         column: COLUMN,
+        notes: estel_ui::prose::notes::Notes::OFF,
     };
     let mut builder = FrameBuilder::new(&ctx, PANE, 4000.0);
     builder.mark(None, Some(pos(0, 0, 0)));

@@ -45,6 +45,7 @@ fn scene_followed(
         style,
         theme: &theme,
         column,
+        notes: estel_ui::prose::notes::Notes::OFF,
     };
     let blocks = blocks_of(markdown)
         .iter()

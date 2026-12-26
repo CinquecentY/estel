@@ -2,7 +2,9 @@
 //! column of text, lays out what is near the screen and hands the rows to the
 //! one canvas element that draws them.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::time::Instant;
 
 use estel_core::{Block, BlockId, BlockKind, MarkFlags};
 use estel_workspace::{
@@ -23,7 +25,9 @@ use super::caret::{Caret, first_place, pos_of};
 use super::flow::{SceneLayout, layout_scene};
 use super::frame::{FrameBuilder, FrameRows, RowGeometry};
 use super::layout::{LayoutContext, PROSE_FONT, layout_block_with, token_colour};
+use super::motion::{PinMotions, Press};
 use super::nav::{Pos, row_of};
+use super::notes::{NoteCache, Notes};
 use super::paint::{ProseCanvasElement, Ring};
 use super::pins::EditingMarker;
 use super::place::Selection;
@@ -32,7 +36,8 @@ use crate::theme::{ActiveTheme, Theme, Token};
 use crate::{
     CollapseMarker, CopySelection, CutSelection, DeleteBackward, DeleteForward, DeleteWordBackward,
     DeleteWordForward, IndentItem, InsertNewline, InsertSoftBreak, MoveCaret, OutdentItem, Paste,
-    PasteAsPlainText, Redo, SelectAll, ToggleBold, ToggleItalic, ToggleStrike, Undo,
+    PasteAsPlainText, Redo, SelectAll, ToggleBold, ToggleItalic, ToggleMarkerNotes, ToggleStrike,
+    Undo,
 };
 
 /// How far a column or a height may move before it counts as changed, in
@@ -129,6 +134,12 @@ impl RowPlace {
     }
 }
 
+/// Whether `block` holds a marker that is a pin: the only blocks whose rows
+/// are laid out differently while the page lifts its rows.
+fn holds_pins(block: &Block) -> bool {
+    block.markers().iter().any(|marker| !marker.escaped)
+}
+
 /// The scene at place `slot` laid out through `cache`.
 pub(super) fn lay_out_scene(
     cache: &mut LayoutCache,
@@ -164,7 +175,7 @@ pub(super) fn lay_out_scene(
                 rev: block.rev(),
                 width: ctx.column.to_bits(),
                 typography_hash: hash,
-                markers_expanded: false,
+                markers_expanded: ctx.notes.lifted && holds_pins(block),
                 editing: open,
             };
             cache.get_or_layout(key, || layout_block_with(block, ctx, open))
@@ -260,6 +271,21 @@ pub struct ProseView {
     /// Where the pane stands in the window and at what scale, as the pointer
     /// last told: a pin's hit area follows the pin as it is drawn.
     pub(super) pin_pane: super::pins::Pane,
+    /// Whether every pin on the page is open for its note. One fact of the
+    /// page: only the key that toggles it changes it, it is never saved, and
+    /// it is off when the program starts.
+    pub(super) markers_expanded: bool,
+    /// The motions of the pins, a key press waiting for the layout that has
+    /// the pins to give them to, and whether the last frame asked for another.
+    pub(super) motions: PinMotions,
+    pub(super) press: Option<Press>,
+    pub(super) animating: bool,
+    /// The notes shaped so far.
+    pub(super) notes: RefCell<NoteCache>,
+    /// Whether the last frame laid its rows out lifted, and the moment it was
+    /// drawn for.
+    pub(super) lifted: bool,
+    last_lifted: Option<bool>,
     /// Where the caret was when the window was last told, so it is told when
     /// it moves.
     reported_caret: Option<Selection<super::place::Place>>,
@@ -319,6 +345,13 @@ impl ProseView {
             hovered_pin: None,
             pointer: None,
             pin_pane: super::pins::Pane::default(),
+            markers_expanded: false,
+            motions: PinMotions::default(),
+            press: None,
+            animating: false,
+            notes: RefCell::new(NoteCache::default()),
+            lifted: false,
+            last_lifted: None,
             reported_caret: None,
             _subscriptions: vec![watch],
         }
@@ -508,15 +541,25 @@ impl ProseView {
         theme: &Theme,
         pane_width: f32,
         pane_height: f32,
+        now: Instant,
     ) {
         let typography = Typography::STANDARD;
         let column = column_width(text, &typography, pane_width);
+        // The rows are lifted while the pins are open, and while they close
+        // until the notes are back.
+        let lifted = self.markers_expanded
+            || self.press.as_ref().is_some_and(|press| !press.opening)
+            || self.motions.lifted(now);
         let ctx = LayoutContext {
             text,
             typography: &typography,
             style: self.style,
             theme,
             column,
+            notes: Notes {
+                cache: Some(&self.notes),
+                lifted,
+            },
         };
         let hash = typography.hash(self.style, theme.name());
         // A marker is only open while its scene is on the page.
@@ -531,13 +574,14 @@ impl ProseView {
             .last_column
             .is_some_and(|last| (last - column).abs() > SAME_COLUMN);
         let style_changed = self.last_style.is_some_and(|last| last != self.style);
+        let lift_changed = self.last_lifted.is_some_and(|last| last != lifted);
         // What the writer is reading is found again by its text: the row that
         // holds the byte the anchor row started at is put where the anchor
         // row was. Until that scene is laid out the page is kept at the same
         // distance into the same scene, and while heights are still
         // estimates the page may be too short to hold the place, so it is
         // put back after every pass below.
-        let changed = column_changed || style_changed;
+        let changed = column_changed || style_changed || lift_changed;
         let caret_at = self
             .caret
             .selection
@@ -643,13 +687,29 @@ impl ProseView {
                 layouts.insert(slot, scene);
             }
         }
+        super::expand::start_motions(
+            self.press.take(),
+            &mut self.motions,
+            &layouts,
+            &visible,
+            pane_height,
+        );
         // The page may have moved under a pointer that did not: the pin under
         // it is the one of this frame.
         if let Some((x, y)) = self.pointer {
             let left = ((pane_width - column) / 2.0).max(0.0);
-            let pins = super::marker_edit::pins_among(&layouts, &self.page, left, self.pin_pane);
+            let pins = super::marker_edit::pins_among(
+                &layouts,
+                &self.page,
+                left,
+                self.pin_pane,
+                self.markers_expanded,
+            );
             self.hovered_pin = super::marker_edit::pin_in(&pins, x, y);
         }
+        // What has run its course is over before the frame is drawn, so the
+        // frame at that moment is the pins at rest.
+        self.animating = self.motions.retire(now);
         let mut builder = FrameBuilder::new(&ctx, pane_width, pane_height);
         let slots = self.page.slots();
         let selection = self.caret.selection.and_then(|selection| {
@@ -666,6 +726,7 @@ impl ProseView {
         );
         builder.mark_composition(self.composing_range(session));
         builder.hover(self.hovered_pin);
+        builder.motion(&self.motions, now);
         for (slot, top) in visible {
             if !layouts.contains_key(&slot)
                 && let Some(scene) = lay_out_scene(
@@ -690,8 +751,11 @@ impl ProseView {
         self.pane = (pane_width, pane_height);
         self.laid = layouts;
         self.cache.finish_frame();
+        self.notes.borrow_mut().finish_frame();
         self.last_column = Some(column);
         self.last_style = Some(self.style);
+        self.last_lifted = Some(lifted);
+        self.lifted = lifted;
     }
 }
 
@@ -706,7 +770,25 @@ fn pin_nodes(frame: &FrameRows) -> Vec<AnyElement> {
         .iter()
         .enumerate()
         .map(|(index, pin)| {
-            div()
+            // An open pin reads as its note's words, and says how it stands
+            // in the description; any other pin reads as its state.
+            let (value, description) = if pin.open {
+                (
+                    pin.words.clone(),
+                    Some(format!(
+                        "{}; side {:?}; lines {}; lift {}; bar {:.2}; reveal {:.2}",
+                        pin.state.word(),
+                        pin.side,
+                        pin.note_lines,
+                        pin.lift,
+                        pin.bar_height,
+                        pin.reveal,
+                    )),
+                )
+            } else {
+                (pin.state.word().to_owned(), None)
+            };
+            let node = div()
                 .id(("marker", index))
                 .role(Role::Button)
                 .aria_label(
@@ -715,8 +797,12 @@ fn pin_nodes(frame: &FrameRows) -> Vec<AnyElement> {
                         .copied()
                         .unwrap_or(""),
                 )
-                .aria_value(pin.state.word())
-                .absolute()
+                .aria_value(value);
+            let node = match description {
+                Some(description) => node.aria_description(description),
+                None => node,
+            };
+            node.absolute()
                 .left(px(pin.x))
                 .top(px(pin.y))
                 .w(px(pin.width))
@@ -746,7 +832,11 @@ impl Render for ProseView {
             &theme,
             f32::from(viewport.width),
             f32::from(viewport.height),
+            cx.background_executor().now(),
         );
+        if self.animating {
+            window.request_animation_frame();
+        }
 
         self.text = Some(text.clone());
         self.count_frame();
@@ -879,6 +969,11 @@ impl Render for ProseView {
             .on_action(
                 cx.listener(|this: &mut ProseView, _: &CollapseMarker, _, cx| {
                     this.collapse_marker_key(cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this: &mut ProseView, _: &ToggleMarkerNotes, _, cx| {
+                    this.toggle_marker_notes(cx);
                 }),
             )
             .on_action(cx.listener(|this: &mut ProseView, _: &Undo, _, cx| {

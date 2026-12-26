@@ -22,8 +22,9 @@ pub struct LayoutKey {
     /// The column width as the bits of the number.
     pub width: u32,
     pub typography_hash: u64,
-    /// Whether the block shows its Markdown symbols. Always false until they
-    /// can be shown.
+    /// Whether the block's rows are laid out lifted, for the notes of its
+    /// pins: true only for a block that holds a pin, and only while the page
+    /// lifts its rows. Every other block keeps one entry whatever the page does.
     pub markers_expanded: bool,
     /// The byte of the block's text where the marker that is being edited
     /// starts, when one is: the block shows its source and not a pin.
