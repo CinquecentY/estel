@@ -35,23 +35,24 @@
 //!     indented first line, which goes on with the item before it when the
 //!     indent that line holds in the file reaches the column where the item's
 //!     text starts (two after `- `, the width of the number and `. ` after a
-//!     number; a tab counts as four). A paragraph written as it was read (never edited, or edited back to what
-//!     it was) whose source line starts with two or more spaces or a tab,
-//!     directly after edited source text that holds a list-opening line or
-//!     after another such paragraph, may read back as part of that source
-//!     text; bytes stable, every non-blank
-//!     character kept. An indented paragraph written as it was read (never
-//!     edited, or edited back to what it was) directly after a list item, with
+//!     number; a tab counts as four). A paragraph written as it was read
+//!     (never edited, or edited back to what it was) whose source line starts
+//!     with two or more spaces or a tab, directly after edited source text
+//!     that holds a list-opening line or after another such paragraph, may
+//!     read back as part of that source text; bytes stable, every non-blank
+//!     character kept. An indented block written as it was read (a paragraph,
+//!     heading, quote or scene break; never edited, or edited back to what it
+//!     was) directly after a list item or after another such block, with
 //!     nothing but empty blocks between, goes on with that item when the
 //!     indent its source line holds in the file reaches the column where the
 //!     item's text starts (two after `- `, the width of the number and `. `
-//!     after a number; a tab counts as four): the item, that paragraph, a
-//!     further paragraph indented alike and the items after them in the list
-//!     may then read back as one block of source text, where this entry
-//!     already lets list items next to list-shaped source text do so; bytes
-//!     stable, every non-blank character kept. A paragraph with less indent
-//!     (one space, or two after `1. `) stays a paragraph, and a typed or
-//!     changed paragraph, a heading and a quote never fall under it. A
+//!     after a number; a tab counts as four): the item, that block, a further
+//!     block indented alike and the items after them in the list may then read
+//!     back as one block of source text, where this entry already lets list
+//!     items next to list-shaped source text do so; bytes stable, every
+//!     non-blank character kept. A block with less indent (one space, or two
+//!     after `1. `) stays what it is, and a typed or changed paragraph,
+//!     heading, quote or scene break never falls under it. A
 //!     paragraph, heading or quote written as it was read
 //!     (never edited, or edited back to what it was) that holds `[` may read
 //!     back as source text when a definition in another block makes a
@@ -60,10 +61,10 @@
 //!     block's own state (the same block as the file gave it, with the same
 //!     kind, words and marks) and by the file: the first by the indent the
 //!     file holds for the block, the second by the reader finding a link in the
-//!     block's bytes; never by what the writer wrote for the block alone. A paragraph the writer typed or edited, and a list item,
-//!     never falls under either (the writer gives a typed or edited bracketed
-//!     word a backslash where a definition would make it a link), and a
-//!     heading or quote never falls under the first. Source
+//!     block's bytes; never by what the writer wrote for the block alone. A
+//!     paragraph, heading, quote or scene break the writer typed or edited,
+//!     and a list item, never falls under either (the writer gives a typed or edited bracketed
+//!     word a backslash where a definition would make it a link). Source
 //!     blocks of link reference definitions that stand together read back as
 //!     one block, as they do in any file. Only such a run of blocks, never a
 //!     heading, paragraph, quote, scene break or other source text, and what
@@ -284,6 +285,21 @@ const MORE_FRAGMENTS: [&str; 8] = [
     "quoted",
     "  indented after a list",
     "Some words of a longer line to type in",
+];
+
+/// Pieces of a file that the mix with indented blocks also draws: a heading, a
+/// quote and a scene break that start with blanks, which the reader still
+/// takes for what they are up to three spaces, and as source text from four
+/// or a tab.
+const INDENTED_FRAGMENTS: [&str; 8] = [
+    "  ## indented heading",
+    "   ### three spaces",
+    "  > indented quote",
+    "   > three spaces",
+    "  ---",
+    "   ***",
+    "\t## tab heading",
+    "   indented three",
 ];
 
 /// Pieces of a file that the mix with markers also draws: markers in the kinds
@@ -511,12 +527,21 @@ const PASTED_HTML: [&str; 20] = [
     "<p><b>a</b><b>b</b> <i>c</i> <b>d</b></p>",
 ];
 
-fn document(rng: &mut Rng, wide: bool, markers: bool) -> String {
+fn document(rng: &mut Rng, wide: bool, markers: bool, indented: bool) -> String {
     let mut text = rng.pick(&HEAD).to_owned();
     let count = 1 + rng.below(7);
     let parts: Vec<&str> = (0..count)
         .map(|_| {
-            if markers {
+            if indented {
+                let at =
+                    rng.below(FRAGMENTS.len() + MORE_FRAGMENTS.len() + INDENTED_FRAGMENTS.len());
+                FRAGMENTS
+                    .get(at)
+                    .or_else(|| MORE_FRAGMENTS.get(at - FRAGMENTS.len()))
+                    .unwrap_or_else(|| {
+                        &INDENTED_FRAGMENTS[at - FRAGMENTS.len() - MORE_FRAGMENTS.len()]
+                    })
+            } else if markers {
                 let at = rng.below(FRAGMENTS.len() + MORE_FRAGMENTS.len() + MARKER_FRAGMENTS.len());
                 FRAGMENTS
                     .get(at)
@@ -1487,13 +1512,21 @@ fn is_as_read(read: &[Block], block: &Block) -> bool {
 }
 
 /// The file `blocks` are written to, and the bytes it holds for block `at`:
-/// the lines the file loses when the block is taken out, without the blank
-/// lines around them (a paragraph, heading or quote is one chunk, and stays
-/// one when the lines next to it change because it is gone), with where it
-/// stands in the file. What the writer wrote for the block alone is not asked.
+/// the lines that differ from the file written with a paragraph of one letter
+/// in its place, without the blank lines around them, with where it stands in
+/// the file. What the writer wrote for the block alone is not asked.
 fn file_chunk(blocks: &[Block], at: usize) -> Option<(String, String, std::ops::Range<usize>)> {
+    // The block is taken out and a paragraph of one letter put in its place,
+    // which separates its neighbours as the block does (items of one list
+    // that stand next to each other are numbered on, so taking the block out
+    // would change the lines beside it).
     let mut without = blocks.to_vec();
-    without.remove(at);
+    without[at] = Block::created(
+        blocks[at].id,
+        BlockKind::Paragraph,
+        "X".to_owned(),
+        Vec::new(),
+    );
     let (file, rest) = (written(blocks), written(&without));
     let file = file.trim_matches('\n').to_owned();
     let rest = rest.trim_matches('\n').to_owned();
@@ -1585,10 +1618,31 @@ fn text_column(shape: &Shape) -> Option<usize> {
 /// The column where the text of the list starts after `items`, `column` being
 /// where it started before them.
 fn column_after(items: &[Item], column: usize) -> usize {
-    items.iter().fold(column, |column, item| match item {
-        Item::Exact(shape) => text_column(shape).unwrap_or(column),
-        Item::Source { .. } => column,
-    })
+    items
+        .iter()
+        .fold(column, |column, item| item_column(item).unwrap_or(column))
+}
+
+/// The column where the text of the list an item opens starts: that of the
+/// item of the first level, or of the last line of source text that opens a
+/// list at the least indent.
+fn item_column(item: &Item) -> Option<usize> {
+    match item {
+        Item::Exact(shape) => text_column(shape),
+        Item::Source { text, .. } => source_column(text),
+    }
+}
+
+/// The column where the text starts of the list that the last list-opening
+/// line of `source` at the least indent opens: after the marker and one space.
+fn source_column(source: &str) -> Option<usize> {
+    let opening: Vec<&str> = source.lines().filter(|line| starts_a_list(line)).collect();
+    let indent = |line: &str| indent_columns(line);
+    let least = opening.iter().map(|line| indent(line)).min()?;
+    let line = opening.iter().rfind(|line| indent(line) == least)?;
+    let marker = line.trim_start_matches(' ');
+    let digits = marker.chars().take_while(char::is_ascii_digit).count();
+    Some(least + if digits == 0 { 1 } else { digits + 1 } + 1)
 }
 
 /// The column at which the text of the list the last item of `flat` is in
@@ -1596,13 +1650,7 @@ fn column_after(items: &[Item], column: usize) -> usize {
 /// level that opens the nesting. A paragraph indented at least that far goes on
 /// with the list.
 fn item_text_column(flat: &[Item]) -> usize {
-    flat.iter()
-        .rev()
-        .find_map(|item| match item {
-            Item::Exact(shape) => text_column(shape),
-            Item::Source { .. } => None,
-        })
-        .unwrap_or(2)
+    flat.iter().rev().find_map(item_column).unwrap_or(2)
 }
 
 /// The blocks a reload must give for `blocks`, which were read as `read`:
@@ -1666,19 +1714,25 @@ fn expected(blocks: &[Block], read: &[Block]) -> Vec<Item> {
         }
         gap = false;
         if block.kind() != BlockKind::RawPassthrough {
-            // A paragraph that still is what the file gave (never edited, or
-            // edited back to what it was) is written with the bytes of its
-            // source, and a source line that starts with two spaces or a tab,
-            // directly after edited source text with a list-opening line,
-            // may read back as part of that text (difference 10). The
-            // indent is read from the bytes the file holds for the block,
-            // and only for a block in that state: a typed or changed
-            // paragraph never falls under it.
+            // A paragraph, heading, quote or scene break that still is what
+            // the file gave (never edited, or edited back to what it was) is
+            // written with the bytes of its source, and a source line that
+            // starts with two spaces or a tab, directly after edited source
+            // text with a list-opening line, or one that reaches the column
+            // where the text of the item before it starts, may read back as
+            // part of that text (difference 10). The indent is read from the
+            // bytes the file holds for the block, and only for a block in
+            // that state: a typed or changed block never falls under it.
             let after_list_source = edited_list_source == flat.len().checked_sub(1)
                 && edited_list_source.is_some()
                 || indented_paragraph == flat.len().checked_sub(1) && indented_paragraph.is_some();
-            let indented = if block.kind() == BlockKind::Paragraph
-                && (after_list_source || last_is_item)
+            let indented = if matches!(
+                block.kind(),
+                BlockKind::Paragraph
+                    | BlockKind::Heading(_)
+                    | BlockKind::Blockquote
+                    | BlockKind::SceneDivider
+            ) && (after_list_source || last_is_item)
                 && is_as_read(read, block)
             {
                 file_chunk(blocks, at).filter(|(_, chunk, _)| {
@@ -3484,32 +3538,44 @@ fn one_edit_leaves_the_other_blocks_alone(doc: &SceneDoc, mut rng: Rng) -> Resul
 }
 
 fn run(rng: &mut Rng) -> Result<(), String> {
-    run_with(rng, true, false, false)
+    run_with(rng, true, false, false, false)
 }
 
 /// The wide generator with the keys of the typed one and the keys that type,
 /// paste and take back markers, on files that hold markers.
 fn run_markers(rng: &mut Rng) -> Result<(), String> {
-    run_with(rng, true, true, true)
+    run_with(rng, true, true, true, false)
 }
 
 /// The wide generator with the keys that type for conversions and paste.
 fn run_typed(rng: &mut Rng) -> Result<(), String> {
-    run_with(rng, true, true, false)
+    run_with(rng, true, true, false, false)
+}
+
+/// The typed generator on files that also hold indented headings, quotes and
+/// scene breaks.
+fn run_indented(rng: &mut Rng) -> Result<(), String> {
+    run_with(rng, true, true, false, true)
 }
 
 /// A document of the generator as it was when the fixed ones failed.
 fn run_old(rng: &mut Rng) -> Result<(), String> {
-    run_with(rng, false, false, false)
+    run_with(rng, false, false, false, false)
 }
 
-fn run_with(rng: &mut Rng, wide: bool, typed: bool, markers: bool) -> Result<(), String> {
+fn run_with(
+    rng: &mut Rng,
+    wide: bool,
+    typed: bool,
+    markers: bool,
+    indented: bool,
+) -> Result<(), String> {
     USED.with(|used| used.set([false; 6]));
     ACROSS.with(|across| across.set(false));
     ABOVE.with(|above| above.set(false));
     NOT_COUNTED.with(|not| not.set(false));
     STOPPED.with(|stopped| stopped.set(false));
-    let outcome = generated_document(rng, wide, typed, markers);
+    let outcome = generated_document(rng, wide, typed, markers, indented);
     if outcome.is_ok() {
         USED.with(|used| {
             for (count, used) in NEEDED.iter().zip(used.get()) {
@@ -3526,8 +3592,14 @@ fn run_with(rng: &mut Rng, wide: bool, typed: bool, markers: bool) -> Result<(),
     outcome
 }
 
-fn generated_document(rng: &mut Rng, wide: bool, typed: bool, markers: bool) -> Result<(), String> {
-    let source = document(rng, wide, markers);
+fn generated_document(
+    rng: &mut Rng,
+    wide: bool,
+    typed: bool,
+    markers: bool,
+    indented: bool,
+) -> Result<(), String> {
+    let source = document(rng, wide, markers, indented);
     // A generated file that is not a scene file (a first line of dashes with no
     // end) is not a case.
     let Ok(doc) = SceneDoc::parse(&source) else {
@@ -4009,6 +4081,46 @@ fn marker_documents_that_failed_before_stay_fixed() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// States of the generator with indented headings, quotes and scene breaks
+/// that once failed.
+const FIXED_INDENTED_STATES: [u64; 2] = [12_825_612_510_375_685_350, 13_898_132_569_911_185_926];
+
+#[test]
+fn indented_documents_that_failed_before_stay_fixed() {
+    let failures: Vec<String> = FIXED_INDENTED_STATES
+        .iter()
+        .filter_map(|&state| {
+            run_indented(&mut Rng(state))
+                .err()
+                .map(|why| format!("state {state}: {why}"))
+        })
+        .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The column where the text of a list starts is also known from source text
+/// that holds a list: an indented first line after it goes on by that column,
+/// not by the one of an item before it.
+#[test]
+fn source_text_that_holds_a_list_sets_the_column_of_the_lines_after_it() {
+    assert_eq!(source_column("- a"), Some(2));
+    assert_eq!(source_column("1. a"), Some(3));
+    assert_eq!(source_column("10. a"), Some(4));
+    assert_eq!(source_column("x\n- a\n  1. b"), Some(2));
+    assert_eq!(source_column("  - a"), Some(4));
+    assert_eq!(source_column("plain"), None);
+    let source = |text: &str| Item::Source {
+        text: text.to_owned(),
+        closes: false,
+    };
+    // After an ordered item (text from column 3) and source text that opens a
+    // bullet list (text from column 2), two spaces go on with the bullet.
+    let before = column_after(&[source("- [ ] task\n\n  ## h")], 3);
+    assert_eq!(before, 2);
+    assert!(list_shaped(&source("  indented"), before));
+    assert!(!list_shaped(&source("  indented"), 3));
+}
+
 /// Definitions standing together read as one block of source text, but only
 /// source text is ever part of that block: a block of another kind that the
 /// writer wrote is never counted as part of it.
@@ -4343,6 +4455,132 @@ fn an_indented_paragraph_after_a_list_item_goes_on_with_it_and_nothing_wider() {
     }
 }
 
+/// A heading, a quote or a scene break written as it was read, with the indent
+/// that the reader still takes it for (up to three spaces), goes on with the
+/// list item before it by the same columns as a paragraph does, and the model
+/// excuses it exactly where the reader does.
+#[test]
+fn an_indented_heading_quote_or_break_after_a_list_item_goes_on_by_columns() {
+    let item = |ordered: bool, index: u64| {
+        Block::created(
+            BlockId(7_100 + index),
+            BlockKind::ListItem {
+                ordered,
+                index,
+                depth: 0,
+            },
+            "item".to_owned(),
+            Vec::new(),
+        )
+    };
+    let reads_as_source = |blocks: &[Block], read: &[Block]| -> bool {
+        let file = written(blocks);
+        let back = SceneDoc::parse(&file).unwrap().blocks;
+        assert!(reads_back(blocks, read, &back).is_ok(), "{file:?}");
+        back.iter()
+            .any(|block| block.kind() == BlockKind::RawPassthrough)
+    };
+    let mut met = 0;
+    for (what, line, kind) in [
+        ("heading", "## h", BlockKind::Heading(2)),
+        ("quote", "> q", BlockKind::Blockquote),
+        ("break", "---", BlockKind::SceneDivider),
+        ("break", "* * *", BlockKind::SceneDivider),
+    ] {
+        for (ordered, index, column) in [(false, 0, 2), (true, 1, 3), (true, 10, 4)] {
+            for indent in ["", " ", "  ", "   "] {
+                let block = SceneDoc::parse(&format!("\n{indent}{line}\n"))
+                    .unwrap()
+                    .blocks
+                    .remove(0);
+                assert_eq!(block.kind(), kind, "{indent:?}{line:?}");
+                assert_eq!(block.rev(), 0);
+                let read = [block.clone()];
+                let blocks = [item(ordered, index), block.clone()];
+                let goes_on = reads_as_source(&blocks, &read);
+                assert_eq!(
+                    goes_on,
+                    indent.len() >= column,
+                    "{what} {line:?} after item {index}, indent {indent:?}"
+                );
+                assert_eq!(
+                    matches!(expected(&blocks, &read).get(1), Some(Item::Source { .. })),
+                    goes_on,
+                    "the model for {what} {line:?}, item {index}, indent {indent:?}"
+                );
+                met += usize::from(goes_on);
+                // One more such block goes on with them.
+                let blocks = [item(ordered, index), block.clone(), block.clone()];
+                assert!(
+                    goes_on == reads_as_source(&blocks, &[block.clone(), block.clone()]),
+                    "{what} twice"
+                );
+            }
+        }
+    }
+    assert!(met > 0);
+
+    // Session A's file: a heading read with two spaces, the paragraph before
+    // it turned into a bullet item.
+    let mut blocks = SceneDoc::parse("\nemoji here\n\n  ## h\n").unwrap().blocks;
+    let read = blocks.clone();
+    blocks[0] = Block::created(
+        BlockId(7_200),
+        BlockKind::ListItem {
+            ordered: false,
+            index: 0,
+            depth: 0,
+        },
+        "emoji here".to_owned(),
+        Vec::new(),
+    );
+    assert_eq!(written(&blocks), "- emoji here\n\n  ## h\n");
+    assert!(reads_as_source(&blocks, &read));
+    assert!(
+        matches!(expected(&blocks, &read).get(1), Some(Item::Source { .. })),
+        "the model excuses it"
+    );
+
+    // Nothing wider: a block that was typed or changed, or that is read with
+    // less indent, stays what it is.
+    let heading = SceneDoc::parse("\n  ## h\n").unwrap().blocks.remove(0);
+    let read = [heading.clone()];
+    let typed = |kind: BlockKind, text: &str| {
+        Block::created(BlockId(9_100), kind, text.to_owned(), Vec::new())
+    };
+    for other in [
+        typed(BlockKind::Heading(2), "h"),
+        typed(BlockKind::Blockquote, "q"),
+        typed(BlockKind::SceneDivider, ""),
+        typed(BlockKind::Heading(2), "  ## h"),
+    ] {
+        let blocks = [item(false, 0), other];
+        assert!(
+            matches!(expected(&blocks, &read).get(1), Some(Item::Exact(_))),
+            "{blocks:?}"
+        );
+    }
+    let mut changed = heading.clone();
+    changed.set_text("other", Vec::new());
+    assert!(matches!(
+        expected(&[item(false, 0), changed.clone()], &read).get(1),
+        Some(Item::Exact(_))
+    ));
+    // Edited back to what it was, it is written as it was read again.
+    changed.set_text(heading.text(), heading.marks().to_vec());
+    assert!(changed.rev() > 0);
+    assert!(matches!(
+        expected(&[item(false, 0), changed], &read).get(1),
+        Some(Item::Source { .. })
+    ));
+    // A block read with one space is not indented enough for a bullet item.
+    let one = SceneDoc::parse("\n ## h\n").unwrap().blocks.remove(0);
+    assert!(matches!(
+        expected(&[item(false, 0), one.clone()], &[one]).get(1),
+        Some(Item::Exact(_))
+    ));
+}
+
 /// Source text with an indented first line goes on with the list item before
 /// it when the indent reaches the column where the item's text starts, counted
 /// as the reader counts: a tab goes to the next multiple of four. The model and
@@ -4435,7 +4673,9 @@ fn the_wide_run() {
         .unwrap_or((100, 140));
     let documents = var("ESTEL_WIDE_DOCUMENTS", 500) as usize;
     let seeds: Vec<u64> = (from..to).collect();
-    let run = if std::env::var("ESTEL_WIDE_MARKERS").is_ok() {
+    let run = if std::env::var("ESTEL_WIDE_INDENTED").is_ok() {
+        run_indented
+    } else if std::env::var("ESTEL_WIDE_MARKERS").is_ok() {
         run_markers
     } else if std::env::var("ESTEL_WIDE_TYPED").is_ok() {
         run_typed
@@ -4462,6 +4702,8 @@ fn one_case() {
         .expect("a number");
     let outcome = if std::env::var("ESTEL_CASE_OLD").is_ok() {
         run_old(&mut Rng(state))
+    } else if std::env::var("ESTEL_CASE_INDENTED").is_ok() {
+        run_indented(&mut Rng(state))
     } else if std::env::var("ESTEL_CASE_MARKERS").is_ok() {
         run_markers(&mut Rng(state))
     } else if std::env::var("ESTEL_CASE_TYPED").is_ok() {
