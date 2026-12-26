@@ -10,9 +10,9 @@ use estel_workspace::{
 };
 use gpui_kit::base::AutoScroll;
 use gpui_kit::{
-    Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render, Role,
-    ScrollDelta, ScrollEvent, StatefulInteractiveElement, Styled, Subscription, TestSupportExt,
-    WindowTextSystem, div, font, px,
+    AnyElement, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    Render, Role, ScrollDelta, ScrollEvent, StatefulInteractiveElement, Styled, Subscription,
+    TestSupportExt, WindowTextSystem, div, font, px,
 };
 use gpui_kit::{Window, base::TestTextExt as _};
 
@@ -691,6 +691,43 @@ impl ProseView {
     }
 }
 
+/// One node for each marker, laid over its place: a button named for the
+/// marker whose value is what it shows as. It takes no input of its own; the
+/// canvas does. Only the driver looks for them, so only a build with the
+/// driver makes them.
+#[cfg(feature = "driver")]
+fn pin_nodes(frame: &FrameRows) -> Vec<AnyElement> {
+    frame
+        .pins()
+        .iter()
+        .enumerate()
+        .map(|(index, pin)| {
+            div()
+                .id(("marker", index))
+                .role(Role::Button)
+                .aria_label(
+                    estel_core::marker::REGISTERED
+                        .get(pin.kind)
+                        .copied()
+                        .unwrap_or(""),
+                )
+                .aria_value(pin.state.word())
+                .absolute()
+                .left(px(pin.x))
+                .top(px(pin.y))
+                .w(px(pin.width))
+                .h(px(pin.height))
+                .test_support()
+                .into_any_element()
+        })
+        .collect()
+}
+
+#[cfg(not(feature = "driver"))]
+fn pin_nodes(_: &FrameRows) -> Vec<AnyElement> {
+    Vec::new()
+}
+
 impl Render for ProseView {
     /// The page as an element: the editor node with its accessibility
     /// information around the one canvas that draws the rows.
@@ -724,33 +761,7 @@ impl Render for ProseView {
         });
         let value = self.frame.rows_text();
         let runs = rows_for(&self.frame, window.scale_factor(), (0.0, 0.0));
-        let pin_nodes: Vec<_> = self
-            .frame
-            .pins()
-            .iter()
-            .enumerate()
-            .map(|(index, pin)| {
-                // One node for each marker, laid over its place: a button
-                // named for the marker whose value is what it shows as. It
-                // takes no input of its own; the canvas does.
-                div()
-                    .id(("marker", index))
-                    .role(Role::Button)
-                    .aria_label(
-                        estel_core::marker::REGISTERED
-                            .get(pin.kind)
-                            .copied()
-                            .unwrap_or(""),
-                    )
-                    .aria_value(pin.state.word())
-                    .absolute()
-                    .left(px(pin.x))
-                    .top(px(pin.y))
-                    .w(px(pin.width))
-                    .h(px(pin.height))
-                    .test_support()
-            })
-            .collect();
+        let pin_nodes = pin_nodes(&self.frame);
         let ring = (self.ring && self.focus.is_focused(window)).then(|| Ring {
             width: Typography::STANDARD.focus_ring_width,
             color: token_colour(&theme, Token::AccentPrimary),
