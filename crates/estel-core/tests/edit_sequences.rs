@@ -70,26 +70,36 @@
 //!     mark from the fewest characters (a tie goes to the strike first, then
 //!     the italic, then the bold), and the test asks the same: no lost flag
 //!     can be put back, nor put back in exchange for a flag kept on fewer
-//!     characters, and be carried by the run's own delimiters. A run is
-//!     counted over the whole chain of marks that touch, a line break between
-//!     them or not, since the writer settles a chain whole. The writer's search
-//!     for how to write marks that touch is bounded by a number of tries that
-//!     falls with the length of the block (600,000 divided by its bytes plus
-//!     16, at least 500 and at most 30,000); when it stops it writes the best
-//!     choice found by then, and the text is always whole. It is held to
-//!     completing for a run of up to 3 flags in a block of up to 1032 bytes (a
-//!     complete search took at most 286 tries for such a run, and a block of
-//!     1032 bytes has twice that), which a test of the writer holds it to, and
-//!     there the test demands the best with no excuse. For a run of up to 12
-//!     flags, in any block, the test demands the best too, and excuses a loss
-//!     only when the same writer, left to search to the end by a hidden entry
-//!     point that only tests call, writes the block so that it passes the same
-//!     judgement; the count of such documents is printed, and the fixed seeds
-//!     pin it (the default run has none, the fixed documents one). A run of
-//!     more than 12 flags is not judged for the loss of a mark, only for the
-//!     text being whole and no flag appearing that was not set; those
-//!     documents are counted. For a block with more orders than the test can
-//!     try (500,000) it fails the run with that said.
+//!     characters, and be carried by the run's own delimiters. The writer's
+//!     search for how to write marks that touch is bounded by a number of
+//!     tries that falls with the length of the block (600,000 divided by its
+//!     bytes plus 16, at least 500 and at most 30,000); when it stops it
+//!     writes the best choice found by then, and the text is always whole.
+//!     Three counts of flags are used, each as the code makes it. For the
+//!     writer's own bound, a chain is every mark that touches the next, a line
+//!     break between them or not, since the writer settles a chain whole; its
+//!     flags are all the flags of its marks. The writer is held to completing
+//!     for a chain of up to 3 flags in a block of up to 347 bytes (a complete
+//!     search took at most 825 tries for such a chain, marks of one to sixteen
+//!     characters, and a block of 347 bytes has twice that), which a test of
+//!     the writer holds it to; there the test demands the best with no excuse.
+//!     For any other chain of a block that is judged, the test demands the
+//!     best too, and excuses a loss only when the same writer, left to search
+//!     to the end (no limit on tries) by a hidden entry point that only tests
+//!     call, writes the block so that it passes the same judgement; the count
+//!     of such documents is printed, and the fixed seeds pin it (the default
+//!     run has none, the fixed documents one). Whether a block is judged at
+//!     all is counted differently: a run is a stretch of marked characters
+//!     that ends at a character no mark covers and at every line break, and its
+//!     flags are those of every mark that overlaps it, a mark that crosses a
+//!     line break counting in each run it overlaps. A block with a run of
+//!     more than 12 flags is not judged for the loss of a mark in any of its
+//!     runs, only for the text being whole and no flag appearing that was not
+//!     set; those documents are counted. For a block with more orders than the
+//!     test can try (500,000) it fails the run with that said. The count of
+//!     the orders across all the runs of a block, which decides nothing, is
+//!     taken only up to 20,000 orders; the documents above that are counted
+//!     as not counted.
 //!
 //! A list item that loses a mark is written the way the marks it keeps are
 //! written, so that it reads back as an item and writing it again gives the
@@ -133,6 +143,10 @@ static NEEDED_ACROSS: AtomicUsize = AtomicUsize::new(0);
 /// where no loss of a mark is judged.
 static ABOVE_THE_FLAGS: AtomicUsize = AtomicUsize::new(0);
 
+/// How many documents had a loss of a mark judged where the clause about other
+/// runs was not counted, for the orders of the whole block were too many.
+static NOT_COUNTED_DOCS: AtomicUsize = AtomicUsize::new(0);
+
 /// How many documents lost a mark that an order of the run's own delimiters
 /// carries, where the same writer, left to search to the end, does not lose
 /// it: the writer stopped searching on its limit (entry 11).
@@ -143,6 +157,9 @@ thread_local! {
     static USED: Cell<[bool; 6]> = const { Cell::new([false; 6]) };
     /// Whether the document in hand needed that clause of entry 11.
     static ACROSS: Cell<bool> = const { Cell::new(false) };
+    /// Whether the document in hand was not counted for the clause about other
+    /// runs.
+    static NOT_COUNTED: Cell<bool> = const { Cell::new(false) };
     /// Whether the document in hand has a run above the flags that are asked.
     static ABOVE: Cell<bool> = const { Cell::new(false) };
     /// Whether the document in hand took the excuse that the writer stopped
@@ -1941,11 +1958,20 @@ fn plain_text_positions(block: &Block) -> Result<(String, Vec<(usize, usize)>), 
 /// with more fails the test: it is never passed untried.
 const MOST_ORDERS_TRIED: usize = 500_000;
 
+/// The most orders of the delimiters of a whole block that are tried to count
+/// the documents that needed the clause about other runs; the count decides
+/// nothing, so a block with more is counted as not counted.
+const MOST_ORDERS_COUNTED: usize = 20_000;
+
 /// Whether some order of delimiters, written through the writer's own
 /// escapes, reads back with the flags `want` on every character that has one,
 /// and no flag that was not written on the others.
 /// `emit` is what is written. `None` when it cannot be tried.
-fn some_order_carries(block: &Block, emit: &[u8], want: &[Option<u8>]) -> Result<bool, String> {
+fn some_order_carries(
+    block: &Block,
+    emit: &[u8],
+    want: &[Option<u8>],
+) -> Result<Option<bool>, String> {
     let (plain, places) = plain_text_positions(block)?;
     let flags = flags_of_chars(block, emit);
     // Pieces of characters with the same flags.
@@ -1974,10 +2000,9 @@ fn some_order_carries(block: &Block, emit: &[u8], want: &[Option<u8>]) -> Result
         })
         .collect();
     let total: usize = choices.iter().map(Vec::len).product();
-    if total > MOST_ORDERS_TRIED {
-        return Err(format!(
-            "{total} orders of delimiters are more than the test tries; the generator must not make this"
-        ));
+    // Nothing depends on this count: above this many orders it is not taken.
+    if total > MOST_ORDERS_COUNTED {
+        return Ok(None);
     }
     for mut combo in 0..total {
         // One order for each piece with more than one flag.
@@ -2049,10 +2074,10 @@ fn some_order_carries(block: &Block, emit: &[u8], want: &[Option<u8>]) -> Result
             },
         );
         if ok {
-            return Ok(true);
+            return Ok(Some(true));
         }
     }
-    Ok(false)
+    Ok(Some(false))
 }
 
 /// The runs of a block, as character ranges: a run is a stretch of characters
@@ -2116,21 +2141,22 @@ fn most_flags_in_a_run(block: &Block) -> usize {
 /// more orders than it can try.
 const MOST_FLAGS_IN_A_RUN_ASKED: usize = 12;
 
-/// The most flags, in a run of touching marks, for which the writer is asked
-/// for the best way. A complete search took at most 286 ways asked about for a
-/// run of 3 flags and 1056 for 4 (measured over some six million runs by
+/// The most flags, in a chain of touching marks, for which the writer is asked
+/// for the best way with no excuse. A complete search took at most 825 ways
+/// asked about for a chain of 3 flags and 1651 for 4 (marks of one to sixteen
+/// characters, measured over millions of runs by
 /// `the_most_tries_a_complete_search_needs_by_flags` in the writer's module),
 /// and the writer allows `600_000 / (length + 16)` ways for a block: a block
-/// has twice 286 only up to the length below, and one with 4 flags has twice
-/// 1056 only up to 268 bytes, which is less than a paragraph.
+/// has twice 825 only up to the length below, and one with 4 flags has twice
+/// 1651 only up to 165 bytes, which is less than a paragraph.
 const MOST_FLAGS_ASKED: usize = 3;
 
 /// The longest block, in bytes, in which a run of at most `MOST_FLAGS_ASKED`
 /// flags is asked for the best way: the longest for which the ways the writer
-/// allows, 572, are twice the most a complete search took (286). A test in the
+/// allows, 1650, are twice the most a complete search took (825). A test in the
 /// writer's module, `the_search_for_a_run_the_test_asks_the_best_of_never_stops_on_its_limit`,
 /// holds the writer to both numbers.
-const LONGEST_BLOCK_ASKED: usize = 1032;
+const LONGEST_BLOCK_ASKED: usize = 347;
 
 /// The two numbers are the ones the writer's own test holds it to.
 #[test]
@@ -2708,8 +2734,10 @@ fn inside_a_word_nothing_closes(
     // The loss is excused because the run's own delimiters cannot carry it. It
     // is the new clause of difference 11 when delimiters of several runs
     // together could.
-    if some_order_carries(block, &wanted, &check_all).unwrap_or(false) {
-        ACROSS.with(|across| across.set(true));
+    match some_order_carries(block, &wanted, &check_all) {
+        Ok(Some(true)) => ACROSS.with(|across| across.set(true)),
+        Ok(None) => NOT_COUNTED.with(|not| not.set(true)),
+        _ => {}
     }
     Ok(true)
 }
@@ -2913,6 +2941,7 @@ fn run_with(rng: &mut Rng, wide: bool, typed: bool) -> Result<(), String> {
     USED.with(|used| used.set([false; 6]));
     ACROSS.with(|across| across.set(false));
     ABOVE.with(|above| above.set(false));
+    NOT_COUNTED.with(|not| not.set(false));
     STOPPED.with(|stopped| stopped.set(false));
     let outcome = generated_document(rng, wide, typed);
     if outcome.is_ok() {
@@ -2923,6 +2952,7 @@ fn run_with(rng: &mut Rng, wide: bool, typed: bool) -> Result<(), String> {
         });
         NEEDED_ACROSS.fetch_add(usize::from(ACROSS.with(Cell::get)), Ordering::Relaxed);
         ABOVE_THE_FLAGS.fetch_add(usize::from(ABOVE.with(Cell::get)), Ordering::Relaxed);
+        NOT_COUNTED_DOCS.fetch_add(usize::from(NOT_COUNTED.with(Cell::get)), Ordering::Relaxed);
         let stopped = STOPPED.with(Cell::get);
         STOPPED_SEARCHING.fetch_add(usize::from(stopped), Ordering::Relaxed);
         STOPPED_HERE.with(|here| here.set(here.get() + usize::from(stopped)));
@@ -3077,7 +3107,7 @@ const THE_ONE_THAT_STOPPED: u64 = 5_232_526_018_996_900_196;
 fn print_needed(documents: usize) {
     let needed: Vec<usize> = NEEDED.iter().map(|n| n.load(Ordering::Relaxed)).collect();
     println!(
-        "{documents} documents; needing difference 6: {}, 7: {}, 8: {}, 9: {}, 10: {}, 11: {} (of them, by the clause about delimiters of other runs: {}); lost a mark in a run above {MOST_FLAGS_IN_A_RUN_ASKED} flags: {}; stopped searching: {}",
+        "{documents} documents; needing difference 6: {}, 7: {}, 8: {}, 9: {}, 10: {}, 11: {} (of them, by the clause about delimiters of other runs: {}); lost a mark in a run above {MOST_FLAGS_IN_A_RUN_ASKED} flags: {}; stopped searching: {}; not counted for the clause about other runs: {}",
         needed[0],
         needed[1],
         needed[2],
@@ -3086,7 +3116,8 @@ fn print_needed(documents: usize) {
         needed[5],
         NEEDED_ACROSS.load(Ordering::Relaxed),
         ABOVE_THE_FLAGS.load(Ordering::Relaxed),
-        STOPPED_SEARCHING.load(Ordering::Relaxed)
+        STOPPED_SEARCHING.load(Ordering::Relaxed),
+        NOT_COUNTED_DOCS.load(Ordering::Relaxed)
     );
 }
 

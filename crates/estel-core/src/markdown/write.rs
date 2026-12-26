@@ -1635,8 +1635,14 @@ mod tests {
         most
     }
 
+    /// The most characters a mark is given in the runs the tests make: up to
+    /// this many, with punctuation, blanks, a line break and the characters
+    /// of Markdown at its edges and inside.
+    const WIDEST_MARK: usize = 16;
+
     /// A block with one run of touching marks of `flags` flags in all, each
-    /// mark on one to three characters, in text of `length` bytes at least.
+    /// mark on one to `WIDEST_MARK` characters, in text of `length` bytes at
+    /// least.
     fn a_run_of_marks(dice: &mut Dice, flags: usize, length: usize) -> (Block, bool) {
         let chain = a_chain_of_flags(dice, flags);
         let mut text = String::new();
@@ -1646,15 +1652,23 @@ mod tests {
         let mut marks = Vec::new();
         for set in chain {
             let from = text.len();
-            let width = [1, 1, 2, 2, 3, 3, 4][dice.below(7)];
-            // Marks of punctuation only, or with punctuation at the edges,
-            // are the ones that may be written over several ranges.
-            let kind = dice.below(4);
+            // Mostly short marks, as often as not up to the widest.
+            let width = match dice.below(3) {
+                0 => [1, 1, 2, 2, 3, 3, 4][dice.below(7)],
+                1 => 1 + dice.below(8),
+                _ => 1 + dice.below(WIDEST_MARK),
+            };
+            // Marks of punctuation only, or with punctuation, blanks or an
+            // escape at the edges, are the ones that may be written over
+            // several ranges.
+            let kind = dice.below(5);
             for at in 0..width {
                 let edge = at == 0 || at + 1 == width;
                 text.push(match kind {
                     0 => a_punctuation(dice),
                     1 if edge => a_punctuation(dice),
+                    2 if edge => [' ', '\\', '\n', '\t', '*', '_', '~', '`'][dice.below(8)],
+                    3 if !edge => a_punctuation(dice),
                     _ => a_character(dice),
                 });
             }
@@ -1733,8 +1747,8 @@ mod tests {
     /// The most ways a complete search asks about, for runs of touching marks
     /// of each number of flags, with the block it was for. Every run of marks
     /// on one character each is tried over ten texts, up to eight flags, as a
-    /// paragraph and as a heading; random runs of one to four characters in
-    /// blocks of up to 600 bytes are tried besides. `cargo test --release -p
+    /// paragraph and as a heading; random runs of marks of one to sixteen
+    /// characters in blocks of up to 600 bytes are tried besides. `cargo test --release -p
     /// estel-core --lib the_most_tries -- --ignored --nocapture`.
     #[test]
     #[ignore = "a long measurement, for the limits the other tests name"]
@@ -1850,10 +1864,11 @@ mod tests {
     /// must not. The sequence test (`edit_sequences`) asks the writer for the
     /// best way in just these runs; the numbers are the same there. The limit
     /// is `600_000 / (length + 16)` ways asked about, and the most a complete
-    /// search took for a run of 3 flags was 286 (4 flags: 1056), so 1032 bytes
-    /// is the longest block whose limit, 572, is twice that.
+    /// search took for a run of 3 flags was 825 (marks of one to sixteen
+    /// characters, six million random runs; 2 flags: 220, 1 flag: 55), so 347
+    /// bytes is the longest block whose limit, 1650, is twice that.
     const ASKED_FLAGS: usize = 3;
-    const ASKED_BYTES: usize = 1032;
+    const ASKED_BYTES: usize = 347;
 
     /// A search for a run within the two numbers above never stops on its
     /// limit, in any paragraph or heading: it asked about no more ways than
@@ -1914,10 +1929,13 @@ mod tests {
         // after them.
         let (b, i, st) = (MarkFlags::BOLD, MarkFlags::ITALIC, MarkFlags::STRIKE);
         #[allow(clippy::type_complexity)]
-        let worst: [(&str, Vec<(std::ops::Range<usize>, MarkFlags)>, bool); 3] = [
+        let worst: [(&str, Vec<(std::ops::Range<usize>, MarkFlags)>, bool); 4] = [
             ("%!}\"ت<漢m", vec![(0..4, b)], true),
             ("仮 \\:-$|>_} \n j", vec![(5..9, st), (9..12, b)], false),
             (",vo文,>:)*,%-", vec![(6..9, b), (9..13, i | st)], true),
+            // The run that took the most with marks of up to sixteen
+            // characters: three flags on ten characters of punctuation.
+            ("\n#hgj/}|+}$,'}]o> ", vec![(5..15, b | i | st)], false),
         ];
         for (text, marks, heading) in worst {
             // Where the block ends changes the ways asked about, so every
@@ -1942,18 +1960,19 @@ mod tests {
                 }
             }
         }
-        // And runs of one to four characters, of punctuation and of letters,
-        // in blocks of every length up to the longest.
-        for case in 0..4000_u64 {
+        // And runs of marks of one to sixteen characters, of punctuation,
+        // blanks, escapes and letters, in blocks of every length up to the
+        // longest.
+        for case in 0..12_000_u64 {
             let mut dice = Dice(case * 104_729 + 7);
             let flags = 1 + dice.below(ASKED_FLAGS);
-            let length = [0, 30, 100, 300, 600, 1000, ASKED_BYTES][dice.below(7)];
+            let length = [0, 30, 100, 200, 300, ASKED_BYTES][dice.below(6)];
             let (block, heading) = a_run_of_marks(&mut dice, flags, length);
             assert!(block.text().len() <= ASKED_BYTES, "{}", block.text().len());
             check(&block, heading);
         }
         println!("{asked} runs, the most ways asked about {most}");
-        assert!(asked > 4000, "{asked}");
+        assert!(asked > 12_000, "{asked}");
         assert!(most > 0);
     }
 }
