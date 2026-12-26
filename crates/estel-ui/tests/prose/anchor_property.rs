@@ -265,6 +265,35 @@ fn pressing(page: &mut Page, keys: &str) -> Option<Kept> {
     })
 }
 
+/// The place of the caret: scene, block, byte and side of a wrap.
+fn caret_place(page: &Page) -> Option<(usize, usize, usize, bool)> {
+    page.view.read_with(&page.cx, |window, cx| {
+        let prose = window.prose().read(cx);
+        let session = window.session().read(cx);
+        let selection = prose.selection()?;
+        let pos = pos_of(session, prose.page().slots(), &selection.head)?;
+        Some((pos.scene, pos.block, pos.byte, pos.upstream))
+    })
+}
+
+/// Presses `keys`, and gives the row the caret was drawn on before them, when
+/// it was on the screen, at the place the frame before had it.
+fn pressing_from_the_caret(page: &mut Page, keys: &str) -> Option<Kept> {
+    let (scene, block, byte, upstream) = caret_place(page)?;
+    let before = geometry(page);
+    let row = holding(&before, scene, block, byte, upstream)
+        .filter(|row| row.y + row.height > 0.0)?
+        .y;
+    key(page, keys);
+    Some(Kept {
+        scene,
+        block,
+        byte,
+        upstream,
+        y: row,
+    })
+}
+
 /// The row at the top of the screen.
 fn top_row(page: &Page) -> Option<Kept> {
     let row = geometry(page)
@@ -627,6 +656,33 @@ fn failures_of(seed: u64, shape: &Shape) -> Vec<String> {
         };
         if let Err(why) = holds(&mut page, &kept, "leaving") {
             failures.push(format!("{label}, leaving by {leaving}: {why}"));
+        }
+    }
+    // Left by `Esc` from where the caret was entered, or from the next row
+    // of the source: the row the caret was on is the one that stays, not the
+    // row the end of the marker was on in the open layout.
+    if !matches!(how, Scroll::Bottom) {
+        for moves in ["", "down"] {
+            let mut page = open_page(&texts);
+            key(&mut page, "ctrl-k m");
+            page.frame();
+            let Some(_) = enter_marker(&mut page, shape, (scene, block), start, how) else {
+                continue;
+            };
+            if !moves.is_empty() {
+                key(&mut page, moves);
+                if !editing(&page) {
+                    continue;
+                }
+            }
+            let Some(kept) = pressing_from_the_caret(&mut page, "escape") else {
+                continue;
+            };
+            if let Err(why) = holds(&mut page, &kept, "leaving") {
+                failures.push(format!(
+                    "{label}, leaving by escape from {moves:?} of the source: {why}"
+                ));
+            }
         }
     }
     failures
