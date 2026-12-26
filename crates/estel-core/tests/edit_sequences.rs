@@ -1146,9 +1146,11 @@ enum Item {
 /// Whether the item is a list item or source text that starts as a list: the
 /// reader keeps a list that comes straight after a list as source text.
 fn list_shaped(item: &Item) -> bool {
-    // A tab at the start of a line is an indent too (it counts as four columns).
-    let indented =
-        |line: &str| (line.starts_with("  ") || line.starts_with('\t')) && !line.trim().is_empty();
+    // A tab at the start of a line is an indent too (it counts as four
+    // columns). Only a space and a tab are blank to the reader.
+    let indented = |line: &str| {
+        (line.starts_with("  ") || line.starts_with('\t')) && !line.chars().all(is_blank)
+    };
     match item {
         Item::Exact(shape) => match shape {
             Shape {
@@ -2385,6 +2387,13 @@ fn inside_a_word_nothing_closes(
             run_of_solid.push(runs.iter().position(|run| run.contains(&at)));
         }
     }
+    // Where each non-blank character stands among all characters.
+    let solid_chars: Vec<usize> = chars
+        .iter()
+        .enumerate()
+        .filter(|(_, ch)| !ch.is_whitespace())
+        .map(|(at, _)| at)
+        .collect();
     let mut lost_runs: Vec<usize> = Vec::new();
     for &(at, _) in lost {
         let Some(run) = run_of_solid.get(at).copied().flatten() else {
@@ -2461,10 +2470,17 @@ fn inside_a_word_nothing_closes(
             );
             let put_from = solid_before.max(run_from);
             let put_to = (solid_before + solid_in).min(run_to);
-            let restored = emit[put_from..put_to]
-                .iter()
-                .filter(|flags| *flags & bit == 0)
-                .count();
+            // How many characters the flag is put back on, a blank between
+            // two of them counted as the writer counts it.
+            let restored_at: Vec<usize> = (put_from..put_to)
+                .filter(|&solid| emit[solid] & bit == 0)
+                .collect();
+            let restored = restored_at.len()
+                + restored_at
+                    .windows(2)
+                    .filter(|pair| pair[1] == pair[0] + 1)
+                    .map(|pair| solid_chars[pair[1]] - solid_chars[pair[0]] - 1)
+                    .sum::<usize>();
             for slot in &mut emit[put_from..put_to] {
                 *slot |= bit;
             }
@@ -2494,8 +2510,10 @@ fn inside_a_word_nothing_closes(
                     .chars()
                     .filter(|c| !c.is_whitespace())
                     .count();
+                // The writer counts every character of the mark, blanks too.
+                let on_characters = block.text()[other.range.clone()].chars().count();
                 if inside == 0
-                    || inside >= restored
+                    || on_characters >= restored
                     || before == solid_before
                     || before < run_from
                     || before + inside > run_to
@@ -3043,7 +3061,7 @@ fn documents_that_failed_before_stay_fixed() {
 
 /// States of the wider generator (marks on one word, bracketed words, a
 /// definition inside a code block) that once failed, kept like the others.
-const FIXED_WIDE_STATES: [u64; 24] = [
+const FIXED_WIDE_STATES: [u64; 25] = [
     8_357_857_123_447_666_016,
     17_231_201_486_903_931_680,
     10_644_234_520_007_608_994,
@@ -3068,6 +3086,7 @@ const FIXED_WIDE_STATES: [u64; 24] = [
     1_876_533_270_880_160_295,
     6_064_053_019_225_391_704,
     15_166_085_901_536_085_388,
+    10_985_704_985_822_909_169,
 ];
 
 #[test]
@@ -3084,7 +3103,7 @@ fn wide_documents_that_failed_before_stay_fixed() {
 }
 
 /// States of the generator with the keys that type and paste that once failed.
-const FIXED_TYPED_STATES: [u64; 10] = [
+const FIXED_TYPED_STATES: [u64; 12] = [
     12_521_987_249_085_323_589,
     682_119_306_940_301_380,
     590_178_107_814_918_593,
@@ -3095,6 +3114,8 @@ const FIXED_TYPED_STATES: [u64; 10] = [
     11_698_996_456_239_710_687,
     344_773_007_301_332_194,
     2_697_550_938_914_303_657,
+    15_043_616_247_071_133_168,
+    9_422_662_600_290_542_507,
 ];
 
 #[test]
@@ -3269,6 +3290,29 @@ fn an_indented_paragraph_after_edited_list_source_is_excused_and_nothing_wider()
     refused(one_space, edited_source(list_source));
 }
 
+/// The reader counts only a space and a tab as blank: a line of two spaces and
+/// a no-break space is content, and goes on with the list item before it as
+/// `  x` does, so the model calls the source text list-shaped.
+#[test]
+fn source_text_indented_before_a_no_break_space_goes_on_with_the_item_before_it() {
+    let source = |text: &str| Item::Source {
+        text: text.to_owned(),
+        closes: false,
+    };
+    for text in ["  x", "  \u{a0}", "\t\u{a0}", "  \u{3000}"] {
+        assert!(list_shaped(&source(text)), "{text:?}");
+    }
+    for text in ["  ", "\t ", " \u{a0}", "\u{a0}"] {
+        assert!(!list_shaped(&source(text)), "{text:?}");
+    }
+    // The file the reader makes of it: one source block with the item.
+    for text in ["- a\n\n  x\n", "- a\n\n  \u{a0}\n"] {
+        let doc = SceneDoc::parse(&format!("\n{text}")).unwrap();
+        assert_eq!(doc.blocks.len(), 1, "{text:?}");
+        assert_eq!(doc.blocks[0].kind(), BlockKind::RawPassthrough, "{text:?}");
+    }
+}
+
 /// The wide run: many more seeds than the test above, with no limit on the
 /// failures it lists. `ESTEL_WIDE_SEEDS=100-140 ESTEL_WIDE_DOCUMENTS=500
 /// cargo test --release --test edit_sequences -- --ignored --nocapture`.
@@ -3379,6 +3423,16 @@ fn the_oracle_tries_what_the_writer_may_write() {
             ],
             true,
         ),
+        // Two marks of three characters, one of them holding a blank, cannot
+        // both stay: the writer counts the blank as a character, so it is a
+        // tie, and the italic goes before the bold. Without the blank the
+        // bold is on fewer characters and goes.
+        (
+            "+ HelloHea",
+            vec![(0..3, b), (3..7, b | i), (7..10, i)],
+            true,
+        ),
+        ("+HelloHea", vec![(0..2, b), (2..6, b | i), (6..9, i)], true),
         // Overlapping bold 0 to 6 and italic 3 to 9: only longer runs of
         // delimiters than the marks have carry it, and they are not tried.
         (
