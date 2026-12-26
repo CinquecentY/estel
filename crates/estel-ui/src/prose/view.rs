@@ -90,11 +90,12 @@ pub(super) fn lift_through(scene: &SceneLayout, block: usize, byte: usize, upstr
 }
 
 impl RowPlace {
-    /// The place of the first row that shows now, found in the scenes of the
-    /// last frame at the page's scroll position as it is now, so that a
-    /// scroll that came after that frame is taken into account. `None` when
-    /// that row is a divider or a scene break (which have no text to find
-    /// again), or when its scene was not laid out in the last frame.
+    /// The place of the first row of text that shows now, found in the scenes
+    /// of the last frame at the page's scroll position as it is now, so that
+    /// a scroll that came after that frame is taken into account. A scene's
+    /// heading has no text to find again, so with the heading at the top of
+    /// the screen the row under it is the one. `None` when a scene that shows
+    /// was not laid out in the last frame.
     fn of(
         page: &MultibufferState,
         scenes: &HashMap<usize, SceneLayout>,
@@ -125,11 +126,6 @@ impl RowPlace {
         for slot in page.visible_range() {
             let scene = scenes.get(&slot)?;
             let top = page.offset(slot) as f32 - scroll_top;
-            if let Some(divider) = &scene.divider
-                && top + divider.title_y + divider.title_height > 0.0
-            {
-                return None;
-            }
             for (block, placed) in scene.blocks.iter().enumerate() {
                 for row in &placed.layout.rows {
                     let y = top + placed.y + row.y;
