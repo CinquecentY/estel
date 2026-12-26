@@ -96,6 +96,28 @@ fn opens_defined_label(text: &str, at: usize, labels: &[String]) -> bool {
 /// reader makes of the text before.
 pub(crate) const MOST_ROUNDS: usize = 4;
 
+thread_local! {
+    /// Whether the search for the best way to write marks has no limit on the
+    /// ways it asks about (set only by `document_searching_to_the_end`).
+    static SEARCH_TO_THE_END: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// As `document`, but the search for the best way to write the marks of a run
+/// has no limit on the ways it asks about; the limit on orders is the usual one.
+pub(crate) fn document_searching_to_the_end(
+    doc: &SceneDoc,
+    most_rounds: usize,
+) -> Result<Written, SceneError> {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            SEARCH_TO_THE_END.with(|on| on.set(self.0));
+        }
+    }
+    let _reset = Reset(SEARCH_TO_THE_END.with(|on| on.replace(true)));
+    document(doc, most_rounds)
+}
+
 pub(crate) fn document(doc: &SceneDoc, most_rounds: usize) -> Result<Written, SceneError> {
     let (body, rounds, settled) = settled(&doc.blocks, most_rounds);
     let mut out = String::new();
@@ -593,7 +615,12 @@ impl Search {
     /// costs a read of the whole block, so a long block gets fewer ways than a
     /// short one, and the time a block can take is about the same.
     fn usual_for(length: usize) -> Self {
-        Self::within((600_000 / (length + 16)).clamp(500, 30_000), 4096)
+        let most_tries = if SEARCH_TO_THE_END.with(std::cell::Cell::get) {
+            usize::MAX
+        } else {
+            (600_000 / (length + 16)).clamp(500, 30_000)
+        };
+        Self::within(most_tries, 4096)
     }
 
     fn within(most_tries: usize, most_orders: usize) -> Self {

@@ -290,6 +290,14 @@ impl SceneDoc {
         markdown::write::document(self, Self::MOST_ROUNDS)
     }
 
+    /// As `to_markdown`, but the search for the best way to write a run of
+    /// marks is left to go on to the end. Only the tests of the writer call
+    /// this; no other code does.
+    #[doc(hidden)]
+    pub fn to_markdown_searching_to_the_end(&self) -> Result<String, SceneError> {
+        Ok(markdown::write::document_searching_to_the_end(self, Self::MOST_ROUNDS)?.text)
+    }
+
     /// As `to_markdown_report`, with at most `rounds` more rounds of writing.
     pub fn to_markdown_report_within(&self, rounds: usize) -> Result<Written, SceneError> {
         markdown::write::document(self, rounds)

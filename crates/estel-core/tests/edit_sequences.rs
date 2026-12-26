@@ -70,21 +70,26 @@
 //!     mark from the fewest characters (a tie goes to the strike first, then
 //!     the italic, then the bold), and the test asks the same: no lost flag
 //!     can be put back, nor put back in exchange for a flag kept on fewer
-//!     characters, and be carried by the run's own delimiters. The writer's
-//!     search for how to write marks that touch is bounded by a number of
-//!     tries that falls with the length of the block (600,000 divided by its
-//!     bytes plus 16, at least 500 and at most 30,000); when it stops it
-//!     writes the best choice found by then, and the text is always whole. It
-//!     is complete for a run of up to 3 flags in a block of up to 1032 bytes (a
+//!     characters, and be carried by the run's own delimiters. A run is
+//!     counted over the whole chain of marks that touch, a line break between
+//!     them or not, since the writer settles a chain whole. The writer's search
+//!     for how to write marks that touch is bounded by a number of tries that
+//!     falls with the length of the block (600,000 divided by its bytes plus
+//!     16, at least 500 and at most 30,000); when it stops it writes the best
+//!     choice found by then, and the text is always whole. It is held to
+//!     completing for a run of up to 3 flags in a block of up to 1032 bytes (a
 //!     complete search took at most 286 tries for such a run, and a block of
-//!     1032 bytes has twice that), which a test of the writer holds it to. The
-//!     test demands the best only there, and where it can try all orders
-//!     (500,000); a run is counted over the whole chain of marks that touch,
-//!     a line break between them or not, since the writer settles a chain
-//!     whole. Beyond that the test asks only that the text is whole and that
-//!     no flag appears that was not set; for a block with more orders than it
-//!     can try it fails the run with that said. The run prints how many
-//!     documents lost a mark where it was not asked for the best.
+//!     1032 bytes has twice that), which a test of the writer holds it to, and
+//!     there the test demands the best with no excuse. For a run of up to 12
+//!     flags, in any block, the test demands the best too, and excuses a loss
+//!     only when the same writer, left to search to the end by a hidden entry
+//!     point that only tests call, writes the block so that it passes the same
+//!     judgement; the count of such documents is printed, and the fixed seeds
+//!     pin it (the default run has none, the fixed documents one). A run of
+//!     more than 12 flags is not judged for the loss of a mark, only for the
+//!     text being whole and no flag appearing that was not set; those
+//!     documents are counted. For a block with more orders than the test can
+//!     try (500,000) it fails the run with that said.
 //!
 //! A list item that loses a mark is written the way the marks it keeps are
 //! written, so that it reads back as an item and writing it again gives the
@@ -124,17 +129,30 @@ static NEEDED: [AtomicUsize; 6] = [const { AtomicUsize::new(0) }; 6];
 /// the delimiters of several runs together could carry.
 static NEEDED_ACROSS: AtomicUsize = AtomicUsize::new(0);
 
-/// How many documents lost a mark in a run that the oracle did not ask the
-/// best for, where it had asked before the demand was stated by length.
-static NOT_DEMANDED: AtomicUsize = AtomicUsize::new(0);
+/// How many documents had a run of more than `MOST_FLAGS_IN_A_RUN_ASKED` flags,
+/// where no loss of a mark is judged.
+static ABOVE_THE_FLAGS: AtomicUsize = AtomicUsize::new(0);
+
+/// How many documents lost a mark that an order of the run's own delimiters
+/// carries, where the same writer, left to search to the end, does not lose
+/// it: the writer stopped searching on its limit (entry 11).
+static STOPPED_SEARCHING: AtomicUsize = AtomicUsize::new(0);
 
 thread_local! {
     /// The entries the document in hand needed, 6 to 11.
     static USED: Cell<[bool; 6]> = const { Cell::new([false; 6]) };
     /// Whether the document in hand needed that clause of entry 11.
     static ACROSS: Cell<bool> = const { Cell::new(false) };
-    /// Whether the document in hand lost a mark that was not demanded.
-    static NOT_ASKED: Cell<bool> = const { Cell::new(false) };
+    /// Whether the document in hand has a run above the flags that are asked.
+    static ABOVE: Cell<bool> = const { Cell::new(false) };
+    /// Whether the document in hand took the excuse that the writer stopped
+    /// searching.
+    static STOPPED: Cell<bool> = const { Cell::new(false) };
+    /// How many documents this thread has seen take that excuse.
+    static STOPPED_HERE: Cell<usize> = const { Cell::new(0) };
+    /// Whether the output of the writer that searches to the end is being
+    /// judged: that output has no such excuse.
+    static JUDGING_THE_END: Cell<bool> = const { Cell::new(false) };
 }
 
 fn used(entry: usize) {
@@ -2093,6 +2111,11 @@ fn most_flags_in_a_run(block: &Block) -> usize {
         .unwrap_or(0)
 }
 
+/// The most flags a run of marks has where the oracle judges a loss at all: it
+/// tries the orders of the run's own delimiters, and for more flags there are
+/// more orders than it can try.
+const MOST_FLAGS_IN_A_RUN_ASKED: usize = 12;
+
 /// The most flags, in a run of touching marks, for which the writer is asked
 /// for the best way. A complete search took at most 286 ways asked about for a
 /// run of 3 flags and 1056 for 4 (measured over some six million runs by
@@ -2149,12 +2172,58 @@ fn flags_in_the_chain(block: &Block, run: &std::ops::Range<usize>) -> usize {
         .sum()
 }
 
-/// Whether the writer is asked for the best way for a run: it has at most
-/// `MOST_FLAGS_ASKED` flags and the block is at most `LONGEST_BLOCK_ASKED`
-/// bytes. For any other run only the text, whole, and no flag that was not
-/// set, are asked.
+/// Whether the writer is held to the best way for a run, with no excuse of any
+/// kind: it has at most `MOST_FLAGS_ASKED` flags and the block is at most
+/// `LONGEST_BLOCK_ASKED` bytes, so that the writer's search for it never stops
+/// on its limit. For any other run of at most `MOST_FLAGS_IN_A_RUN_ASKED`
+/// flags the best is asked for too, but a loss is excused when the same writer,
+/// left to search to the end, does not make it.
 fn best_is_asked_for(block: &Block, run: &std::ops::Range<usize>) -> bool {
     block.text().len() <= LONGEST_BLOCK_ASKED && flags_in_the_chain(block, run) <= MOST_FLAGS_ASKED
+}
+
+/// Whether the loss in `have` was the writer stopping on its limit and nothing
+/// else: the block written alone by the writer as it is reads back with the
+/// marks of `have`, and written alone by the same writer left to search to the
+/// end it reads back as `want` by the judgement of the oracle.
+fn the_end_of_the_search_keeps_it(want: &Shape, have: &Shape, block: &Block) -> bool {
+    let kind = match block.kind() {
+        BlockKind::ListItem { ordered, index, .. } => BlockKind::ListItem {
+            ordered,
+            index,
+            depth: 0,
+        },
+        other => other,
+    };
+    let own = SceneDoc {
+        frontmatter: None,
+        blocks: vec![Block::created(
+            BlockId(0),
+            kind,
+            block.text().to_owned(),
+            block.marks().to_vec(),
+        )],
+    };
+    let reads = |text: Result<String, _>| -> Option<Shape> {
+        let back = SceneDoc::parse(&text.ok()?).ok()?;
+        let [only] = back.blocks.as_slice() else {
+            return None;
+        };
+        Some(shape(only))
+    };
+    let Some(limited) = reads(own.to_markdown()) else {
+        return false;
+    };
+    if limited.marks != have.marks {
+        return false;
+    }
+    let Some(to_the_end) = reads(own.to_markdown_searching_to_the_end()) else {
+        return false;
+    };
+    let before = JUDGING_THE_END.with(|on| on.replace(true));
+    let kept = compare(want, &to_the_end).is_ok();
+    JUDGING_THE_END.with(|on| on.set(before));
+    kept
 }
 
 /// The block as the writer writes it, with where each character of the block
@@ -2431,6 +2500,12 @@ fn inside_a_word_nothing_closes(
     let Some(block) = want.origin.0.as_ref() else {
         return Err("marks are lost in a block that does not come from the scene".to_owned());
     };
+    // A run of marks with more flags than the oracle can try the orders of
+    // is not judged: the loss is excused, and the document is counted.
+    if most_flags_in_a_run(block) > MOST_FLAGS_IN_A_RUN_ASKED {
+        ABOVE.with(|above| above.set(true));
+        return Ok(true);
+    }
     // What is carried in every solid character: wanted flags, and the flags
     // the reload has.
     let wanted: Vec<u8> = want.marks.iter().map(|m| m.1).collect();
@@ -2467,18 +2542,21 @@ fn inside_a_word_nothing_closes(
             lost_runs.push(run);
         }
     }
-    // A run that is not asked for the best is excused; text and flags are
-    // checked for every run elsewhere. (The document is counted where an
-    // earlier demand, a run of at most 12 flags, would have asked.)
-    let (asked, excused): (Vec<usize>, Vec<usize>) = lost_runs
-        .iter()
-        .partition(|&&run| best_is_asked_for(block, &runs[run]));
-    if !excused.is_empty() && most_flags_in_a_run(block) <= 12 {
-        NOT_ASKED.with(|asked| asked.set(true));
-    }
-    if asked.is_empty() {
-        return Ok(true);
-    }
+    // The best is demanded of every run that lost a mark. Where the writer is
+    // held to search to the end, a loss that an order carries is a fault;
+    // elsewhere it is one only if the same writer, left to search to the end,
+    // does not make it.
+    let asked = lost_runs.clone();
+    let carried = |run: usize| -> Result<bool, String> {
+        if best_is_asked_for(block, &runs[run]) || JUDGING_THE_END.with(Cell::get) {
+            return Ok(false);
+        }
+        if the_end_of_the_search_keeps_it(want, have, block) {
+            STOPPED.with(|stopped| stopped.set(true));
+            return Ok(true);
+        }
+        Ok(false)
+    };
     for &run in &asked {
         let ask = Asked {
             block,
@@ -2488,7 +2566,7 @@ fn inside_a_word_nothing_closes(
             check: &check_all,
         };
         if run_carries(&ask, &wanted)? {
-            return Ok(false);
+            return carried(run);
         }
     }
     // Not more than had to be lost: each flag that was lost, put back alone on
@@ -2574,7 +2652,7 @@ fn inside_a_word_nothing_closes(
                 check: &check,
             };
             if run_carries(&ask, &emit)? {
-                return Ok(false);
+                return carried(run);
             }
             // Where two marks cannot both stay, the one that goes is the one
             // on fewer characters: the flag put back, and a flag kept on a
@@ -2621,7 +2699,7 @@ fn inside_a_word_nothing_closes(
                         check: &check,
                     };
                     if run_carries(&ask, &swapped)? {
-                        return Ok(false);
+                        return carried(run);
                     }
                 }
             }
@@ -2834,7 +2912,8 @@ fn run_old(rng: &mut Rng) -> Result<(), String> {
 fn run_with(rng: &mut Rng, wide: bool, typed: bool) -> Result<(), String> {
     USED.with(|used| used.set([false; 6]));
     ACROSS.with(|across| across.set(false));
-    NOT_ASKED.with(|asked| asked.set(false));
+    ABOVE.with(|above| above.set(false));
+    STOPPED.with(|stopped| stopped.set(false));
     let outcome = generated_document(rng, wide, typed);
     if outcome.is_ok() {
         USED.with(|used| {
@@ -2843,7 +2922,10 @@ fn run_with(rng: &mut Rng, wide: bool, typed: bool) -> Result<(), String> {
             }
         });
         NEEDED_ACROSS.fetch_add(usize::from(ACROSS.with(Cell::get)), Ordering::Relaxed);
-        NOT_DEMANDED.fetch_add(usize::from(NOT_ASKED.with(Cell::get)), Ordering::Relaxed);
+        ABOVE_THE_FLAGS.fetch_add(usize::from(ABOVE.with(Cell::get)), Ordering::Relaxed);
+        let stopped = STOPPED.with(Cell::get);
+        STOPPED_SEARCHING.fetch_add(usize::from(stopped), Ordering::Relaxed);
+        STOPPED_HERE.with(|here| here.set(here.get() + usize::from(stopped)));
     }
     outcome
 }
@@ -2982,10 +3064,20 @@ fn sweep_with(
     failures
 }
 
+/// How many documents this thread has seen where the writer stopped searching.
+fn stopped_here() -> usize {
+    STOPPED_HERE.with(Cell::get)
+}
+
+/// The one typed document in the fixed states that takes the excuse that the
+/// writer stopped searching: a block of more than the longest asked for, in
+/// which the search stops on its limit before the best way.
+const THE_ONE_THAT_STOPPED: u64 = 5_232_526_018_996_900_196;
+
 fn print_needed(documents: usize) {
     let needed: Vec<usize> = NEEDED.iter().map(|n| n.load(Ordering::Relaxed)).collect();
     println!(
-        "{documents} documents; needing difference 6: {}, 7: {}, 8: {}, 9: {}, 10: {}, 11: {} (of them, by the clause about delimiters of other runs: {}); lost a mark in a run not asked for the best: {}",
+        "{documents} documents; needing difference 6: {}, 7: {}, 8: {}, 9: {}, 10: {}, 11: {} (of them, by the clause about delimiters of other runs: {}); lost a mark in a run above {MOST_FLAGS_IN_A_RUN_ASKED} flags: {}; stopped searching: {}",
         needed[0],
         needed[1],
         needed[2],
@@ -2993,7 +3085,8 @@ fn print_needed(documents: usize) {
         needed[4],
         needed[5],
         NEEDED_ACROSS.load(Ordering::Relaxed),
-        NOT_DEMANDED.load(Ordering::Relaxed)
+        ABOVE_THE_FLAGS.load(Ordering::Relaxed),
+        STOPPED_SEARCHING.load(Ordering::Relaxed)
     );
 }
 
@@ -3001,8 +3094,14 @@ fn print_needed(documents: usize) {
 /// pastes of plain text and of Markdown kept as source text.
 #[test]
 fn typed_conversions_and_pastes_write_and_read_back_as_the_same_words() {
+    let before = stopped_here();
     let failures = sweep_with(&SEEDS, DOCUMENTS_PER_SEED, 8, run_typed);
     print_needed(SEEDS.len() * DOCUMENTS_PER_SEED);
+    assert_eq!(
+        stopped_here() - before,
+        0,
+        "documents where the writer stopped searching"
+    );
     assert!(
         failures.is_empty(),
         "{} failures:\n{}",
@@ -3013,8 +3112,14 @@ fn typed_conversions_and_pastes_write_and_read_back_as_the_same_words() {
 
 #[test]
 fn random_edit_sequences_write_and_read_back_as_the_same_words() {
+    let before = stopped_here();
     let failures = sweep(&SEEDS, DOCUMENTS_PER_SEED, 8);
     print_needed(SEEDS.len() * DOCUMENTS_PER_SEED);
+    assert_eq!(
+        stopped_here() - before,
+        0,
+        "documents where the writer stopped searching"
+    );
     assert!(
         failures.is_empty(),
         "{} failures:\n{}",
@@ -3130,15 +3235,24 @@ const FIXED_STATES: [u64; 100] = [
 
 #[test]
 fn documents_that_failed_before_stay_fixed() {
+    let mut stopped = Vec::new();
     let failures: Vec<String> = FIXED_STATES
         .iter()
         .filter_map(|&state| {
-            run_old(&mut Rng(state))
-                .err()
-                .map(|why| format!("state {state}: {why}"))
+            let before = stopped_here();
+            let outcome = run_old(&mut Rng(state));
+            if stopped_here() > before {
+                stopped.push(state);
+            }
+            outcome.err().map(|why| format!("state {state}: {why}"))
         })
         .collect();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert_eq!(
+        stopped,
+        Vec::<u64>::new(),
+        "the fixed documents where the writer stopped searching"
+    );
 }
 
 /// States of the wider generator (marks on one word, bracketed words, a
@@ -3173,15 +3287,24 @@ const FIXED_WIDE_STATES: [u64; 25] = [
 
 #[test]
 fn wide_documents_that_failed_before_stay_fixed() {
+    let mut stopped = Vec::new();
     let failures: Vec<String> = FIXED_WIDE_STATES
         .iter()
         .filter_map(|&state| {
-            run(&mut Rng(state))
-                .err()
-                .map(|why| format!("state {state}: {why}"))
+            let before = stopped_here();
+            let outcome = run(&mut Rng(state));
+            if stopped_here() > before {
+                stopped.push(state);
+            }
+            outcome.err().map(|why| format!("state {state}: {why}"))
         })
         .collect();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert_eq!(
+        stopped,
+        Vec::<u64>::new(),
+        "the fixed documents where the writer stopped searching"
+    );
 }
 
 /// States of the generator with the keys that type and paste that once failed.
@@ -3203,15 +3326,24 @@ const FIXED_TYPED_STATES: [u64; 13] = [
 
 #[test]
 fn typed_documents_that_failed_before_stay_fixed() {
+    let mut stopped = Vec::new();
     let failures: Vec<String> = FIXED_TYPED_STATES
         .iter()
         .filter_map(|&state| {
-            run_typed(&mut Rng(state))
-                .err()
-                .map(|why| format!("state {state}: {why}"))
+            let before = stopped_here();
+            let outcome = run_typed(&mut Rng(state));
+            if stopped_here() > before {
+                stopped.push(state);
+            }
+            outcome.err().map(|why| format!("state {state}: {why}"))
         })
         .collect();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert_eq!(
+        stopped,
+        [THE_ONE_THAT_STOPPED],
+        "the fixed documents where the writer stopped searching"
+    );
 }
 
 /// Definitions standing together read as one block of source text, but only
@@ -3597,17 +3729,25 @@ fn the_oracle_asks_the_best_up_to_the_demand_and_only_the_text_beyond_it() {
         }
         back
     };
+    let judged = |block: &Block, have: &Block| {
+        STOPPED.with(|stopped| stopped.set(false));
+        let outcome = compare(&shape(block), &shape(have));
+        (outcome, STOPPED.with(Cell::get))
+    };
     // Up to the demand: every mark that a run's own delimiters carry is kept,
-    // whichever way the block ends.
+    // whichever way the block ends, and no excuse is taken for it.
     for length in LONGEST_BLOCK_ASKED - 12..=LONGEST_BLOCK_ASKED {
         let block = block(three(length));
         assert!(block.text().len() <= LONGEST_BLOCK_ASKED);
         let back = back_of(&block);
-        compare(&shape(&block), &shape(&back.blocks[0]))
-            .unwrap_or_else(|why| panic!("{length}: {why}"));
+        let (outcome, stopped) = judged(&block, &back.blocks[0]);
+        outcome.unwrap_or_else(|why| panic!("{length}: {why}"));
+        assert!(!stopped, "{length}");
     }
-    // Beyond it, in flags or in bytes, the same shapes are asked for the text
-    // and no flag that was not set, and nothing else.
+    // Beyond it, in flags or in bytes, the best is asked for again, and a
+    // loss is excused only where the writer, left to search to the end, does
+    // not make it.
+    let mut excused = 0;
     for length in [
         LONGEST_BLOCK_ASKED - 12,
         LONGEST_BLOCK_ASKED,
@@ -3615,12 +3755,67 @@ fn the_oracle_asks_the_best_up_to_the_demand_and_only_the_text_beyond_it() {
     ] {
         let block = block(four(length));
         let back = back_of(&block);
-        compare(&shape(&block), &shape(&back.blocks[0]))
-            .unwrap_or_else(|why| panic!("four flags, {length}: {why}"));
+        let (outcome, stopped) = judged(&block, &back.blocks[0]);
+        outcome.unwrap_or_else(|why| panic!("four flags, {length}: {why}"));
+        excused += usize::from(stopped);
     }
+    println!("four flags, excused as stopped searching: {excused}");
+    // Letters, where the delimiters of the run carry every mark: a reload that
+    // lost the marks is refused in the proved length whatever the writer left
+    // to search to the end would write, and beyond it too, in bytes and in
+    // flags, because it is not what the writer writes either.
+    let padded = |length: usize| {
+        let mut text = String::from("abcdefghij ");
+        let mut words = "lorem ipsum ".chars().cycle();
+        while text.len() < length {
+            text.extend(words.next());
+        }
+        text.trim_end().to_owned()
+    };
+    for (length, marks) in [
+        (LONGEST_BLOCK_ASKED, vec![(7..10, b | s)]),
+        (LONGEST_BLOCK_ASKED + 100, vec![(7..10, b | s)]),
+        (300, vec![(2..6, b | i | s), (6..10, i)]),
+    ] {
+        let wanted = block((padded(length), marks));
+        let lost = Block::created(
+            BlockId(1),
+            BlockKind::Paragraph,
+            wanted.text().to_owned(),
+            vec![],
+        );
+        let (outcome, stopped) = judged(&wanted, &lost);
+        let why = outcome.expect_err("a loss the writer does not make is refused");
+        assert!(why.contains("carries") && !stopped, "{length}: {why}");
+        // And what the writer writes is accepted, with no excuse needed.
+        let back = back_of(&wanted);
+        let (outcome, stopped) = judged(&wanted, &back.blocks[0]);
+        outcome.unwrap_or_else(|why| panic!("{length}: {why}"));
+        assert!(!stopped, "{length}");
+    }
+    // A short block with ten flags in one chain of marks, which the writer's
+    // search stops on before the best way: the loss is the writer's limit and
+    // is excused, and counted; the same loss in the proved tier would not be.
+    let ten = block((
+        "\u{3000}| b |\n|---|---|\n| 1 |it\u{2019}s the wr\u{200d}\n*He |+ HelloHellod \u{201c}hi\u{201d} and it\u{2019}s \u{2018}ok\u{2019} \u{2014} fine...\u{2019} 2 |"
+            .to_owned(),
+        vec![
+            (0..24, i | s),
+            (24..25, b | i | s),
+            (25..26, i | s),
+            (26..36, b | i | s),
+            (46..58, b),
+            (58..59, i),
+        ],
+    ));
+    let back = back_of(&ten);
+    let (outcome, stopped) = judged(&ten, &back.blocks[0]);
+    outcome.unwrap_or_else(|why| panic!("ten flags: {why}"));
+    assert!(stopped, "the loss is the writer's limit");
     let block = block(three(LONGEST_BLOCK_ASKED + 1));
     let back = back_of(&block);
-    compare(&shape(&block), &shape(&back.blocks[0])).unwrap_or_else(|why| panic!("beyond: {why}"));
+    let (outcome, _) = judged(&block, &back.blocks[0]);
+    outcome.unwrap_or_else(|why| panic!("beyond: {why}"));
 }
 
 /// The oracle still fails a loss that the delimiters of the run itself carry:
