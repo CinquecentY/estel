@@ -27,6 +27,7 @@ mod places;
 mod pointer;
 mod scroll;
 mod selection;
+mod silent_offsets;
 mod strike;
 mod typed;
 mod walk;

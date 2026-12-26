@@ -122,7 +122,7 @@ const MARK_FAMILY_GLYPHS: [(usize, f32); 6] = [
 /// Every check of the generated text that is about where a line's pieces are
 /// drawn, for `source` listed as given, listed the other way round, with and
 /// without a struck stretch, in every column.
-fn check_placed(name: &str, source: &str, width: f32, glyphs: &[(usize, f32)]) {
+pub(super) fn check_placed(name: &str, source: &str, width: f32, glyphs: &[(usize, f32)]) {
     let mut cases = Cases::new();
     let shaped = text_to_shape(source);
     let listed = hand_made(&shaped, width, glyphs);
