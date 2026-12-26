@@ -253,15 +253,17 @@ fn saving_has_its_key_in_the_window_and_the_editing_keys_only_in_the_page() {
                 .any(|binding| binding.action().name() == action);
             assert_eq!(ours, typed == "ctrl-s", "{typed} outside the page");
         }
-        for typed in ["ctrl-k", "ctrl-f"] {
+        let ours_for = |typed: &'static str| -> Vec<String> {
             let stroke = Keystroke::parse(typed).expect("a key");
             let (found, _) = keymap.bindings_for_input(&[stroke], &chain());
-            assert!(
-                found
-                    .iter()
-                    .all(|binding| !binding.action().name().starts_with("estel::")),
-                "{typed} is still unbound"
-            );
-        }
+            found
+                .iter()
+                .map(|binding| binding.action().name().to_owned())
+                .filter(|name| name.starts_with("estel::"))
+                .collect()
+        };
+        assert!(ours_for("ctrl-f").is_empty(), "ctrl-f is still unbound");
+        // Ctrl+K only waits for the second stroke of a chord.
+        assert_eq!(ours_for("ctrl-k"), ["estel::StartChord"]);
     });
 }
