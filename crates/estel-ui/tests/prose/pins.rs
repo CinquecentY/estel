@@ -1223,3 +1223,45 @@ fn a_marker_typed_with_a_format_armed_is_saved_whole_and_the_format_stays_armed(
         }
     }
 }
+
+fn pin_at(page: &Page, at: (f32, f32)) -> Option<estel_ui::prose::pins::Hovered> {
+    page.view.read_with(&page.cx, |window, cx| {
+        window.prose().read(cx).pin_at(at.0, at.1)
+    })
+}
+
+#[test]
+fn both_edges_of_the_hit_area_of_a_pin_hit_and_a_hair_beyond_them_misses() {
+    let page = with_text("a [TODO] b\n");
+    // The middle of the bar is 5 pixels into the room; the area is 6 pixels
+    // to each side of it.
+    let (middle, y) = pin_point(&page);
+    assert!(pin_at(&page, (middle, y)).is_some());
+    assert!(pin_at(&page, (middle - 6.0, y)).is_some(), "the left edge");
+    assert!(pin_at(&page, (middle + 6.0, y)).is_some(), "the right edge");
+    assert!(pin_at(&page, (middle - 6.01, y)).is_none());
+    assert!(pin_at(&page, (middle + 6.01, y)).is_none());
+    // The same going up and down the area: 20 pixels, the edges in it.
+    let (top, bottom) = page.view.read_with(&page.cx, |window, cx| {
+        let prose = window.prose().read(cx);
+        let layouts = prose.cached_layouts();
+        let geometry = prose.rows().first().expect("a row");
+        let visual = layouts
+            .iter()
+            .flat_map(|layout| layout.rows.iter())
+            .find(|row| !row.pins.is_empty())
+            .expect("a row with a pin");
+        let pin = &visual.pins[0];
+        let (_, top, _, bottom) = estel_ui::prose::pins::hit_area(
+            geometry.x - visual.x + pin.x,
+            geometry.y,
+            visual.height,
+            visual.size,
+        );
+        (top, bottom)
+    });
+    assert!(pin_at(&page, (middle, top)).is_some(), "the top edge");
+    assert!(pin_at(&page, (middle, bottom)).is_some(), "the bottom edge");
+    assert!(pin_at(&page, (middle, top - 0.01)).is_none());
+    assert!(pin_at(&page, (middle, bottom + 0.01)).is_none());
+}

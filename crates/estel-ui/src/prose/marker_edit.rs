@@ -242,11 +242,12 @@ impl ProseView {
         found
     }
 
-    /// The pin at `x`, `y` of the pane, if one is.
+    /// The pin at `x`, `y` of the pane, if one is. The edges of the hit area
+    /// are part of it, the left one and the right one alike.
     pub fn pin_at(&self, x: f32, y: f32) -> Option<Hovered> {
         self.pins_in_pane()
             .into_iter()
-            .find(|(_, left, up, right, down)| x >= *left && x < *right && y >= *up && y < *down)
+            .find(|(_, left, up, right, down)| x >= *left && x <= *right && y >= *up && y <= *down)
             .map(|(pin, ..)| pin)
     }
 
