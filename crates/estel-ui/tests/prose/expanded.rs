@@ -888,7 +888,8 @@ fn wrapped_notes_are_shaped_once_per_room_over_open_close_open() {
 // Which side a note takes ----------------------------------------------------------
 
 use estel_ui::prose::layout::{BlockLayout, LayoutContext, PinPlace, RowKind, layout_block_with};
-use estel_ui::prose::notes::Notes;
+use estel_ui::prose::notes::{HEAD_LEFT, HEAD_RIGHT, Notes};
+use estel_ui::prose::pins::BAR_LEFT;
 use estel_ui::prose::typography::{ParagraphStyle, Typography};
 use estel_ui::theme::{Theme, ThemeName};
 
@@ -1004,22 +1005,30 @@ fn no_note_crosses_the_next_pin_the_edge_or_the_rule_of_a_quote_or_the_bullet_of
             let layout = lay(&text, 700.0);
             let text_left = layout.rows[0].x;
             for row in &layout.rows {
-                let mut spans: Vec<(f32, f32)> = Vec::new();
                 for pin in &row.pins {
                     let (from, to) = extent(pin);
                     assert!(
                         from >= text_left - 0.01 && to <= 700.0 + 0.01,
                         "{prefix:?} {gap}: {from}..{to} against {text_left}..700"
                     );
-                    spans.push((from, to));
-                }
-                spans.sort_by(|a, b| a.0.total_cmp(&b.0));
-                for pair in spans.windows(2) {
-                    // A note ends where the next pin's head begins at the most.
-                    assert!(
-                        pair[0].1 <= pair[1].0 + 8.0 || pair[1].0 >= pair[0].1 - 8.0,
-                        "{prefix:?} {gap}: {pair:?}"
-                    );
+                    // Exactly: a note on the right ends before the head of
+                    // every pin to its right, and one on the left starts after
+                    // the head of every pin to its left.
+                    for other in row.pins.iter().filter(|other| other.x != pin.x) {
+                        match pin.side {
+                            Side::Right if other.x > pin.x => assert!(
+                                to <= other.x + BAR_LEFT - HEAD_LEFT + 0.01,
+                                "{prefix:?} {gap}: {to} reaches the pin at {}",
+                                other.x
+                            ),
+                            Side::Left if other.x < pin.x => assert!(
+                                from >= other.x + BAR_LEFT + HEAD_RIGHT - 0.01,
+                                "{prefix:?} {gap}: {from} reaches the pin at {}",
+                                other.x
+                            ),
+                            _ => {}
+                        }
+                    }
                 }
             }
             assert!(matches!(
@@ -1225,17 +1234,25 @@ fn timed(page: &mut Page, mut body: impl FnMut(&mut Page)) -> f64 {
     start.elapsed().as_secs_f64() * 1000.0
 }
 
-#[test]
-#[ignore = "timing: run in a release build"]
-fn cost_of_a_keystroke_and_of_the_toggle() {
+/// The middle of `values`.
+fn median(mut values: Vec<f64>) -> f64 {
+    values.sort_by(f64::total_cmp);
+    values[values.len() / 2]
+}
+
+/// What the page costs, in milliseconds, for one fresh page:
+/// `(keystroke with the notes put away, keystroke with them open, press that
+/// opens them and the frame it asks for, the same that puts them away, a
+/// change of column width)`. A keystroke is the middle of 40 typed letters.
+fn costs() -> (f64, f64, f64, f64, f64) {
     const KEYS: usize = 40;
     let mut page = with_text(&long_scene());
     let typed = |page: &mut Page| -> f64 {
-        let mut all: Vec<f64> = (0..KEYS)
-            .map(|_| timed(page, |page| super::edit::type_text(page, "x")))
-            .collect();
-        all.sort_by(f64::total_cmp);
-        all[all.len() / 2]
+        median(
+            (0..KEYS)
+                .map(|_| timed(page, |page| super::edit::type_text(page, "x")))
+                .collect(),
+        )
     };
     let off = typed(&mut page);
     reduce_motion(&mut page, true);
@@ -1250,6 +1267,21 @@ fn cost_of_a_keystroke_and_of_the_toggle() {
     });
     page.resize(600.0, 700.0);
     let column = timed(&mut page, |page| page.resize(500.0, 700.0));
+    (off, on, open, close, column)
+}
+
+/// Compares, on the middle of five fresh pages each: a keystroke with the
+/// notes open against the same keystroke with them put away (it may cost 2 ms
+/// more at most), and the key that opens or closes the notes against a change
+/// of the column width of the same page, which lays every block out again (it
+/// may not cost more).
+#[test]
+#[ignore = "timing: run in a release build"]
+fn cost_of_a_keystroke_and_of_the_toggle() {
+    let runs: Vec<_> = (0..5).map(|_| costs()).collect();
+    let pick = |of: fn(&(f64, f64, f64, f64, f64)) -> f64| median(runs.iter().map(of).collect());
+    let (off, on) = (pick(|r| r.0), pick(|r| r.1));
+    let (open, close, column) = (pick(|r| r.2), pick(|r| r.3), pick(|r| r.4));
     eprintln!(
         "COST keystroke off {off:.3} ms, on {on:.3} ms; toggle open {open:.3} ms, close {close:.3} ms; column change {column:.3} ms"
     );
@@ -1608,5 +1640,123 @@ fn the_wait_starts_again_with_each_ctrl_k() {
     assert!(
         expanded(&page),
         "1200 ms after the first, 600 after the second"
+    );
+}
+
+#[test]
+fn the_third_line_of_a_cut_note_is_cut_between_words_at_every_width() {
+    let source = "alpha bravo charlie delta echo foxtrot golf hotel india juliet ".repeat(30);
+    let known: std::collections::HashSet<&str> = source.split_whitespace().collect();
+    for column in (200..420).step_by(7) {
+        let layout = lay(&format!("x [TODO: {source}] y"), column as f32);
+        let lines = pins_of(&layout)[0]
+            .note
+            .as_ref()
+            .and_then(|note| note.lines.clone())
+            .expect("lines");
+        assert_eq!(lines.lines.len(), 3, "column {column}");
+        assert!(lines.truncated);
+        let third = lines.lines[2].text.to_string();
+        let cut = third.strip_suffix('\u{2026}').expect("ends in an ellipsis");
+        assert!(
+            cut.split_whitespace().all(|word| known.contains(word)),
+            "column {column}: {third:?} cuts a word"
+        );
+    }
+}
+
+#[test]
+fn a_note_of_one_very_long_word_breaks_inside_the_word_in_three_lines_ending_in_an_ellipsis() {
+    let word = "x".repeat(400);
+    let layout = lay(&format!("one [TODO: {word}] two"), 300.0);
+    let lines = pins_of(&layout)[0]
+        .note
+        .as_ref()
+        .and_then(|note| note.lines.clone())
+        .expect("lines");
+    assert_eq!(lines.lines.len(), 3);
+    assert!(lines.truncated);
+    let texts: Vec<String> = lines.lines.iter().map(|l| l.text.to_string()).collect();
+    // The name is a word of its own; the long word is then broken inside.
+    assert_eq!(texts[0], "TODO:", "{texts:?}");
+    assert!(texts[1].chars().all(|c| c == 'x') && texts[1].len() < 400);
+    let last = texts[2].strip_suffix('\u{2026}').expect("an ellipsis");
+    assert!(
+        !last.is_empty() && last.chars().all(|c| c == 'x'),
+        "{texts:?}"
+    );
+}
+
+#[test]
+fn backspace_right_after_an_open_pin_unfolds_it_and_deletes_nothing() {
+    let mut page = with_text("one [TODO: first] two\n");
+    open_now(&mut page);
+    let before = blocks(&page, 0);
+    // The caret stands just after the pin.
+    key(&mut page, "end left left left left");
+    assert!(!editing(&page));
+    key(&mut page, "backspace");
+    assert!(editing(&page), "the marker unfolds for editing");
+    assert_eq!(blocks(&page, 0), before, "nothing was deleted");
+    assert_eq!(history(&page), 0);
+}
+
+#[test]
+fn a_press_in_the_upper_part_of_a_lifted_room_lands_on_its_own_row_not_the_block_above() {
+    let mut page = with_text("- the item above\n- one [TODO: first] two\n");
+    open_now(&mut page);
+    let (x, _) = super::pointer::point_of(&page, 0, 1, 2);
+    let (above_bottom, text_top) = (
+        page.rows()
+            .iter()
+            .find(|row| row.3.contains("item above"))
+            .map(|row| row.1 + row.2)
+            .expect("the row above"),
+        text_y(&page, "one"),
+    );
+    let room_top = text_top - 14.0;
+    assert!(
+        room_top >= above_bottom && room_top + 1.0 < (above_bottom + text_top) / 2.0,
+        "one pixel into the room is nearer the block above than the text line: \
+         {room_top} {above_bottom} {text_top}"
+    );
+    // One pixel inside the top of the room: nearer to the block above than to
+    // the text line, and the room is the row's.
+    press(
+        &mut page,
+        (x, room_top + 1.0),
+        1,
+        gpui_kit::Modifiers::default(),
+    );
+    assert_eq!(head(&page).1, 1, "the pin row's block, not the one above");
+}
+
+#[test]
+fn a_lifted_room_that_is_all_of_its_row_on_the_screen_is_still_drawn() {
+    let mut page = on_the_pin_row();
+    let height = page.with_window(|window, _| {
+        use gpui_kit::test::TestWindowExt;
+        f32::from(window.find("prose-editor").bounds().size.height)
+    });
+    // Move the page so the text line is under the bottom of the pane and the
+    // 14 px of room above it are still in.
+    let target = height + 5.0;
+    let y = text_y(&page, "one");
+    wheel(&mut page, target - y);
+    page.frame();
+    let rows_now = rows(&page);
+    assert!(
+        rows_now.iter().any(|row| row.lift > 0.0),
+        "the row is laid out"
+    );
+    let pin = pins(&page)
+        .into_iter()
+        .find(|pin| pin.state == PinState::Open)
+        .expect("the pin of that row is drawn");
+    assert!(pin.y > height, "the text line is below the pane: {}", pin.y);
+    assert!(
+        items(&page)
+            .iter()
+            .any(|item| matches!(item, PaintItem::OpenPin { .. }))
     );
 }

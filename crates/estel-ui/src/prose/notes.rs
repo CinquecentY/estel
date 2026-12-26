@@ -46,8 +46,8 @@ pub const ELLIPSIS: &str = "\u{2026}";
 const NO_ROOM: f32 = -1.0;
 /// How far the head of a pin reaches to the left of its bar and to the right of
 /// it: the head is wider than the bar.
-const HEAD_LEFT: f32 = 2.0;
-const HEAD_RIGHT: f32 = 4.0;
+pub const HEAD_LEFT: f32 = 2.0;
+pub const HEAD_RIGHT: f32 = 4.0;
 
 /// The words of a note: the marker's registered name in capitals, then a colon,
 /// a space and the writer's words, or the name alone when there are none.
@@ -307,7 +307,9 @@ impl NoteCache {
         }
     }
 
-    /// `text` cut at a grapheme so that it and an ellipsis fit in `limit`.
+    /// `text` cut so that it and an ellipsis fit in `limit`: between words
+    /// while a word is left, and at a grapheme only inside the first word when
+    /// that word alone is too long.
     fn ellipsised(
         &mut self,
         system: &WindowTextSystem,
@@ -315,6 +317,20 @@ impl NoteCache {
         limit: f32,
         color: Hsla,
     ) -> ShapedLine {
+        let ends = text
+            .match_indices(' ')
+            .map(|(at, _)| at)
+            .chain(std::iter::once(text.len()));
+        for end in ends.rev() {
+            let prefix = text[..end].trim_end();
+            if prefix.is_empty() {
+                continue;
+            }
+            let line = self.shape_counted(system, &format!("{prefix}{ELLIPSIS}"), color);
+            if f32::from(line.width()) <= limit {
+                return line;
+            }
+        }
         let mut starts = estel_core::grapheme_starts(text);
         starts.push(text.len());
         let mut keep = starts.len();
