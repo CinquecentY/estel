@@ -1875,6 +1875,18 @@ mod tests {
     /// the limit allows, and the limit was not what ended it.
     #[test]
     fn the_search_for_a_run_the_test_asks_the_best_of_never_stops_on_its_limit() {
+        the_search_never_stops_on_its_limit(600);
+    }
+
+    /// The same with twelve thousand random runs. `cargo test --release -p
+    /// estel-core --lib the_search_for_a_run -- --ignored`.
+    #[test]
+    #[ignore = "a long run: the same test with many more random runs"]
+    fn the_search_for_a_run_the_test_asks_the_best_of_never_stops_on_its_limit_on_many_runs() {
+        the_search_never_stops_on_its_limit(12_000);
+    }
+
+    fn the_search_never_stops_on_its_limit(random_runs: u64) {
         let mut asked = 0;
         let mut most = 0;
         let mut check = |block: &Block, heading: bool| {
@@ -1963,7 +1975,7 @@ mod tests {
         // And runs of marks of one to sixteen characters, of punctuation,
         // blanks, escapes and letters, in blocks of every length up to the
         // longest.
-        for case in 0..12_000_u64 {
+        for case in 0..random_runs {
             let mut dice = Dice(case * 104_729 + 7);
             let flags = 1 + dice.below(ASKED_FLAGS);
             let length = [0, 30, 100, 200, 300, ASKED_BYTES][dice.below(6)];
@@ -1972,7 +1984,7 @@ mod tests {
             check(&block, heading);
         }
         println!("{asked} runs, the most ways asked about {most}");
-        assert!(asked > 12_000, "{asked}");
+        assert!(asked > random_runs, "{asked}");
         assert!(most > 0);
     }
 }

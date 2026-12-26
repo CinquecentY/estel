@@ -59,12 +59,16 @@
 //!     stay. The test does not trust the writer: for every run that lost a
 //!     mark it tries each order of that run's own delimiters, each written
 //!     once where its mark starts and once where it ends, put in the line the
-//!     writer wrote in place of what it wrote for the run with every other
-//!     run left as written, through the real reader, with every backslash the
-//!     writer puts in front of a character followed. It fails if one of them
-//!     carries all the run's marks without changing what any other run reads
-//!     as, or if a run needs more orders than it tries (the test never passes
-//!     a loss untried); it does not try orders across runs, and finds the runs
+//!     writer wrote in place of what it wrote for the run, in two settings:
+//!     with every other run left as written, and with every run after it
+//!     written plain (its delimiters taken out, its text and escapes kept),
+//!     which is what the writer sees when it fits the run; through the real
+//!     reader, with every backslash the writer puts in front of a character
+//!     followed. It fails if one of them carries all the run's marks in both
+//!     settings without changing what any earlier run reads as (a mark that
+//!     an order carries only in the first setting is lost on its run by the
+//!     clause above), or if a run needs more orders than it tries (the test
+//!     never passes a loss untried); it does not try orders across runs, and finds the runs
 //!     itself from the block's marks, never from the writer. Where two marks
 //!     of a run cannot both stay, the writer keeps the choice that takes a
 //!     mark from the fewest characters (a tie goes to the strike first, then
@@ -2399,12 +2403,30 @@ struct Asked<'a> {
     check: &'a [Option<u8>],
 }
 
+/// What the orders of the delimiters of a run do.
+#[derive(PartialEq, Eq, Clone, Copy, Debug)]
+enum Carry {
+    /// No order carries the flags.
+    No,
+    /// Some order carries them with every other run as written, and none with
+    /// the runs after this one written plain: they read back only with the
+    /// delimiters of a later run (the clause of difference 11).
+    OnlyWithLater,
+    /// Some order carries them in both settings.
+    Yes,
+}
+
 /// Whether some order of the delimiters of this run alone, each written once
 /// where its mark starts and once where it ends, put in the line the writer
-/// wrote in place of what the writer wrote for this run, with every other run
-/// left as written, reads back with the flags `emit` has on the run and with
-/// no other run read as anything else than the reload of the writer's file.
-fn run_carries(asked: &Asked, emit: &[u8]) -> Result<bool, String> {
+/// wrote in place of what the writer wrote for this run, reads back with the
+/// flags `emit` has on the run and with no earlier run read as anything else
+/// than the reload of the writer's file, in two settings: (i) with every other
+/// run left as written, and (ii) with every run after this one written plain,
+/// its delimiters taken out of the line by the places the oracle keeps and its
+/// text and escapes kept. An order that carries in (i) and not in (ii) is not
+/// a carry: the run's own delimiters do not do it. `Carry::OnlyWithLater` says
+/// that some order carried in (i) and none in both.
+fn run_carries(asked: &Asked, emit: &[u8]) -> Result<Carry, String> {
     let Asked {
         block,
         written,
@@ -2457,6 +2479,16 @@ fn run_carries(asked: &Asked, emit: &[u8]) -> Result<bool, String> {
     let last = run.end - 1;
     let from = written.before[first];
     let to = written.places.get(last + 1).map_or(written.end, |p| p.0);
+    // The line after the run with the runs after it written plain: each
+    // character as the writer wrote it (with its escape), and what stands
+    // between two characters that is not a delimiter, a line's prefix.
+    let mut plain_tail = String::new();
+    for at in run.end..written.places.len() {
+        plain_tail.push_str(&written.line[written.places[at - 1].1..written.before[at]]);
+        let (start, end) = written.places[at];
+        plain_tail.push_str(&written.line[start..end]);
+    }
+    let mut only_with_later = false;
     for mut combo in 0..total {
         let mut order_of: Vec<Option<&Vec<&'static str>>> = vec![None; pieces.len()];
         for (slot, options) in many.iter().zip(&choices) {
@@ -2492,27 +2524,40 @@ fn run_carries(asked: &Asked, emit: &[u8]) -> Result<bool, String> {
             made.push_str(name);
         }
         let line = format!("{}{made}{}", &written.line[..from], &written.line[to..]);
-        let Some(got) = flags_read(block, &line) else {
-            continue;
-        };
+        let plain = format!("{}{made}{plain_tail}", &written.line[..from]);
         let inside = solid_before..solid_before + solid_in;
-        let ok = got.iter().enumerate().all(|(at, flags)| {
-            if inside.contains(&at) {
-                match check[at] {
-                    Some(target) => *flags == target,
-                    // Where nothing is asked of the reader, no flag may
-                    // appear that was not written.
-                    None => *flags & !emit[at] == 0,
+        let carries = |line: &str, later_read: bool| -> bool {
+            let Some(got) = flags_read(block, line) else {
+                return false;
+            };
+            got.iter().enumerate().all(|(at, flags)| {
+                if inside.contains(&at) {
+                    match check[at] {
+                        Some(target) => *flags == target,
+                        // Where nothing is asked of the reader, no flag may
+                        // appear that was not written.
+                        None => *flags & !emit[at] == 0,
+                    }
+                } else if at < inside.start || later_read {
+                    *flags == reload[at]
+                } else {
+                    // A run after this one is written plain.
+                    true
                 }
-            } else {
-                *flags == reload[at]
+            })
+        };
+        if carries(&line, true) {
+            if carries(&plain, false) {
+                return Ok(Carry::Yes);
             }
-        });
-        if ok {
-            return Ok(true);
+            only_with_later = true;
         }
     }
-    Ok(false)
+    Ok(if only_with_later {
+        Carry::OnlyWithLater
+    } else {
+        Carry::No
+    })
 }
 
 /// Whether a reload lost marks where no order of the delimiters of their own
@@ -2573,6 +2618,8 @@ fn inside_a_word_nothing_closes(
     // elsewhere it is one only if the same writer, left to search to the end,
     // does not make it.
     let asked = lost_runs.clone();
+    // Whether some order carried a mark only with the delimiters of a later run.
+    let mut later_runs_needed = false;
     let carried = |run: usize| -> Result<bool, String> {
         if best_is_asked_for(block, &runs[run]) || JUDGING_THE_END.with(Cell::get) {
             return Ok(false);
@@ -2591,8 +2638,10 @@ fn inside_a_word_nothing_closes(
             reload: &got,
             check: &check_all,
         };
-        if run_carries(&ask, &wanted)? {
-            return carried(run);
+        match run_carries(&ask, &wanted)? {
+            Carry::Yes => return carried(run),
+            Carry::OnlyWithLater => later_runs_needed = true,
+            Carry::No => {}
         }
     }
     // Not more than had to be lost: each flag that was lost, put back alone on
@@ -2677,8 +2726,10 @@ fn inside_a_word_nothing_closes(
                 reload: &got,
                 check: &check,
             };
-            if run_carries(&ask, &emit)? {
-                return carried(run);
+            match run_carries(&ask, &emit)? {
+                Carry::Yes => return carried(run),
+                Carry::OnlyWithLater => later_runs_needed = true,
+                Carry::No => {}
             }
             // Where two marks cannot both stay, the one that goes is the one
             // on fewer characters: the flag put back, and a flag kept on a
@@ -2724,8 +2775,10 @@ fn inside_a_word_nothing_closes(
                         reload: &got,
                         check: &check,
                     };
-                    if run_carries(&ask, &swapped)? {
-                        return carried(run);
+                    match run_carries(&ask, &swapped)? {
+                        Carry::Yes => return carried(run),
+                        Carry::OnlyWithLater => later_runs_needed = true,
+                        Carry::No => {}
                     }
                 }
             }
@@ -2734,10 +2787,14 @@ fn inside_a_word_nothing_closes(
     // The loss is excused because the run's own delimiters cannot carry it. It
     // is the new clause of difference 11 when delimiters of several runs
     // together could.
-    match some_order_carries(block, &wanted, &check_all) {
-        Ok(Some(true)) => ACROSS.with(|across| across.set(true)),
-        Ok(None) => NOT_COUNTED.with(|not| not.set(true)),
-        _ => {}
+    if later_runs_needed {
+        ACROSS.with(|across| across.set(true));
+    } else {
+        match some_order_carries(block, &wanted, &check_all) {
+            Ok(Some(true)) => ACROSS.with(|across| across.set(true)),
+            Ok(None) => NOT_COUNTED.with(|not| not.set(true)),
+            _ => {}
+        }
     }
     Ok(true)
 }
@@ -3340,7 +3397,7 @@ fn wide_documents_that_failed_before_stay_fixed() {
 }
 
 /// States of the generator with the keys that type and paste that once failed.
-const FIXED_TYPED_STATES: [u64; 13] = [
+const FIXED_TYPED_STATES: [u64; 14] = [
     12_521_987_249_085_323_589,
     682_119_306_940_301_380,
     590_178_107_814_918_593,
@@ -3354,6 +3411,7 @@ const FIXED_TYPED_STATES: [u64; 13] = [
     15_043_616_247_071_133_168,
     9_422_662_600_290_542_507,
     5_232_526_018_996_900_196,
+    10_970_207_862_361_400_826,
 ];
 
 #[test]
@@ -3848,6 +3906,92 @@ fn the_oracle_asks_the_best_up_to_the_demand_and_only_the_text_beyond_it() {
     let back = back_of(&block);
     let (outcome, _) = judged(&block, &back.blocks[0]);
     outcome.unwrap_or_else(|why| panic!("beyond: {why}"));
+}
+
+/// A mark that reads back only with the delimiters of a later run is lost on
+/// its run (the clause of difference 11), and a loss that the run's own
+/// delimiters carry is still refused, with a marked run after it or not.
+#[test]
+fn a_mark_only_a_later_runs_delimiters_carry_is_excused_and_nothing_wider() {
+    use estel_core::Mark;
+    let (b, i, s) = (MarkFlags::BOLD, MarkFlags::ITALIC, MarkFlags::STRIKE);
+    let make = |kind: BlockKind, text: &str, marks: &[(std::ops::Range<usize>, MarkFlags)]| {
+        let marks = marks
+            .iter()
+            .map(|(range, flags)| Mark {
+                range: range.clone(),
+                flags: *flags,
+            })
+            .collect();
+        Block::created(BlockId(1), kind, text.to_owned(), marks)
+    };
+    let first_line = [
+        (0..1, b),
+        (1..3, b | i),
+        (3..4, i),
+        (4..5, b | i | s),
+        (5..6, i | s),
+    ];
+    let second_line = [(7..9, i), (9..10, b | i)];
+    let both: Vec<_> = first_line.iter().chain(&second_line).cloned().collect();
+    let quote = make(BlockKind::Blockquote, "quoted\noveline", &both);
+    // The writer's reload: the italic of `t` is lost, since only a delimiter of
+    // the second line could carry it.
+    let back = SceneDoc::parse(&written(std::slice::from_ref(&quote))).unwrap();
+    assert_eq!(back.blocks.len(), 1);
+    ACROSS.with(|across| across.set(false));
+    compare(&shape(&quote), &shape(&back.blocks[0])).expect("a loss that needs a later run");
+    assert!(
+        ACROSS.with(Cell::get),
+        "counted as the clause about other runs"
+    );
+    // The same loss with nothing after it is one no order carries, and one
+    // more flag lost on the run, which the run's own delimiters carry, is
+    // refused, with the second line after it or not.
+    let alone = make(BlockKind::Paragraph, "quoted", &first_line);
+    let back_alone = SceneDoc::parse(&written(std::slice::from_ref(&alone))).unwrap();
+    compare(&shape(&alone), &shape(&back_alone.blocks[0])).expect("lost with nothing after it");
+    for (block, back) in [(&alone, &back_alone), (&quote, &back)] {
+        let worse: Vec<Mark> = back.blocks[0]
+            .marks()
+            .iter()
+            .map(|mark| {
+                let flags = if mark.range.start == 4 {
+                    b | i
+                } else {
+                    mark.flags
+                };
+                Mark {
+                    range: mark.range.clone(),
+                    flags,
+                }
+            })
+            .collect();
+        let lost = Block::created(BlockId(1), block.kind(), block.text().to_owned(), worse);
+        let why = compare(&shape(block), &shape(&lost)).expect_err("a carried flag is refused");
+        assert!(why.contains("carries"), "{why}");
+    }
+    // The shapes of the reviewers: the italic of a bold and italic mark
+    // dropped, and the mark next to a soft break dropped, each with a marked
+    // run after it.
+    for (text, marks, lost) in [
+        (
+            "hello world",
+            vec![(0..5, b | i), (6..11, b)],
+            vec![(0..5, b), (6..11, b)],
+        ),
+        (
+            "hello\nworld",
+            vec![(0..5, b), (6..11, i)],
+            vec![(6..11, i)],
+        ),
+        ("hello\nworld", vec![(0..5, b), (6..11, i)], vec![(0..5, b)]),
+    ] {
+        let want = make(BlockKind::Paragraph, text, &marks);
+        let have = make(BlockKind::Paragraph, text, &lost);
+        let why = compare(&shape(&want), &shape(&have)).expect_err("refused");
+        assert!(why.contains("carries"), "{text:?}: {why}");
+    }
 }
 
 /// The oracle still fails a loss that the delimiters of the run itself carry:

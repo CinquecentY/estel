@@ -1455,3 +1455,56 @@ fn a_mark_that_only_the_delimiters_of_another_run_could_carry_is_lost() {
         assert_eq!(back.to_markdown().unwrap(), written, "{text:?}");
     }
 }
+
+/// Five marks on one line whose italic on `t` could be read only with the
+/// delimiters of the line after it: the writer does not write longer
+/// delimiters to force it, writes what carries the other marks, and the text
+/// is whole.
+#[test]
+fn a_mark_that_only_a_later_lines_delimiters_could_carry_is_lost_on_its_run() {
+    // Flags: bold 1, italic 2, strike 4.
+    let marks = [
+        (0..1, 1),
+        (1..3, 3),
+        (3..4, 2),
+        (4..5, 7),
+        (5..6, 6),
+        (7..9, 2),
+        (9..10, 3),
+    ];
+    let quote = block_with_marks(BlockKind::Blockquote, "quoted\noveline", &marks);
+    let file = save(vec![quote]);
+    assert_eq!(file, "> **q*uo***t~~***e****d*~~\n> *ov****e***line\n");
+    let again = SceneDoc::parse(&file).unwrap();
+    assert_eq!(again.blocks.len(), 1);
+    assert_eq!(again.blocks[0].kind(), BlockKind::Blockquote);
+    assert_eq!(again.blocks[0].text(), "quoted\noveline");
+    // The italic of `t` is the loss; every other mark is kept.
+    let kept: Vec<(std::ops::Range<usize>, u8)> = vec![
+        (0..1, 1),
+        (1..3, 3),
+        (4..5, 7),
+        (5..6, 6),
+        (7..9, 2),
+        (9..10, 3),
+    ];
+    let got: Vec<(std::ops::Range<usize>, u8)> = again.blocks[0]
+        .marks()
+        .iter()
+        .map(|mark| {
+            let bits = [
+                (MarkFlags::BOLD, 1),
+                (MarkFlags::ITALIC, 2),
+                (MarkFlags::STRIKE, 4),
+            ]
+            .iter()
+            .filter(|(flag, _)| mark.flags.contains(*flag))
+            .map(|(_, bit)| bit)
+            .sum();
+            (mark.range.clone(), bits)
+        })
+        .collect();
+    assert_eq!(got, kept);
+    // Saved again from what the file reads as, the bytes do not move.
+    assert_eq!(save(again.blocks), file);
+}
