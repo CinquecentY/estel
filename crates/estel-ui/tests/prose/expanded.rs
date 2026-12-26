@@ -1368,6 +1368,32 @@ fn a_marker_typed_before_two_pins_in_a_motion_ends_the_motions_of_the_block() {
     assert_eq!(pins(&page).len(), 4);
 }
 
+#[test]
+fn a_pin_that_is_another_one_by_an_edit_before_the_next_frame_starts_from_rest() {
+    // The key and the edit come before the frame that gives the pins their
+    // motions: the poses the key kept belong to pins that are not at their
+    // places any more, and the pin typed first must not play from the pose
+    // of the one that stood there.
+    let mut page = with_text("a [TODO: one] b [RETCON: two] c\n");
+    key(&mut page, "ctrl-k m");
+    wait(&mut page, 60);
+    assert_eq!(motions(&page), 2);
+    key(&mut page, "ctrl-home");
+    let prose = page
+        .view
+        .read_with(&page.cx, |window, _| window.prose().clone());
+    prose.update(&mut page.cx, |view, cx| {
+        view.toggle_marker_notes(cx);
+        view.type_text("[TODO: new]", cx);
+    });
+    page.cx.run_until_parked();
+    page.frame();
+    assert_eq!(pins(&page).len(), 3);
+    for pin in pins(&page).iter().filter(|pin| pin.state != PinState::Editing) {
+        assert_eq!(pin.reveal, 1.0, "every note is whole when it starts back");
+    }
+}
+
 /// Edits that move blocks, each with the text they start from.
 fn moving_edits() -> Vec<(&'static str, &'static str, Vec<&'static str>)> {
     vec![
