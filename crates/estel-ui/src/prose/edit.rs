@@ -400,6 +400,30 @@ impl ProseView {
             origin,
             ..
         } = event;
+        // A motion belongs to the pin it was started for. The blocks a change
+        // touches may hold other pins now, so their motions end and the pins
+        // show the state the key chose; when the change adds or takes out
+        // blocks, or moves them, the same goes for the whole scene.
+        let same_count = change.removed.len() == change.inserted.len();
+        for (slot, _) in self
+            .page
+            .slots()
+            .iter()
+            .enumerate()
+            .filter(|(_, slot)| slot.doc == *doc)
+        {
+            if same_count {
+                // A change may carry blocks it leaves as they were.
+                for (nth, (was, now)) in change.removed.iter().zip(&change.inserted).enumerate() {
+                    if was != now {
+                        self.motions
+                            .end_blocks(slot, change.at + nth..change.at + nth + 1);
+                    }
+                }
+            } else {
+                self.motions.end_scene(slot);
+            }
+        }
         if *origin != Some(cx.entity_id())
             && let Some(selection) = self.caret.selection
         {

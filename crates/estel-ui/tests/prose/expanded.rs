@@ -438,6 +438,7 @@ fn animating(page: &Page) -> bool {
         .read_with(&page.cx, |window, cx| window.prose().read(cx).animating())
 }
 
+#[track_caller]
 fn near(actual: f32, expected: f32) {
     assert!(
         (actual - expected).abs() < 0.06,
@@ -553,19 +554,48 @@ fn a_press_while_closing_opens_the_note_again_from_the_reveal_it_has() {
 }
 
 #[test]
-fn a_press_while_opening_goes_on_to_the_corner_then_drops_and_dips() {
+fn a_press_while_opening_keeps_the_height_it_has_until_the_note_is_back_then_dips_from_it() {
     let mut page = with_text("one [TODO: first] two\n");
     key(&mut page, "ctrl-k m");
     wait(&mut page, 150);
     near(bar(&page), corner() + 4.0);
+    let roll = (reveal(&page) * 100.0) as u64;
+    assert!(roll > 0 && roll < 100);
     key(&mut page, "ctrl-k m");
-    wait(&mut page, 100);
+    near(bar(&page), corner() + 4.0);
+    wait(&mut page, roll);
+    assert_eq!(lift(&page), 14.0, "the note is not quite back");
+    near(bar(&page), corner() + 4.0);
+    wait(&mut page, 1);
     assert_eq!(lift(&page), 0.0);
-    near(bar(&page), corner());
-    wait(&mut page, 309);
+    assert_eq!(reveal(&page), 0.0);
+    assert!(bar(&page) <= corner() + 4.0, "it dips from where it was");
+    wait(&mut page, 140);
+    near(bar(&page), 10.0);
+    wait(&mut page, 169);
     near(bar(&page), 14.0);
     wait(&mut page, 1);
     assert_eq!(pins(&page)[0].state, PinState::Collapsed);
+}
+
+#[test]
+fn a_press_before_the_note_began_drops_the_row_at_the_press_and_dips_from_the_height_it_has() {
+    let mut page = with_text("one [TODO: first] two\n");
+    key(&mut page, "ctrl-k m");
+    wait(&mut page, 30);
+    assert_eq!(reveal(&page), 0.0);
+    let low = bar(&page);
+    assert!(low > 14.0);
+    key(&mut page, "ctrl-k m");
+    near(bar(&page), low);
+    // The row has nothing to wait for: it is down one frame later.
+    wait(&mut page, 1);
+    assert_eq!(lift(&page), 0.0);
+    wait(&mut page, 139);
+    near(bar(&page), 10.0);
+    wait(&mut page, 170);
+    assert_eq!(pins(&page)[0].state, PinState::Collapsed);
+    assert!(!animating(&page));
 }
 
 #[test]
@@ -1185,4 +1215,142 @@ fn cost_of_a_keystroke_and_of_the_toggle() {
         open <= column && close <= column,
         "the toggle costs more than a column change"
     );
+}
+
+// A motion belongs to its pin ----------------------------------------------------
+
+use super::edit::type_text;
+
+fn motions(page: &Page) -> usize {
+    page.view
+        .read_with(&page.cx, |window, cx| window.prose().read(cx).pin_motions())
+}
+
+/// Every pin on the page is open at rest, and nothing asks for another frame.
+#[track_caller]
+fn all_at_rest(page: &mut Page) {
+    wait(page, 0);
+    assert_eq!(motions(page), 0, "no motion is left");
+    assert!(!animating(page), "no frame is asked for");
+    let all = pins(page);
+    assert!(!all.is_empty());
+    for pin in all {
+        assert_eq!(pin.state, PinState::Open, "{pin:?}");
+        near(
+            pin.bar_height,
+            estel_ui::prose::pins::corner_height(LINE_HEIGHT, 16.5, pin.lift),
+        );
+        assert_eq!(pin.reveal, 1.0);
+    }
+}
+
+#[test]
+fn a_pin_opened_for_editing_in_a_motion_comes_back_at_rest_with_no_motion() {
+    let mut page = with_text("a [TODO: note] b\n");
+    key(&mut page, "ctrl-k m");
+    wait(&mut page, 60);
+    key(&mut page, "right right right");
+    assert!(editing(&page));
+    assert_eq!(
+        motions(&page),
+        0,
+        "the motion ends when the pin opens for editing"
+    );
+    wait(&mut page, 50);
+    key(&mut page, "escape");
+    assert!(!editing(&page));
+    all_at_rest(&mut page);
+}
+
+#[test]
+fn the_other_pins_of_a_block_keep_their_motions_while_one_is_edited() {
+    let mut page = with_text("a [TODO: one] b [RETCON: two] c\n");
+    key(&mut page, "ctrl-k m");
+    wait(&mut page, 60);
+    assert_eq!(motions(&page), 2);
+    key(&mut page, "right right right");
+    assert!(editing(&page));
+    assert_eq!(
+        motions(&page),
+        1,
+        "only the pin being edited lost its motion"
+    );
+}
+
+#[test]
+fn a_marker_typed_before_two_pins_in_a_motion_ends_the_motions_of_the_block() {
+    let mut page = with_text("one [TODO: a] two [RETCON: b]\n\nother [TODO: c] block\n");
+    key(&mut page, "ctrl-k m");
+    wait(&mut page, 60);
+    assert_eq!(motions(&page), 3);
+    key(&mut page, "ctrl-home");
+    type_text(&mut page, "[TODO: new]");
+    // The block's pins end at once; the pin of the other block goes on.
+    assert_eq!(motions(&page), 1);
+    key(&mut page, "ctrl-end");
+    wait(&mut page, 400);
+    all_at_rest(&mut page);
+    assert_eq!(pins(&page).len(), 4);
+}
+
+/// Edits that move blocks, each with the text they start from.
+fn moving_edits() -> Vec<(&'static str, &'static str, Vec<&'static str>)> {
+    vec![
+        // A split above the pins.
+        (
+            "intro words\n\none [TODO: a] two [RETCON: b]\n",
+            "right right enter",
+            vec![],
+        ),
+        // A join above the pins.
+        (
+            "first\n\nsecond\n\none [TODO: a] two\n",
+            "down home backspace",
+            vec![],
+        ),
+        // A marker typed before the pins.
+        (
+            "one [TODO: a] two [RETCON: b]\n",
+            "ctrl-home",
+            vec!["[TODO: x]"],
+        ),
+    ]
+}
+
+#[test]
+fn a_split_a_join_and_a_marker_typed_end_the_motions_and_so_does_their_undo() {
+    for (text, keys, typed) in moving_edits() {
+        // The edit in the middle of a motion.
+        let mut page = with_text(text);
+        key(&mut page, "ctrl-k m");
+        wait(&mut page, 60);
+        key(&mut page, keys);
+        for words in &typed {
+            type_text(&mut page, words);
+        }
+        key(&mut page, "ctrl-end");
+        wait(&mut page, 0);
+        assert!(!animating(&page), "{text:?}: after the edit");
+        // Its undo, in the middle of a motion that started after the edit.
+        let mut page = with_text(text);
+        key(&mut page, keys);
+        for words in &typed {
+            type_text(&mut page, words);
+        }
+        key(&mut page, "ctrl-end");
+        key(&mut page, "ctrl-k m");
+        wait(&mut page, 60);
+        assert!(motions(&page) > 0, "{text:?}: the motion runs");
+        key(&mut page, "ctrl-z");
+        assert_eq!(motions(&page), 0, "{text:?}: after the undo");
+        wait(&mut page, 400);
+        all_at_rest(&mut page);
+        // And its redo.
+        key(&mut page, "ctrl-k m");
+        key(&mut page, "ctrl-k m");
+        wait(&mut page, 60);
+        key(&mut page, "ctrl-y");
+        wait(&mut page, 400);
+        all_at_rest(&mut page);
+    }
 }

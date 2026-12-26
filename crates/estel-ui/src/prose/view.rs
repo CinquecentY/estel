@@ -707,6 +707,8 @@ impl ProseView {
             );
             self.hovered_pin = super::marker_edit::pin_in(&pins, x, y);
         }
+        // A pin open for editing has no motion.
+        super::expand::end_editing_pins(&mut self.motions, &layouts);
         // What has run its course is over before the frame is drawn, so the
         // frame at that moment is the pins at rest.
         self.animating = self.motions.retire(now);
@@ -726,7 +728,7 @@ impl ProseView {
         );
         builder.mark_composition(self.composing_range(session));
         builder.hover(self.hovered_pin);
-        builder.motion(&self.motions, now);
+        builder.motion(&self.motions, now, self.markers_expanded);
         for (slot, top) in visible {
             if !layouts.contains_key(&slot)
                 && let Some(scene) = lay_out_scene(

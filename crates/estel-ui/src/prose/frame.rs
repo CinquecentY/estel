@@ -287,7 +287,7 @@ pub struct FrameBuilder<'a, 'b> {
     frame: FrameRows,
     marks: Marks,
     /// The motions of the pins and the moment of the frame.
-    motions: Option<(&'b PinMotions, Instant)>,
+    motions: Option<(&'b PinMotions, Instant, bool)>,
 }
 
 impl<'a, 'b> FrameBuilder<'a, 'b> {
@@ -303,8 +303,8 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
     }
 
     /// Draws the pins that have a motion as it is at `now`.
-    pub fn motion(&mut self, motions: &'b PinMotions, now: Instant) {
-        self.motions = Some((motions, now));
+    pub fn motion(&mut self, motions: &'b PinMotions, now: Instant, expanded: bool) {
+        self.motions = Some((motions, now, expanded));
     }
 
     /// Shows `selection` as a fill behind its text, and `caret` as a bar, in
@@ -667,22 +667,25 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
                             start: pin.range.start,
                         });
                     let corner = pins::corner_height(row.height, row.size, row.lift);
-                    let moving = self.motions.and_then(|(motions, now)| {
+                    let moving = self.motions.and_then(|(motions, now, _)| {
                         let key = PinKey {
                             scene: slot,
                             block: index,
                             ordinal: at,
+                            who: PinKey::who(pin.kind, &pin.range),
                         };
                         motions
                             .get(&key)
                             .map(|motion| (motion.pose(now), motion.corner))
                     });
-                    // A lifted row's pin is open at rest; a pin with a motion
-                    // is as the motion has it.
+                    // A pin with a motion is as the motion has it; one with
+                    // none is in the state the key chose, which is open at
+                    // rest while the pins are open.
+                    let expanded = self.motions.is_none_or(|(_, _, expanded)| expanded);
                     let shown = match (moving, &pin.note) {
                         (Some(moving), _) => Some(moving),
-                        (None, Some(_)) => Some((Pose::open(corner), corner)),
-                        (None, None) => None,
+                        (None, Some(_)) if expanded => Some((Pose::open(corner), corner)),
+                        (None, _) => None,
                     };
                     let color = if over {
                         brightened(base, pins::HOVER_BRIGHTNESS)

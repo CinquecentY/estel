@@ -58,6 +58,31 @@ impl ProseView {
     }
 }
 
+/// Ends the motion of a pin that is open for editing: it shows its source
+/// and has no motion to play, and when it comes back it is at rest.
+pub(super) fn end_editing_pins(motions: &mut PinMotions, layouts: &HashMap<usize, SceneLayout>) {
+    if motions.is_empty() {
+        return;
+    }
+    for (&slot, scene) in layouts {
+        for (block, placed) in scene.blocks.iter().enumerate() {
+            let mut ordinal = 0;
+            for row in &placed.layout.rows {
+                for pin in row
+                    .pins
+                    .iter()
+                    .filter(|pin| pin.range.start >= row.range.start)
+                {
+                    if !pin.collapsed {
+                        motions.end_pin(slot, block, ordinal);
+                    }
+                    ordinal += 1;
+                }
+            }
+        }
+    }
+}
+
 /// Gives the pins that are on the screen the motion the last key press
 /// asked for, from the pose each had at the press. The pins are the ones
 /// of the layout, which is lifted when the press opened or is closing; a
@@ -99,6 +124,7 @@ pub(super) fn start_motions(
                         scene: slot,
                         block,
                         ordinal: first + nth,
+                        who: PinKey::who(pin.kind, &pin.range),
                     };
                     let corner = corner_height(row.height, row.size, row.lift);
                     let from = press.was.get(&key).copied().unwrap_or(if press.opening {

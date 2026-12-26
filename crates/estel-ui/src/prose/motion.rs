@@ -12,9 +12,14 @@
 //!
 //! | | opening | closing |
 //! | --- | --- | --- |
-//! | row | lifted at the press | drops in one step when the note is back |
-//! | bar and head | 14 px up to 4 px past the corner in 150 ms, back to it by 360 ms | at the corner until the drop, then down to 10 px in 140 ms and up to 14 px by 310 ms after the drop |
+//! | row | lifted at the press | drops in one step when the last note is back |
+//! | bar and head | 14 px up to 4 px past the corner in 150 ms, back to it by 360 ms | stay as they are until the drop, then down to 10 px in 140 ms and up to 14 px by 310 ms after the drop |
 //! | note | unrolls over 240 ms from 60 ms | rolls back in 100 ms |
+//!
+//! The row drops once for the whole page, when the last note of the pins
+//! that close is back, and every closing pin starts its dip then, on one
+//! clock. A pin whose note is back earlier waits where it is; when no pin has
+//! a note to roll back, the row drops at the press.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -46,9 +51,6 @@ pub const DIP_UP: Duration = Duration::from_millis(170);
 /// row drops. The design has them start there; this is the one place to
 /// change it.
 pub const DIP_STARTS_AT_DROP: Duration = Duration::ZERO;
-/// A pin that is not at the corner when it is told to close goes to it in
-/// this long, before the row drops.
-pub const TO_CORNER: Duration = Duration::from_millis(100);
 /// Heights this close are the same height.
 const SAME_HEIGHT: f32 = 0.01;
 
@@ -128,6 +130,9 @@ pub struct PinMotion {
     /// How tall the bar is at the corner of the lifted row, as it was when the
     /// motion began.
     pub corner: f32,
+    /// When the row drops, for a closing pin: the moment the page's last note
+    /// is back, which every closing pin shares.
+    drop: Instant,
 }
 
 impl PinMotion {
@@ -137,15 +142,20 @@ impl PinMotion {
             started,
             opening: true,
             corner,
+            drop: started,
         }
     }
 
+    /// A pin that closes. Alone it drops its row when its own note is back;
+    /// the page puts every closing pin on one drop ([`PinMotions::set_drop`]).
     pub fn closing(from: Pose, started: Instant, corner: f32) -> Self {
+        let note = NOTE_ROLL_BACK.mul_f32(from.reveal.clamp(0.0, WHOLE));
         Self {
             from,
             started,
             opening: false,
             corner,
+            drop: started + note,
         }
     }
 
@@ -153,21 +163,14 @@ impl PinMotion {
         self.from.head_at_corner && (self.from.bar - self.corner).abs() < SAME_HEIGHT
     }
 
-    /// How long after the press the row drops when the pin is closing: when
-    /// the note is back and the bar is at the corner.
+    /// How long its note takes to roll back, for a closing pin.
     fn roll(&self) -> Duration {
-        let note = NOTE_ROLL_BACK.mul_f32(self.from.reveal.clamp(0.0, WHOLE));
-        let bar = if (self.from.bar - self.corner).abs() < SAME_HEIGHT {
-            Duration::ZERO
-        } else {
-            TO_CORNER
-        };
-        note.max(bar)
+        NOTE_ROLL_BACK.mul_f32(self.from.reveal.clamp(0.0, WHOLE))
     }
 
     /// When the row drops, for a closing pin.
     pub fn drop_at(&self) -> Option<Instant> {
-        (!self.opening).then(|| self.started + self.roll())
+        (!self.opening).then_some(self.drop)
     }
 
     /// When the motion is over.
@@ -190,7 +193,7 @@ impl PinMotion {
             };
             self.started + bar.max(note)
         } else {
-            self.started + self.roll() + DIP_STARTS_AT_DROP + DIP_DOWN + DIP_UP
+            self.drop + DIP_STARTS_AT_DROP + DIP_DOWN + DIP_UP
         }
     }
 
@@ -246,25 +249,25 @@ impl PinMotion {
 
     fn closing_pose(&self, t: Duration) -> Pose {
         let (out, back) = (ease_out(), settle());
-        let roll = self.roll();
-        if t < roll {
-            let reveal = if self.from.reveal <= 0.0 {
+        let drop = self.drop.saturating_duration_since(self.started);
+        if t < drop {
+            // The note rolls back; the bar and the head wait where they are.
+            let roll = self.roll();
+            let reveal = if roll.is_zero() {
                 0.0
             } else {
-                self.from.reveal
-                    * (WHOLE - out.sample(share(t, NOTE_ROLL_BACK.mul_f32(self.from.reveal))))
+                self.from.reveal * (WHOLE - out.sample(share(t, roll)))
             };
             return Pose {
-                bar: mix(self.from.bar, self.corner, out.sample(share(t, roll))),
+                bar: self.from.bar,
                 reveal,
                 head_at_corner: self.from.head_at_corner,
             };
         }
-        let after = t - roll;
-        let bar = match after.checked_sub(DIP_STARTS_AT_DROP) {
-            None => self.corner,
+        let bar = match (t - drop).checked_sub(DIP_STARTS_AT_DROP) {
+            None => self.from.bar,
             Some(dip) if dip < DIP_DOWN => {
-                mix(self.corner, DIP_FLOOR, out.sample(share(dip, DIP_DOWN)))
+                mix(self.from.bar, DIP_FLOOR, out.sample(share(dip, DIP_DOWN)))
             }
             Some(dip) => mix(
                 DIP_FLOOR,
@@ -281,12 +284,28 @@ impl PinMotion {
 }
 
 /// A pin of the page: the scene's place on the page, the block's index in the
-/// scene and the pin's order among the markers of the block.
+/// scene, the pin's order among the markers of the block, and what the pin
+/// is (its kind and its place in the block's text). A motion belongs to the pin it was
+/// started for: a pin that is another one now, by an edit that moved the
+/// others along, finds no motion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PinKey {
     pub scene: usize,
     pub block: usize,
     pub ordinal: usize,
+    pub who: u64,
+}
+
+impl PinKey {
+    /// What a pin is, as far as the key tells it from the others of its block:
+    /// its kind and the bytes of the block its marker takes.
+    pub fn who(kind: usize, range: &std::ops::Range<usize>) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        kind.hash(&mut hasher);
+        range.hash(&mut hasher);
+        hasher.finish()
+    }
 }
 
 /// A key press that asked for a motion, until the next layout has the pins to
@@ -330,14 +349,19 @@ impl PinMotions {
     }
 
     /// Sets when the rows drop, when the motions close the pins: the last of
-    /// their own drops, or `press` when there are none.
+    /// their own drops, or `press` when no pin has a note to roll back. Every
+    /// closing pin then has that drop, and starts its dip there.
     pub fn set_drop(&mut self, press: Instant) {
-        self.drop_at = self
+        let drop = self
             .motions
             .values()
             .filter_map(PinMotion::drop_at)
             .max()
-            .or(Some(press));
+            .unwrap_or(press);
+        for motion in self.motions.values_mut().filter(|m| !m.opening) {
+            motion.drop = drop;
+        }
+        self.drop_at = Some(drop);
     }
 
     /// Whether the rows are still lifted by a closing at `now`.
@@ -348,25 +372,47 @@ impl PinMotions {
     /// Forgets what is over at `now`, and gives whether any motion goes on.
     pub fn retire(&mut self, now: Instant) -> bool {
         self.motions.retain(|_, motion| !motion.finished(now));
-        if self.drop_at.is_some_and(|at| now >= at) {
+        if self.motions.is_empty() || self.drop_at.is_some_and(|at| now >= at) {
             self.drop_at = None;
         }
         !self.motions.is_empty() || self.drop_at.is_some()
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.motions.is_empty()
+    /// Ends the motion of the pin at this place, whoever it was started for.
+    pub fn end_pin(&mut self, scene: usize, block: usize, ordinal: usize) {
+        self.motions
+            .retain(|key, _| (key.scene, key.block, key.ordinal) != (scene, block, ordinal));
+        self.forget_drop_when_empty();
+    }
+
+    /// Ends the motions of the pins of the blocks `blocks` of the scene.
+    pub fn end_blocks(&mut self, scene: usize, blocks: std::ops::Range<usize>) {
+        self.motions
+            .retain(|key, _| key.scene != scene || !blocks.contains(&key.block));
+        self.forget_drop_when_empty();
+    }
+
+    /// Ends the motions of every pin of the scene.
+    pub fn end_scene(&mut self, scene: usize) {
+        self.motions.retain(|key, _| key.scene != scene);
+        self.forget_drop_when_empty();
+    }
+
+    fn forget_drop_when_empty(&mut self) {
+        if self.motions.is_empty() {
+            self.drop_at = None;
+        }
     }
 
     /// How many motions are running.
     pub fn len(&self) -> usize {
         self.motions.len()
     }
-}
 
-/// Whether the rows are lifted at `now` for a closing motion: until the drop.
-pub fn lifted_until(motion: &PinMotion, now: Instant) -> bool {
-    motion.drop_at().is_some_and(|at| now < at)
+    /// Whether no motion is running.
+    pub fn is_empty(&self) -> bool {
+        self.motions.is_empty()
+    }
 }
 
 #[cfg(test)]
@@ -431,8 +477,6 @@ mod tests {
         // The note is back at 100 ms, and the row drops then.
         assert_eq!(pose(100).reveal, 0.0);
         assert_eq!(motion.drop_at(), Some(at(start, 100)));
-        assert!(lifted_until(&motion, at(start, 99)));
-        assert!(!lifted_until(&motion, at(start, 100)));
         // Until then the bar stays at the corner.
         for ms in [0, 40, 99] {
             assert_eq!(pose(ms).bar, CORNER);
@@ -463,20 +507,79 @@ mod tests {
     }
 
     #[test]
-    fn closing_during_an_opening_goes_on_to_the_corner_without_overshoot() {
+    fn closing_during_an_opening_keeps_the_height_until_the_drop_and_dips_from_it() {
         let start = Instant::now();
-        // Pressed again 150 ms in, at the peak, 4 px past the corner.
+        // Pressed again 150 ms in, at the peak, 4 px past the corner, with the
+        // note partly unrolled.
         let peak = PinMotion::opening(Pose::closed(), start, CORNER).pose(at(start, 150));
+        assert!(peak.reveal > 0.0 && peak.reveal < 1.0);
         let closing = PinMotion::closing(peak, start, CORNER);
-        let mut last = peak.bar;
-        for ms in 0..=100 {
-            let bar = closing.pose(at(start, ms)).bar;
-            assert!(bar <= last + 0.001 && bar >= CORNER - 0.001, "{bar}");
-            last = bar;
+        let drop = closing.drop_at().expect("a closing pin drops");
+        assert_eq!(
+            drop,
+            start + NOTE_ROLL_BACK.mul_f32(peak.reveal),
+            "the drop waits for the note and for nothing else"
+        );
+        let before = drop.saturating_duration_since(start).as_millis() as u64;
+        for ms in [0, before / 2, before - 1] {
+            assert_eq!(closing.pose(at(start, ms)).bar, peak.bar, "{ms}");
         }
-        assert!(near(closing.pose(at(start, 100)).bar, CORNER));
-        // The row drops at 100 ms (the bar needs its time to reach the corner).
-        assert_eq!(closing.drop_at(), Some(at(start, 100)));
+        // After the drop it dips from that height, not from the corner.
+        assert_eq!(closing.pose(drop).bar, peak.bar);
+        let low = closing.pose(drop + DIP_DOWN);
+        assert!(near(low.bar, DIP_FLOOR), "{low:?}");
+        assert!(near(closing.pose(drop + DIP_DOWN + DIP_UP).bar, REST_BAR));
+    }
+
+    #[test]
+    fn a_close_before_the_note_began_drops_at_the_press() {
+        let start = Instant::now();
+        // 30 ms into an opening the bar is on its way and the note is not out.
+        let early = PinMotion::opening(Pose::closed(), start, CORNER).pose(at(start, 30));
+        assert_eq!(early.reveal, 0.0);
+        assert!(early.bar > REST_BAR);
+        let pressed = at(start, 30);
+        let closing = PinMotion::closing(early, pressed, CORNER);
+        assert_eq!(closing.drop_at(), Some(pressed));
+        assert_eq!(closing.pose(pressed).bar, early.bar);
+        assert!(near(closing.pose(pressed + DIP_DOWN).bar, DIP_FLOOR));
+        assert!(closing.finished(pressed + DIP_DOWN + DIP_UP));
+    }
+
+    #[test]
+    fn closing_pins_share_one_drop_and_one_clock() {
+        let start = Instant::now();
+        let half = Pose {
+            bar: CORNER,
+            reveal: 0.5,
+            head_at_corner: true,
+        };
+        let mut motions = PinMotions::default();
+        let key = |ordinal| PinKey {
+            scene: 0,
+            block: 0,
+            ordinal,
+            who: 0,
+        };
+        motions.insert(
+            key(0),
+            PinMotion::closing(Pose::open(CORNER), start, CORNER),
+        );
+        motions.insert(key(1), PinMotion::closing(half, start, CORNER));
+        motions.set_drop(start);
+        let last = at(start, 100);
+        for ordinal in [0, 1] {
+            let motion = motions.get(&key(ordinal)).expect("a motion");
+            assert_eq!(motion.drop_at(), Some(last));
+            assert_eq!(motion.pose(at(start, 99)).bar, CORNER);
+            assert_eq!(motion.pose(at(start, 99)).reveal.min(0.0), 0.0);
+            assert!(near(motion.pose(at(start, 240)).bar, DIP_FLOOR));
+        }
+        // The one whose note was back at 50 ms waited at the corner.
+        let early = motions.get(&key(1)).expect("a motion");
+        assert_eq!(early.pose(at(start, 60)).bar, CORNER);
+        assert_eq!(early.pose(at(start, 60)).reveal, 0.0);
+        assert!(motions.lifted(at(start, 99)) && !motions.lifted(last));
     }
 
     #[test]
