@@ -128,6 +128,22 @@ pub enum PaintItem {
     },
 }
 
+/// The place the room of the pin next to the one at `x` starts at, on the right
+/// of it or on the left, among the pins of a row.
+fn neighbour(row: &VisualRow, x: f32, right: bool) -> Option<f32> {
+    let others = row
+        .pins
+        .iter()
+        .filter(|pin| pin.collapsed && pin.range.start >= row.range.start)
+        .map(|pin| pin.x)
+        .filter(|other| if right { *other > x } else { *other < x });
+    if right {
+        others.min_by(f32::total_cmp)
+    } else {
+        others.max_by(f32::total_cmp)
+    }
+}
+
 /// The note of an open pin as it is painted.
 #[derive(Clone)]
 pub struct NotePaint {
@@ -138,6 +154,11 @@ pub struct NotePaint {
     pub box_width: f32,
     /// How much of the note shows, from 0 to 1.
     pub reveal: f32,
+    /// Where the room of the pin next on the row starts, to the right of this
+    /// pin, and the one before it, to the left. The note keeps off the heads
+    /// those pins are drawn with, which stand on the device pixels.
+    pub next_left: Option<f32>,
+    pub prev_left: Option<f32>,
 }
 
 /// What a marker is showing as.
@@ -756,6 +777,8 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
                                         lines: note.lines.clone(),
                                         box_width: note.box_width,
                                         reveal: pose.reveal,
+                                        next_left: neighbour(row, pin.x, true).map(|x| left + x),
+                                        prev_left: neighbour(row, pin.x, false).map(|x| left + x),
                                     }
                                 });
                             self.frame.items.push(PaintItem::OpenPin {

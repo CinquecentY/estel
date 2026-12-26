@@ -19,7 +19,7 @@ use estel_workspace::DocId;
 use gpui_kit::{Hsla, ShapedLine, SharedString, TextRun, WindowTextSystem, font, px};
 
 use super::layout::MONO_FONT;
-use super::pins::{BAR_LEFT, BAR_WIDTH, Side};
+use super::pins::{BAR_LEFT, BAR_WIDTH, Side, head_span};
 use super::typography::Typography;
 use super::wrap::{rows_of, text_to_shape};
 
@@ -493,6 +493,41 @@ impl Placed {
         match self.fit {
             Fit::Bare(length) => length,
             _ => text + PAD_NEAR + PAD_FAR,
+        }
+    }
+}
+
+/// Where a note's box stands from the pin's bar as it is drawn: from its left
+/// edge to its right edge. `bar` is the bar in logical pixels, left, top,
+/// right and bottom.
+pub fn box_span(side: Side, bar: [f32; 4], box_width: f32) -> (f32, f32) {
+    match side {
+        Side::Right => (bar[0], bar[0] + box_width),
+        Side::Left => (bar[2] - box_width, bar[2]),
+    }
+}
+
+/// How much of a box is drawn. The room of a note is worked out as if the pins
+/// stood where the text puts them, and they are drawn on the device pixels at
+/// `scale`, so the head of the pin on the row a box runs towards can stand a
+/// part of a pixel in it. What is drawn of the box stops at that head: at the
+/// head of the pin next on the right, whose room starts at `next_left`, for a
+/// box on the right, and at the head of the pin before, for one on the left.
+pub fn reach(
+    side: Side,
+    (left, right): (f32, f32),
+    next_left: Option<f32>,
+    prev_left: Option<f32>,
+    scale: f32,
+) -> (f32, f32) {
+    match side {
+        Side::Right => {
+            let stop = next_left.map_or(right, |next| head_span(next, scale).0);
+            (left, right.min(stop.max(left)))
+        }
+        Side::Left => {
+            let stop = prev_left.map_or(left, |prev| head_span(prev, scale).1);
+            (left.max(stop.min(right)), right)
         }
     }
 }

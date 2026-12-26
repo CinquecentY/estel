@@ -222,6 +222,16 @@ pub fn bar_device_pixels(scale: f32) -> f32 {
     (BAR_WIDTH * scale).floor().max(FULL)
 }
 
+/// Where the head of the pin whose room starts at `left` is drawn, from its
+/// left edge to its right edge, at display scale `scale`. The head stands on
+/// the bar as it lies on the device pixels, so it is not where the room's
+/// numbers put it: up to two thirds of a pixel off.
+pub fn head_span(left: f32, scale: f32) -> (f32, f32) {
+    let left_device = ((left + BAR_LEFT) * scale).round();
+    let centre = (left_device + bar_device_pixels(scale) / 2.0) / scale;
+    (centre - HEAD_DIAMETER / 2.0, centre + HEAD_DIAMETER / 2.0)
+}
+
 /// Where the pin is drawn. `left` is where its room starts in the pane, `top`
 /// and `height` the row's line box and `size` the text size of the row; the
 /// bar's bottom stands where the design has it: half the room of the line above

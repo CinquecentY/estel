@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 
 use super::frame::{NotePaint, PaintItem, Strike};
-use super::notes::{FIRST_LINE_DROP, NOTE_LINE, PAD_FAR, PAD_NEAR};
+use super::notes::{self, FIRST_LINE_DROP, NOTE_LINE, PAD_FAR, PAD_NEAR};
 use super::pins::{self, Side};
 use super::typography::Typography;
 use super::view::ProseView;
@@ -115,21 +115,21 @@ fn paint_note(
     side: Side,
     note: &NotePaint,
     line_color: Hsla,
+    origin: f32,
 ) {
-    let width = note.box_width * note.reveal.clamp(0.0, WHOLE);
-    let (box_left, box_right) = match side {
-        Side::Right => {
-            let left = shape.shape.bar_logical[0];
-            (left, left + note.box_width)
-        }
-        Side::Left => {
-            let right = shape.shape.bar_logical[2];
-            (right - note.box_width, right)
-        }
-    };
+    let scale = window.scale_factor();
+    let (box_left, box_right) = notes::box_span(side, shape.shape.bar_logical, note.box_width);
+    let (reach_left, reach_right) = notes::reach(
+        side,
+        (box_left, box_right),
+        note.next_left.map(|next| origin + next),
+        note.prev_left.map(|prev| origin + prev),
+        scale,
+    );
+    let width = (reach_right - reach_left) * note.reveal.clamp(0.0, WHOLE);
     let (from, to) = match side {
-        Side::Right => (box_left, box_left + width),
-        Side::Left => (box_right - width, box_right),
+        Side::Right => (reach_left, reach_left + width),
+        Side::Left => (reach_right - width, reach_right),
     };
     let top = shape.hairline_top;
     window.paint_quad(fill(
@@ -426,7 +426,15 @@ impl Element for ProseCanvasElement {
                             *head_at_corner,
                         );
                         if let Some(note) = note {
-                            paint_note(window, cx, &shape, *side, note, *line);
+                            paint_note(
+                                window,
+                                cx,
+                                &shape,
+                                *side,
+                                note,
+                                *line,
+                                f32::from(bounds.origin.x),
+                            );
                         }
                         paint_pin(window, &shape.shape, *color);
                     }

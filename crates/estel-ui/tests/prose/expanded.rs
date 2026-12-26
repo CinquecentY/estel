@@ -1465,7 +1465,10 @@ fn a_pin_that_is_another_one_by_an_edit_before_the_next_frame_starts_from_rest()
     page.cx.run_until_parked();
     page.frame();
     assert_eq!(pins(&page).len(), 3);
-    for pin in pins(&page).iter().filter(|pin| pin.state != PinState::Editing) {
+    for pin in pins(&page)
+        .iter()
+        .filter(|pin| pin.state != PinState::Editing)
+    {
         assert_eq!(pin.reveal, 1.0, "every note is whole when it starts back");
     }
 }
@@ -2047,4 +2050,134 @@ fn on_a_page_shorter_than_the_pane_a_row_that_changes_its_lift_moves_by_it() {
     assert!((text_y(&page, "first line") - first).abs() < 0.5);
     keeps(&page, "line 1 ", row, "back");
     keeps(&page, "last line", last, "back");
+}
+
+// A note never reaches the head of a pin it shares a row with ------------------------
+
+/// What one open pin of the frame paints on the row: its bar and its head,
+/// each from where to where, and what is drawn of its note's box.
+struct Drawn {
+    top: f32,
+    bar_span: (f32, f32),
+    head_span: (f32, f32),
+    box_span: (f32, f32),
+    side: Side,
+}
+
+fn drawn(page: &Page, scale: f32) -> Vec<Drawn> {
+    items(page)
+        .iter()
+        .filter_map(|item| match item {
+            PaintItem::OpenPin {
+                left,
+                top,
+                height,
+                size,
+                side,
+                corner,
+                bar_height,
+                head_at_corner,
+                note,
+                ..
+            } => {
+                let shape = estel_ui::prose::pins::open_pin_shape(
+                    *left,
+                    *top,
+                    *height,
+                    *size,
+                    scale,
+                    *side,
+                    *corner,
+                    *bar_height,
+                    *head_at_corner,
+                );
+                let note = note.as_ref()?;
+                let whole = estel_ui::prose::notes::box_span(
+                    *side,
+                    shape.shape.bar_logical,
+                    note.box_width,
+                );
+                let (x, _, radius) = shape.shape.head;
+                Some(Drawn {
+                    top: *top,
+                    bar_span: (shape.shape.bar_logical[0], shape.shape.bar_logical[2]),
+                    head_span: (x - radius, x + radius),
+                    box_span: estel_ui::prose::notes::reach(
+                        *side,
+                        whole,
+                        note.next_left,
+                        note.prev_left,
+                        scale,
+                    ),
+                    side: *side,
+                })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Rows of pins that stand close together, the notes of some of them wrapped,
+/// with no room, or on the left.
+fn crowded_rows() -> Vec<String> {
+    let long = "This note is written long enough that it cannot fit on a single line \
+                of the column but is well within two lines of the room there is";
+    vec![
+        "Aa [TODO: first one note one two three] bb [RETCON: second one note one two three] \
+         cc [TODO: third one note one two] dd."
+            .to_owned(),
+        "The first [TODO: first note is a fairly long note for the first pin on the row \
+         here] and [RETCON: second note is also a rather long note for the second pin] then."
+            .to_owned(),
+        "[TODO: no room to the right at all][RETCON: and none here either]".to_owned(),
+        "Plain [TODO] and [RETCON:] and [TODO:   ] forms.".to_owned(),
+        format!("x [TODO: a] y [RETCON: {long}] z [TODO: {long}] end"),
+        "> A quote with [RETCON: quote note here] and [TODO: another note here] pins.".to_owned(),
+        "- A list [TODO: item note here that goes on] and [RETCON: b] pin inside it.".to_owned(),
+        format!("{}[TODO: fits only left side] tail", "x ".repeat(43)),
+        format!(
+            "{}[TODO: a] {}[RETCON: aaaaaaaaaaaaaaaaaa] tail",
+            "x ".repeat(14),
+            "x ".repeat(28)
+        ),
+        format!("Before [TODO: {}] and [RETCON: v] after.", "V".repeat(135)),
+    ]
+}
+
+#[test]
+fn a_note_does_not_enter_the_head_or_the_bar_of_the_pin_it_shares_a_row_with_at_any_scale() {
+    let text = crowded_rows().join("\n\n");
+    for scale in [1.0_f32, 1.25, 1.5, 1.75, 2.0] {
+        for width in [900.0_f32, 900.37, 901.11, 1536.0] {
+            let mut page = with_text(&text);
+            at_scale(&mut page, scale);
+            page.resize(width, 3000.0);
+            open_now(&mut page);
+            let all = drawn(&page, scale);
+            assert!(all.len() > 20, "the pins are on the page: {}", all.len());
+            let at = format!("scale {scale}, width {width}");
+            for a in &all {
+                for b in all.iter().filter(|b| b.top == a.top) {
+                    if a.head_span.0 < b.head_span.0 && a.side == Side::Right {
+                        assert!(
+                            a.box_span.1 <= b.head_span.0 + 0.001,
+                            "{at}: {:?} against the head {:?}",
+                            a.box_span,
+                            b.head_span
+                        );
+                        assert!(a.box_span.1 <= b.bar_span.0 + 0.001, "{at}");
+                    }
+                    if b.head_span.0 < a.head_span.0 && a.side == Side::Left {
+                        assert!(
+                            a.box_span.0 >= b.head_span.1 - 0.001,
+                            "{at}: {:?} against the head {:?}",
+                            a.box_span,
+                            b.head_span
+                        );
+                        assert!(a.box_span.0 >= b.bar_span.1 - 0.001, "{at}");
+                    }
+                }
+            }
+        }
+    }
 }
