@@ -35,19 +35,17 @@
 //!     indented first line, which goes on with the item before it when the
 //!     indent that line holds in the file reaches the column where the item's
 //!     text starts (two after `- `, the width of the number and `. ` after a
-//!     number; a tab counts as four). A paragraph written as it was read
-//!     (never edited, or edited back to what it was) whose source line starts
-//!     with two or more spaces or a tab, directly after edited source text
-//!     that holds a list-opening line or after another such paragraph, may
-//!     read back as part of that source text; bytes stable, every non-blank
-//!     character kept. An indented block written as it was read (a paragraph,
-//!     heading, quote or scene break; never edited, or edited back to what it
-//!     was) directly after a list item or after another such block, with
-//!     nothing but empty blocks between, goes on with that item when the
-//!     indent its source line holds in the file reaches the column where the
-//!     item's text starts (two after `- `, the width of the number and `. `
-//!     after a number; a tab counts as four): the item, that block, a further
-//!     block indented alike and the items after them in the list may then read
+//!     number; a tab counts as four). An indented block written as it was read
+//!     (a paragraph, heading, quote or scene break; never edited, or edited
+//!     back to what it was) goes on with a list item that is still open before
+//!     it in the file when the indent its source line holds in the file reaches
+//!     the column where that item's text starts (two after `- `, the width of
+//!     the number and `. ` after a number; a tab counts as four). The item is
+//!     still open directly after the item itself, after list-shaped source
+//!     text (source text with a list item in it, or with an indented first
+//!     line that goes on with the item; edited or as read) and after another
+//!     block that goes on with it, with nothing but empty blocks between. The
+//!     item, those blocks and the items after them in the list may then read
 //!     back as one block of source text, where this entry already lets list
 //!     items next to list-shaped source text do so; bytes stable, every
 //!     non-blank character kept. A block with less indent (one space, or two
@@ -61,10 +59,11 @@
 //!     block's own state (the same block as the file gave it, with the same
 //!     kind, words and marks) and by the file: the first by the indent the
 //!     file holds for the block, the second by the reader finding a link in the
-//!     block's bytes; never by what the writer wrote for the block alone. A
+//!     block's bytes; never by what the writer wrote for the block. A
 //!     paragraph, heading, quote or scene break the writer typed or edited,
-//!     and a list item, never falls under either (the writer gives a typed or edited bracketed
-//!     word a backslash where a definition would make it a link). Source
+//!     and a list item, never falls under either (the writer gives a typed or
+//!     edited bracketed word a backslash where a definition would make it a
+//!     link). Source
 //!     blocks of link reference definitions that stand together read back as
 //!     one block, as they do in any file. Only such a run of blocks, never a
 //!     heading, paragraph, quote, scene break or other source text, and what
@@ -1645,12 +1644,19 @@ fn source_column(source: &str) -> Option<usize> {
     Some(least + if digits == 0 { 1 } else { digits + 1 } + 1)
 }
 
-/// The column at which the text of the list the last item of `flat` is in
-/// starts: after `- `, or after the number and `. ` of the item of the first
-/// level that opens the nesting. A paragraph indented at least that far goes on
-/// with the list.
-fn item_text_column(flat: &[Item]) -> usize {
-    flat.iter().rev().find_map(item_column).unwrap_or(2)
+/// The column where the text starts of the list item that is open after
+/// source text, `open` being the column before it: that of the list the source
+/// opens, or the same one when the first line goes on with the item that was
+/// open, and none when it does neither.
+fn open_after(source: &str, open: Option<usize>) -> Option<usize> {
+    source_column(source).or_else(|| {
+        let column = open?;
+        source
+            .lines()
+            .next()
+            .is_some_and(|line| indent_reaches(line, column))
+            .then_some(column)
+    })
 }
 
 /// The blocks a reload must give for `blocks`, which were read as `read`:
@@ -1659,6 +1665,12 @@ fn item_text_column(flat: &[Item]) -> usize {
 /// as the reader finds them, with two lists of one kind that have only an
 /// empty block between them as one.
 fn expected(blocks: &[Block], read: &[Block]) -> Vec<Item> {
+    expected_marking(blocks, read, &mut Vec::new())
+}
+
+/// As `expected`, saying too which of the blocks went on with an open list
+/// item, by their places in `blocks`.
+fn expected_marking(blocks: &[Block], read: &[Block], went_on: &mut Vec<usize>) -> Vec<Item> {
     let mut flat: Vec<Item> = Vec::new();
     // Whether some source text of the file holds a link reference definition.
     // (Source text is written with a blank line where it would read as two
@@ -1678,12 +1690,15 @@ fn expected(blocks: &[Block], read: &[Block]) -> Vec<Item> {
             > 0);
     // Whether an empty block that is not written stands after the last item.
     let mut gap = false;
-    // Where in `flat` the last source text stands that was edited and has a
-    // line that opens a list.
-    let mut edited_list_source: Option<usize> = None;
-    // Where in `flat` the last paragraph stands that is written as it was read,
-    // indented, after a list item or list source.
-    let mut indented_paragraph: Option<usize> = None;
+    // The column where the text starts of the list item that is still open
+    // before the block at hand, if one is: directly after the item, after
+    // list-shaped source text and after a block that went on with it, with
+    // nothing but empty blocks between.
+    let mut open: Option<usize> = None;
+    // The kind and number of the last item of the list at the first level, as
+    // the writer numbers it: the items of a numbered list are written one after
+    // another, whatever number they were given.
+    let mut numbered: Option<(bool, u64)> = None;
     for (at, block) in blocks.iter().enumerate() {
         let last_is_item = matches!(
             flat.last(),
@@ -1716,39 +1731,35 @@ fn expected(blocks: &[Block], read: &[Block]) -> Vec<Item> {
         if block.kind() != BlockKind::RawPassthrough {
             // A paragraph, heading, quote or scene break that still is what
             // the file gave (never edited, or edited back to what it was) is
-            // written with the bytes of its source, and a source line that
-            // starts with two spaces or a tab, directly after edited source
-            // text with a list-opening line, or one that reaches the column
-            // where the text of the item before it starts, may read back as
-            // part of that text (difference 10). The indent is read from the
-            // bytes the file holds for the block, and only for a block in
-            // that state: a typed or changed block never falls under it.
-            let after_list_source = edited_list_source == flat.len().checked_sub(1)
-                && edited_list_source.is_some()
-                || indented_paragraph == flat.len().checked_sub(1) && indented_paragraph.is_some();
-            let indented = if matches!(
-                block.kind(),
-                BlockKind::Paragraph
-                    | BlockKind::Heading(_)
-                    | BlockKind::Blockquote
-                    | BlockKind::SceneDivider
-            ) && (after_list_source || last_is_item)
-                && is_as_read(read, block)
-            {
-                file_chunk(blocks, at).filter(|(_, chunk, _)| {
-                    (after_list_source && (chunk.starts_with("  ") || chunk.starts_with('\t')))
-                        || (last_is_item && indent_reaches(chunk, item_text_column(&flat)))
-                })
-            } else {
-                None
+            // written with the bytes of its source. When the indent its line
+            // holds in the file reaches the column where the text of the list
+            // item that is still open before it starts, it goes on with that
+            // item and may read back as part of source text (difference 10).
+            // The indent is read from the bytes the file holds for the block,
+            // and only for a block in that state: a typed or changed block
+            // never falls under it.
+            let indented = match open {
+                Some(column)
+                    if matches!(
+                        block.kind(),
+                        BlockKind::Paragraph
+                            | BlockKind::Heading(_)
+                            | BlockKind::Blockquote
+                            | BlockKind::SceneDivider
+                    ) && is_as_read(read, block) =>
+                {
+                    file_chunk(blocks, at).filter(|(_, chunk, _)| indent_reaches(chunk, column))
+                }
+                _ => None,
             };
             if let Some((_, chunk, _)) = indented {
-                // After a list item that is the item going on.
+                // The item stays open: the block went on with it.
+                went_on.push(at);
+                numbered = None;
                 flat.push(Item::Source {
                     text: chunk.trim_matches('\n').to_owned(),
                     closes: false,
                 });
-                indented_paragraph = Some(flat.len() - 1);
                 continue;
             }
             if defined
@@ -1771,9 +1782,37 @@ fn expected(blocks: &[Block], read: &[Block]) -> Vec<Item> {
                         .to_owned(),
                     closes: false,
                 });
+                open = None;
+                numbered = None;
                 continue;
             }
-            flat.push(Item::Exact(shape(block)));
+            let shape = shape(block);
+            // An item opens its list, in the column that its number as the
+            // writer numbers it gives; any other block ends it.
+            match shape.kind {
+                BlockKind::ListItem {
+                    ordered,
+                    index,
+                    depth: 0,
+                } => {
+                    let number = match numbered {
+                        Some((was_ordered, last)) if was_ordered == ordered => last + 1,
+                        _ => index,
+                    };
+                    numbered = Some((ordered, number));
+                    open = Some(if ordered {
+                        number.to_string().len() + 2
+                    } else {
+                        2
+                    });
+                }
+                BlockKind::ListItem { .. } => {}
+                _ => {
+                    numbered = None;
+                    open = None;
+                }
+            }
+            flat.push(Item::Exact(shape));
             continue;
         }
         if block.rev() != 0 {
@@ -1787,14 +1826,16 @@ fn expected(blocks: &[Block], read: &[Block]) -> Vec<Item> {
             if closes {
                 used(7);
             }
-            let list_opening = source.lines().any(starts_a_list);
+            open = open_after(&source, open);
+            numbered = None;
             flat.push(Item::Source {
                 text: source,
                 closes,
             });
-            edited_list_source = list_opening.then(|| flat.len() - 1);
         } else {
             let source = block.text().trim_matches('\n');
+            open = open_after(source, open);
+            numbered = None;
             if source.lines().next().is_some_and(starts_a_list) {
                 // What a list reads as depends on the list before it.
                 flat.push(Item::Source {
@@ -4083,7 +4124,14 @@ fn marker_documents_that_failed_before_stay_fixed() {
 
 /// States of the generator with indented headings, quotes and scene breaks
 /// that once failed.
-const FIXED_INDENTED_STATES: [u64; 2] = [12_825_612_510_375_685_350, 13_898_132_569_911_185_926];
+const FIXED_INDENTED_STATES: [u64; 6] = [
+    12_825_612_510_375_685_350,
+    13_898_132_569_911_185_926,
+    5_408_050_126_418_092_570,
+    9_138_946_503_668_396_978,
+    13_207_477_055_587_996_566,
+    8_159_409_184_902_537_403,
+];
 
 #[test]
 fn indented_documents_that_failed_before_stay_fixed() {
@@ -4286,9 +4334,15 @@ fn an_indented_paragraph_after_edited_list_source_is_excused_and_nothing_wider()
         indented.clone(),
         edited_source("| a | b |\n|---|---|\n| 1 | 2 |"),
     );
-    // Source text that was not edited.
+    // Source text that was not edited holds the same list-opening line, and
+    // the paragraph goes on with it as well.
     assert_eq!(plain.rev(), 0);
-    refused(indented.clone(), plain);
+    let blocks = [plain.clone(), indented.clone()];
+    assert!(second_is_source(&blocks));
+    let file = written(&blocks);
+    let back = SceneDoc::parse(&file).unwrap().blocks;
+    assert_eq!(back.len(), 1, "{file:?}");
+    assert!(reads_back(&blocks, &read_blocks, &back).is_ok(), "{file:?}");
     // One space is not an indent that goes on with a list.
     refused(one_space, edited_source(list_source));
     // A typed paragraph that starts with blanks is not what the file gave,
@@ -4579,6 +4633,371 @@ fn an_indented_heading_quote_or_break_after_a_list_item_goes_on_by_columns() {
         expected(&[item(false, 0), one.clone()], &[one]).get(1),
         Some(Item::Exact(_))
     ));
+}
+
+// Every short run of blocks against the reader ------------------------------
+
+/// The kinds of block that can be written with a few spaces before them and
+/// still be read as what they are.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shaped {
+    Paragraph,
+    Heading,
+    Quote,
+    Break,
+}
+
+/// What became of a block since the file gave it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum State {
+    AsRead,
+    EditedBack,
+    Changed,
+}
+
+/// One letter of the alphabet of runs of blocks that is tried against the
+/// reader.
+#[derive(Clone, Copy, Debug)]
+enum Letter {
+    /// A list item the writer typed.
+    Item { ordered: bool, index: u64 },
+    /// Source text with a list-opening line, as read or edited.
+    RawOpening { read: bool, ordered: bool },
+    /// Source text with an indented first line, as read or edited.
+    RawIndented { read: bool, indent: &'static str },
+    /// A block that the reader takes for what it is with `spaces` before it.
+    Indented {
+        shaped: Shaped,
+        spaces: usize,
+        state: State,
+    },
+    /// A paragraph with no indent, as read or typed.
+    Plain { read: bool },
+    /// An empty block.
+    Empty,
+}
+
+/// The block of a letter at place `pos` of a run, and the block as the file
+/// gave it, when it was read from one.
+fn built(letter: Letter, pos: usize) -> (Block, Option<Block>) {
+    let id = BlockId(8_000 + pos as u64);
+    let parsed = |file: &str| {
+        let mut block = SceneDoc::parse(file).unwrap().blocks.remove(0);
+        block.id = id;
+        block
+    };
+    let created = |kind: BlockKind, text: String| Block::created(id, kind, text, Vec::new());
+    let opening = |ordered: bool| if ordered { "1. " } else { "- " };
+    match letter {
+        Letter::Item { ordered, index } => (
+            created(
+                BlockKind::ListItem {
+                    ordered,
+                    index,
+                    depth: 0,
+                },
+                format!("item{pos}"),
+            ),
+            None,
+        ),
+        Letter::RawOpening {
+            read: true,
+            ordered,
+        } => {
+            let block = parsed(&format!("\n{}a{pos}\n\n\tb\n", opening(ordered)));
+            assert_eq!(block.kind(), BlockKind::RawPassthrough);
+            (block.clone(), Some(block))
+        }
+        Letter::RawOpening {
+            read: false,
+            ordered,
+        } => (
+            created(
+                BlockKind::RawPassthrough,
+                format!("{}z{pos}", opening(ordered)),
+            ),
+            None,
+        ),
+        Letter::RawIndented { read: true, indent } => {
+            let block = parsed(&format!("\n{indent}t{pos}\n"));
+            assert_eq!(block.kind(), BlockKind::RawPassthrough);
+            (block.clone(), Some(block))
+        }
+        Letter::RawIndented {
+            read: false,
+            indent,
+        } => (
+            created(BlockKind::RawPassthrough, format!("{indent}t{pos}")),
+            None,
+        ),
+        Letter::Indented {
+            shaped,
+            spaces,
+            state,
+        } => {
+            let indent = " ".repeat(spaces);
+            let line = match shaped {
+                Shaped::Paragraph => format!("{indent}p{pos}"),
+                Shaped::Heading => format!("{indent}## h{pos}"),
+                Shaped::Quote => format!("{indent}> q{pos}"),
+                // Each break is written differently, so that the one that
+                // read back as part of source text can be told.
+                Shaped::Break => format!("{indent}{}", ["---", "***", "___", "* * *"][pos % 4]),
+            };
+            let read = parsed(&format!("\n{line}\n"));
+            let block = match state {
+                State::AsRead => read.clone(),
+                State::EditedBack => {
+                    let mut block = read.clone();
+                    block.set_text("changed", Vec::new());
+                    block.set_text(read.text(), read.marks().to_vec());
+                    block
+                }
+                State::Changed if shaped == Shaped::Break => {
+                    created(BlockKind::SceneDivider, String::new())
+                }
+                State::Changed => {
+                    let mut block = read.clone();
+                    // Changed, and still starting with the blanks it had.
+                    block.set_text(format!("{indent}c{pos}"), Vec::new());
+                    block
+                }
+            };
+            (block, Some(read))
+        }
+        Letter::Plain { read: true } => {
+            let block = parsed(&format!("\np{pos}\n"));
+            (block.clone(), Some(block))
+        }
+        Letter::Plain { read: false } => (created(BlockKind::Paragraph, format!("t{pos}")), None),
+        Letter::Empty => (created(BlockKind::Paragraph, String::new()), None),
+    }
+}
+
+/// What the model and the reader say of one run of blocks: `Err` when they
+/// disagree. The model must allow what the reader gives, and it must excuse an
+/// indented block exactly when the reader takes it into source text.
+fn run_agrees(run: &[Letter]) -> Result<usize, String> {
+    let made: Vec<(Block, Option<Block>)> = run
+        .iter()
+        .enumerate()
+        .map(|(pos, letter)| built(*letter, pos))
+        .collect();
+    let blocks: Vec<Block> = made.iter().map(|(block, _)| block.clone()).collect();
+    let read: Vec<Block> = made.iter().filter_map(|(_, read)| read.clone()).collect();
+    let file = written(&blocks);
+    let back = SceneDoc::parse(&file)
+        .map_err(|why| format!("the file is not read: {why}"))?
+        .blocks;
+    reads_back(&blocks, &read, &back)
+        .map_err(|why| format!("the model refuses what the reader gives: {why}"))?;
+    let mut went_on = Vec::new();
+    expected_marking(&blocks, &read, &mut went_on);
+    let mut merged_blocks = 0;
+    for (at, letter) in run.iter().enumerate() {
+        let Letter::Indented { state, .. } = letter else {
+            continue;
+        };
+        let Some((_, chunk, _)) = file_chunk(&blocks, at) else {
+            continue;
+        };
+        let merged = back.iter().any(|block| {
+            block.kind() == BlockKind::RawPassthrough && block.text().contains(chunk.trim())
+        });
+        let said = went_on.contains(&at);
+        if said != merged {
+            return Err(format!(
+                "block {at} ({state:?}): the model says {said}, the reader {merged}"
+            ));
+        }
+        merged_blocks += usize::from(merged);
+    }
+    Ok(merged_blocks)
+}
+
+/// Every run of up to `depth` letters of `alphabet`.
+fn letter_runs(
+    alphabet: &[Letter],
+    depth: usize,
+    run: &mut Vec<Letter>,
+    each: &mut dyn FnMut(&[Letter]),
+) {
+    if !run.is_empty() {
+        each(run);
+    }
+    if run.len() == depth {
+        return;
+    }
+    for letter in alphabet {
+        run.push(*letter);
+        letter_runs(alphabet, depth, run, each);
+        run.pop();
+    }
+}
+
+/// The letters: every kind, indent and state.
+fn full_alphabet() -> Vec<Letter> {
+    let mut letters = vec![
+        Letter::Item {
+            ordered: false,
+            index: 0,
+        },
+        Letter::Item {
+            ordered: true,
+            index: 1,
+        },
+        Letter::Item {
+            ordered: true,
+            index: 10,
+        },
+    ];
+    for read in [true, false] {
+        for ordered in [false, true] {
+            letters.push(Letter::RawOpening { read, ordered });
+        }
+    }
+    for indent in ["\t", "    "] {
+        letters.push(Letter::RawIndented { read: true, indent });
+    }
+    for indent in ["\t", "  ", "   ", "    "] {
+        letters.push(Letter::RawIndented {
+            read: false,
+            indent,
+        });
+    }
+    for shaped in [
+        Shaped::Paragraph,
+        Shaped::Heading,
+        Shaped::Quote,
+        Shaped::Break,
+    ] {
+        for spaces in 1..=3 {
+            for state in [State::AsRead, State::EditedBack, State::Changed] {
+                letters.push(Letter::Indented {
+                    shaped,
+                    spaces,
+                    state,
+                });
+            }
+        }
+    }
+    letters.push(Letter::Plain { read: true });
+    letters.push(Letter::Plain { read: false });
+    letters.push(Letter::Empty);
+    letters
+}
+
+/// The letters of the runs of three: one or two of each class.
+fn medium_alphabet(full: &[Letter]) -> Vec<Letter> {
+    full.iter()
+        .copied()
+        .filter(|letter| match letter {
+            Letter::Item { .. } | Letter::Empty => true,
+            Letter::Plain { read } => !read,
+            Letter::RawOpening { read, ordered } => !(*read && *ordered),
+            Letter::RawIndented { read, indent } => match *indent {
+                "\t" => true,
+                "  " => !read,
+                _ => false,
+            },
+            Letter::Indented {
+                shaped,
+                spaces,
+                state,
+            } => match state {
+                State::AsRead => {
+                    matches!(
+                        (shaped, spaces),
+                        (Shaped::Paragraph | Shaped::Quote, 2)
+                            | (Shaped::Heading | Shaped::Break, 3)
+                    )
+                }
+                State::EditedBack => *shaped == Shaped::Paragraph && *spaces == 2,
+                State::Changed => *shaped == Shaped::Heading && *spaces == 2,
+            },
+        })
+        .collect()
+}
+
+/// The letters of the runs of four: one of each class that can open, go on
+/// or end a list.
+fn short_alphabet(full: &[Letter]) -> Vec<Letter> {
+    medium_alphabet(full)
+        .into_iter()
+        .filter(|letter| match letter {
+            Letter::Item { ordered, index } => !*ordered || *index == 1,
+            Letter::RawOpening { read, ordered } => !*read && !*ordered,
+            Letter::RawIndented { read, indent } => !*read && *indent == "\t",
+            Letter::Indented { shaped, state, .. } => {
+                *state == State::AsRead && *shaped != Shaped::Quote
+            }
+            Letter::Plain { .. } | Letter::Empty => true,
+        })
+        .collect()
+}
+
+fn run_name(run: &[Letter]) -> String {
+    run.iter()
+        .map(|letter| format!("{letter:?}"))
+        .collect::<Vec<_>>()
+        .join(" / ")
+}
+
+/// The model's answer ("this block may read back as part of source text") is
+/// the reader's, for every run of up to four blocks of the alphabet above:
+/// every letter up to two blocks, a medium alphabet to three, the short one to
+/// four. The one rule the model holds for them is the reader's: a block whose
+/// indent reaches the column where the text of a list item that is still open
+/// starts goes on with it.
+#[test]
+fn the_model_and_the_reader_agree_on_every_short_run_of_blocks() {
+    let full = full_alphabet();
+    let (medium, short) = (medium_alphabet(&full), short_alphabet(&full));
+    // `ESTEL_ENUMERATE_ALL=1` tries the whole alphabet to the longer runs.
+    let all = std::env::var("ESTEL_ENUMERATE_ALL").is_ok();
+    let tries: Vec<(&Vec<Letter>, usize)> = if all {
+        vec![(&full, 3), (&medium, 4)]
+    } else {
+        vec![(&full, 2), (&medium, 3), (&short, 4)]
+    };
+    let started = std::time::Instant::now();
+    let mut count = 0;
+    let mut merged_blocks = 0;
+    let mut disagreements: Vec<(usize, String)> = Vec::new();
+    for (pass, (alphabet, depth)) in tries.into_iter().enumerate() {
+        let mut run = Vec::new();
+        letter_runs(alphabet, depth, &mut run, &mut |run| {
+            // The shorter runs of a longer alphabet were tried by the first.
+            if pass > 0 && run.len() < depth {
+                return;
+            }
+            count += 1;
+            match run_agrees(run) {
+                Ok(merged) => merged_blocks += merged,
+                Err(why) => disagreements.push((run.len(), format!("{}: {why}", run_name(run)))),
+            }
+        });
+    }
+    disagreements.sort();
+    let shown: Vec<String> = disagreements
+        .iter()
+        .take(12)
+        .map(|(_, why)| why.clone())
+        .collect();
+    eprintln!(
+        "{count} runs of blocks in {:?}: {} disagreements, {merged_blocks} blocks that read back as source text",
+        started.elapsed(),
+        disagreements.len()
+    );
+    // The reader does take such blocks into source text in these runs, so the
+    // agreement is not an empty one.
+    assert!(merged_blocks > 100, "{merged_blocks}");
+    assert!(
+        disagreements.is_empty(),
+        "{} of {count} runs:\n{}",
+        disagreements.len(),
+        shown.join("\n")
+    );
 }
 
 /// Source text with an indented first line goes on with the list item before
