@@ -273,6 +273,28 @@ impl ProseView {
         self.pin_pane = Pane { origin, scale };
     }
 
+    /// The pane was painted at `origin` and `scale`. When either is not what
+    /// the last pointer event said (the window was resized, or moved to
+    /// another display), the pointer that did not move is on the same spot of
+    /// the window, so it is put in the pane's new coordinates and checked
+    /// against the pin as it is drawn now.
+    pub fn refresh_pane(&mut self, origin: (f32, f32), scale: f32, cx: &mut Context<Self>) {
+        let pane = Pane { origin, scale };
+        if self.pin_pane == pane {
+            return;
+        }
+        let before = self.pin_pane.origin;
+        self.pin_pane = pane;
+        let Some((x, y)) = self.pointer else { return };
+        let (x, y) = (x + before.0 - origin.0, y + before.1 - origin.1);
+        self.pointer = Some((x, y));
+        let over = self.pin_at(x, y);
+        if over != self.hovered_pin {
+            self.hovered_pin = over;
+            cx.notify();
+        }
+    }
+
     /// The pointer moved over the pane without a button: a pin under it is
     /// drawn brighter.
     pub fn hover_at(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {

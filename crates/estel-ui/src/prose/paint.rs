@@ -260,6 +260,11 @@ impl Element for ProseCanvasElement {
         cx: &mut App,
     ) {
         self.listen(bounds, window);
+        if let Some(view) = &self.pointer {
+            let origin = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+            let scale = window.scale_factor();
+            view.update(cx, |view, cx| view.refresh_pane(origin, scale, cx));
+        }
         if let (Some(view), Some(focus)) = (&self.pointer, &self.input) {
             window.handle_input(focus, ElementInputHandler::new(bounds, view.clone()), cx);
         }

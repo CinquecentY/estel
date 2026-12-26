@@ -1443,6 +1443,64 @@ fn a_page_that_scrolls_under_a_still_pointer_moves_the_hover_with_it() {
 }
 
 #[test]
+fn a_still_pointer_is_checked_again_when_the_scale_changes_under_it() {
+    // The pointer rests six pixels from the centre of the bar as it is drawn
+    // at 1.0, on the side the bar moves away from at 2.0. Nothing moves the
+    // pointer; the scale changes, and the pin is no longer under it.
+    let mut page = with_text("Alpha beta gamma delta [TODO] omega\n");
+    at_scale(&mut page, 1.0);
+    let plain = pin_items(&page)[0].1;
+    let (one, foot) = drawn_pin(&mut page, 1.0);
+    let (two, _) = drawn_pin(&mut page, 2.0);
+    assert!(
+        (one - two).abs() > 0.2,
+        "the bar is drawn on other pixels at the two scales: {one} and {two}"
+    );
+    let x = if two < one { one + 6.0 } else { one - 6.0 };
+    hover(&mut page, (x, foot - 7.0));
+    assert_ne!(pin_items(&page)[0].1, plain, "under the pointer at 1.0");
+    at_scale(&mut page, 2.0);
+    page.frame();
+    assert_eq!(
+        pin_items(&page)[0].1,
+        plain,
+        "the pin left the pointer when the scale changed"
+    );
+    // And back: the pin is under the pointer again at the first scale.
+    at_scale(&mut page, 1.0);
+    page.frame();
+    assert_ne!(pin_items(&page)[0].1, plain, "under the pointer again");
+}
+
+#[test]
+fn a_still_pointer_stays_on_its_spot_of_the_window_when_the_pane_moves() {
+    let mut page = with_text("Alpha beta gamma delta [TODO] omega\n");
+    at_scale(&mut page, 1.0);
+    let plain = pin_items(&page)[0].1;
+    let (middle, foot) = drawn_pin(&mut page, 1.0);
+    hover(&mut page, (middle, foot - 7.0));
+    assert_ne!(pin_items(&page)[0].1, plain, "under the pointer");
+    // The pane is painted 40 pixels further right with the pointer where it
+    // was: the pin, laid out in the pane, is no longer under it. (The next
+    // paint puts the pane where it really is, and the pin is under the
+    // pointer again.)
+    use gpui_kit::test::TestWindowExt;
+    let (ox, oy) = page.with_window(|window, _| {
+        let bounds = window.find("prose-editor").bounds();
+        (f32::from(bounds.origin.x), f32::from(bounds.origin.y))
+    });
+    let prose = page
+        .view
+        .read_with(&page.cx, |window, _| window.prose().clone());
+    page.with_window(|_, cx| {
+        prose.update(cx, |prose, cx| prose.refresh_pane((ox + 40.0, oy), 1.0, cx));
+    });
+    assert_eq!(pin_items(&page)[0].1, plain, "the pin moved from under it");
+    page.frame();
+    assert_ne!(pin_items(&page)[0].1, plain, "and is under it again");
+}
+
+#[test]
 fn the_nib_is_the_outline_the_design_gives_in_numbers() {
     // The design's key, measured up from the tip: the right edge rises to 6.5,
     // goes out to 2.45 at 4.5, and the tip is at x 1; the left edge rises to 3
