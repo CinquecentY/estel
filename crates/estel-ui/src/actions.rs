@@ -49,5 +49,6 @@ gpui_kit::actions!(
         Redo,
         CollapseMarker,
         ToggleMarkerNotes,
+        StartChord,
     ]
 );

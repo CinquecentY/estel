@@ -36,8 +36,8 @@ use crate::theme::{ActiveTheme, Theme, Token};
 use crate::{
     CollapseMarker, CopySelection, CutSelection, DeleteBackward, DeleteForward, DeleteWordBackward,
     DeleteWordForward, IndentItem, InsertNewline, InsertSoftBreak, MoveCaret, OutdentItem, Paste,
-    PasteAsPlainText, Redo, SelectAll, ToggleBold, ToggleItalic, ToggleMarkerNotes, ToggleStrike,
-    Undo,
+    PasteAsPlainText, Redo, SelectAll, StartChord, ToggleBold, ToggleItalic, ToggleMarkerNotes,
+    ToggleStrike, Undo,
 };
 
 /// How far a column or a height may move before it counts as changed, in
@@ -1045,6 +1045,8 @@ impl Render for ProseView {
                     this.collapse_marker_key(cx);
                 }),
             )
+            // The first stroke of the chord: it only waits for the second.
+            .on_action(cx.listener(|_: &mut ProseView, _: &StartChord, _, _| {}))
             .on_action(
                 cx.listener(|this: &mut ProseView, _: &ToggleMarkerNotes, _, cx| {
                     this.toggle_marker_notes(cx);

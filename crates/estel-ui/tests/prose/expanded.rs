@@ -1518,3 +1518,52 @@ fn at_the_top_of_the_page_the_text_moves_by_what_cannot_be_held() {
     key(&mut page, "escape");
     keeps(&page, "one", lifted, "back at the top");
 }
+
+// The chord waits a second for its second stroke ---------------------------------
+
+fn first_block(page: &Page) -> String {
+    blocks(page, 0).remove(0)
+}
+
+#[test]
+fn a_lone_ctrl_k_is_forgotten_after_a_second_and_the_next_m_is_a_letter() {
+    let mut page = with_text("one [TODO: first] two\n");
+    key(&mut page, "ctrl-k");
+    wait(&mut page, 1100);
+    key(&mut page, "m");
+    assert!(!expanded(&page));
+    assert!(
+        first_block(&page).starts_with("p:m"),
+        "the letter was typed: {}",
+        first_block(&page)
+    );
+}
+
+#[test]
+fn ctrl_k_m_within_the_second_toggles_and_types_nothing() {
+    let mut page = with_text("one [TODO: first] two\n");
+    key(&mut page, "ctrl-k");
+    wait(&mut page, 900);
+    key(&mut page, "m");
+    assert!(expanded(&page));
+    assert!(
+        first_block(&page).starts_with("p:one"),
+        "{}",
+        first_block(&page)
+    );
+}
+
+#[test]
+fn the_wait_starts_again_with_each_ctrl_k() {
+    let mut page = with_text("one [TODO: first] two\n");
+    key(&mut page, "ctrl-k");
+    wait(&mut page, 600);
+    // A second ctrl-k is not the second stroke: the chord starts over.
+    key(&mut page, "ctrl-k");
+    wait(&mut page, 600);
+    key(&mut page, "m");
+    assert!(
+        expanded(&page),
+        "1200 ms after the first, 600 after the second"
+    );
+}

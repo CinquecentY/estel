@@ -25,8 +25,8 @@ use prose::view::ProseView;
 pub use actions::{
     CollapseMarker, CopySelection, CutSelection, DeleteBackward, DeleteForward, DeleteWordBackward,
     DeleteWordForward, IndentItem, InsertNewline, InsertSoftBreak, MoveCaret, OutdentItem, Paste,
-    PasteAsPlainText, Redo, SaveAll, SelectAll, SetParagraphStyle, SetTheme, ToggleBold,
-    ToggleItalic, ToggleMarkerNotes, ToggleStrike, Undo,
+    PasteAsPlainText, Redo, SaveAll, SelectAll, SetParagraphStyle, SetTheme, StartChord,
+    ToggleBold, ToggleItalic, ToggleMarkerNotes, ToggleStrike, Undo,
 };
 pub use options::Options;
 use theme::{ActiveTheme, Theme, ThemeName, Token};
@@ -124,6 +124,9 @@ fn bind_edit_keys(cx: &mut App) {
         editor("ctrl-z", Undo),
         editor("ctrl-y", Redo),
         editor("ctrl-shift-z", Redo),
+        // `ctrl-k` has an action of its own, which does nothing, so that the
+        // toolkit gives the first stroke of the chord its time limit.
+        editor("ctrl-k", StartChord),
         editor("ctrl-k m", ToggleMarkerNotes),
         KeyBinding::new("ctrl-s", SaveAll, Some(WINDOW_CONTEXT)),
     ]);
