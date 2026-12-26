@@ -93,14 +93,9 @@ async fn the_save_action_writes_nothing_when_nothing_changed(cx: &mut TestAppCon
     assert_eq!(saved, original);
 }
 
-#[gpui_kit::test]
-async fn the_save_action_writes_a_changed_scene_through_the_save_path(cx: &mut TestAppContext) {
-    let folder = throwaway_folder(&[
-        ("a.md", "---\r\nid: a\r\n---\r\nOne __bold__ word.\r\n"),
-        ("b.md", "Untouched.\r\n"),
-    ]);
-    let (session, _) = WorkspaceSession::open_folder(folder.path()).expect("a folder");
-    let (handle, view) = open(cx, ThemeName::SlateDark, session).await;
+/// Puts `text` at the end of the first block of the first scene, as the
+/// session takes an edit from the page.
+fn type_at_end_of_first_scene(cx: &mut TestAppContext, view: &Entity<MainWindow>, text: &str) {
     let (doc, edit) = view.read_with(cx, |window, cx| {
         let session = window.session().read(cx);
         let doc = session.store().ids()[0];
@@ -111,7 +106,7 @@ async fn the_save_action_writes_a_changed_scene_through_the_save_path(cx: &mut T
         };
         (
             doc,
-            splice(blocks, Selection::caret(end), "!", None).expect("an edit"),
+            splice(blocks, Selection::caret(end), text, None).expect("an edit"),
         )
     });
     view.update(cx, |window, cx| {
@@ -130,6 +125,17 @@ async fn the_save_action_writes_a_changed_scene_through_the_save_path(cx: &mut T
                 .expect("the edit applies");
         });
     });
+}
+
+#[gpui_kit::test]
+async fn the_save_action_writes_a_changed_scene_through_the_save_path(cx: &mut TestAppContext) {
+    let folder = throwaway_folder(&[
+        ("a.md", "---\r\nid: a\r\n---\r\nOne __bold__ word.\r\n"),
+        ("b.md", "Untouched.\r\n"),
+    ]);
+    let (session, _) = WorkspaceSession::open_folder(folder.path()).expect("a folder");
+    let (handle, view) = open(cx, ThemeName::SlateDark, session).await;
+    type_at_end_of_first_scene(cx, &view, "!");
     cx.dispatch_action(handle, SaveAll);
     let saved = std::fs::read_to_string(folder.path().join("a.md")).expect("the file");
     assert_eq!(saved, "---\nid: a\n---\n\nOne **bold** word.!\n");
@@ -171,7 +177,8 @@ async fn the_chords_of_the_driver_build_do_nothing_in_the_program_people_use(
     cx: &mut TestAppContext,
 ) {
     // Text a save would change: Windows line endings and another bold style.
-    let folder = throwaway_folder(&[("a.md", "One __bold__ word.\r\n\r\n\r\nNext.\r\n")]);
+    let original = "One word.\r\n\r\n\r\nNext.\r\n";
+    let folder = throwaway_folder(&[("a.md", original)]);
     let before = folder_files(folder.path());
     let (session, _) = WorkspaceSession::open_folder(folder.path()).expect("a folder");
 
@@ -191,7 +198,8 @@ async fn the_chords_of_the_driver_build_do_nothing_in_the_program_people_use(
 #[cfg(feature = "driver")]
 #[gpui_kit::test]
 async fn the_chords_of_the_driver_build_choose_the_theme_and_save(cx: &mut TestAppContext) {
-    let folder = throwaway_folder(&[("a.md", "One __bold__ word.\r\n\r\n\r\nNext.\r\n")]);
+    let original = "One word.\r\n\r\n\r\nNext.\r\n";
+    let folder = throwaway_folder(&[("a.md", original)]);
     let (session, _) = WorkspaceSession::open_folder(folder.path()).expect("a folder");
 
     cx.update(prepare_app);
@@ -211,7 +219,13 @@ async fn the_chords_of_the_driver_build_choose_the_theme_and_save(cx: &mut TestA
     assert_eq!(running_theme(cx), ThemeName::SepiaDark);
     cx.simulate_keystrokes(handle, "ctrl-shift-f1");
     assert_eq!(running_theme(cx), ThemeName::SlateDark);
+    // Nothing was edited: the save chord leaves the file as it was read.
+    cx.simulate_keystrokes(handle, "ctrl-shift-f4");
+    let saved = std::fs::read(folder.path().join("a.md")).expect("the file");
+    assert_eq!(saved, original.as_bytes());
+    // After an edit the same chord writes the scene, with line ends as LF.
+    type_at_end_of_first_scene(cx, &view, "!");
     cx.simulate_keystrokes(handle, "ctrl-shift-f4");
     let saved = std::fs::read_to_string(folder.path().join("a.md")).expect("the file");
-    assert_eq!(saved, "One __bold__ word.\n\nNext.\n");
+    assert_eq!(saved, "One word.!\n\nNext.\n");
 }
