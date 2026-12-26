@@ -22,8 +22,8 @@ pub struct LayoutKey {
     /// The column width as the bits of the number.
     pub width: u32,
     pub typography_hash: u64,
-    /// Whether the block shows its Markdown symbols. Always false until a
-    /// later slice shows them.
+    /// Whether the block shows its Markdown symbols. Always false until they
+    /// can be shown.
     pub markers_expanded: bool,
     /// The byte of the block's text where the marker that is being edited
     /// starts, when one is: the block shows its source and not a pin.

@@ -4574,8 +4574,8 @@ fn an_indented_heading_quote_or_break_after_a_list_item_goes_on_by_columns() {
     }
     assert!(met > 0);
 
-    // Session A's file: a heading read with two spaces, the paragraph before
-    // it turned into a bullet item.
+    // A file with a heading read with two spaces, the paragraph before it
+    // turned into a bullet item.
     let mut blocks = SceneDoc::parse("\nemoji here\n\n  ## h\n").unwrap().blocks;
     let read = blocks.clone();
     blocks[0] = Block::created(
@@ -4998,6 +4998,43 @@ fn the_model_and_the_reader_agree_on_every_short_run_of_blocks() {
         disagreements.len(),
         shown.join("\n")
     );
+}
+
+/// The text of a numbered item starts one column further when its number gets
+/// a second digit, and the number is the one the writer gives the item, not
+/// the one it was typed with: after nine items an indent of three goes on with
+/// the last, after ten one of four does, and a list that starts at nine
+/// reaches ten with its second item. The model and the reader agree on each.
+#[test]
+fn a_numbered_list_that_reaches_ten_moves_the_column_the_indent_must_reach() {
+    let item = |index: u64| Letter::Item {
+        ordered: true,
+        index,
+    };
+    let after = |spaces: usize| Letter::Indented {
+        shaped: Shaped::Paragraph,
+        spaces,
+        state: State::AsRead,
+    };
+    let cases: [(Vec<Letter>, usize); 3] = [
+        ((0..9).map(|_| item(1)).collect(), 3),
+        ((0..10).map(|_| item(1)).collect(), 4),
+        (vec![item(9), item(9)], 4),
+    ];
+    for (items, column) in cases {
+        for spaces in 1..=3 {
+            let mut run = items.clone();
+            run.push(after(spaces));
+            let merged = run_agrees(&run)
+                .unwrap_or_else(|why| panic!("{} items, {spaces} spaces: {why}", items.len()));
+            assert_eq!(
+                merged,
+                usize::from(spaces >= column),
+                "{} items, {spaces} spaces",
+                items.len()
+            );
+        }
+    }
 }
 
 /// Source text with an indented first line goes on with the list item before

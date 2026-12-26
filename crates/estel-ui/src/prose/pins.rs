@@ -224,7 +224,7 @@ pub fn bar_device_pixels(scale: f32) -> f32 {
 
 /// Where the pin is drawn. `left` is where its room starts in the pane, `top`
 /// and `height` the row's line box and `size` the text size of the row; the
-/// bar's bottom stands where the board has it: half the room of the line above
+/// bar's bottom stands where the design has it: half the room of the line above
 /// and below the text, a fifth of the text size up, less one pixel, from the
 /// bottom of the row.
 pub fn pin_shape(left: f32, top: f32, height: f32, size: f32, scale: f32, side: Side) -> PinShape {

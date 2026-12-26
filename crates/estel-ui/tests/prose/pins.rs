@@ -1259,7 +1259,7 @@ fn both_edges_of_the_hit_area_of_a_pin_hit_and_a_hair_beyond_them_misses() {
 #[test]
 fn the_hit_area_is_six_pixels_each_side_of_the_bar_as_drawn_on_every_device_pixel() {
     use estel_ui::prose::pins::{Pane, Side, area_holds, hit_area, pin_shape};
-    for scale in [1.0_f32, 1.25, 1.5, 2.0] {
+    for scale in [1.0_f32, 1.25, 1.5, 1.75, 2.0] {
         for origin in [(0.0, 0.0), (250.3, 10.7), (312.5, 0.0)] {
             // Several fractional places of the pin in its line.
             for step in 0..24 {
@@ -1355,7 +1355,7 @@ fn click_opens(scale: f32, x_from_centre: impl Fn(f32) -> f32) -> bool {
 
 #[test]
 fn a_click_six_pixels_from_the_bar_as_drawn_opens_the_pin_at_every_scale() {
-    for scale in [1.0_f32, 1.25, 1.5, 2.0] {
+    for scale in [1.0_f32, 1.25, 1.5, 1.75, 2.0] {
         // A real pointer lands on a device pixel: the ones within six pixels
         // of the drawn bar's centre are on the pin, on both sides, and the
         // first one beyond is not.
@@ -1376,7 +1376,7 @@ fn a_click_six_pixels_from_the_bar_as_drawn_opens_the_pin_at_every_scale() {
 
 #[test]
 fn the_pin_is_brighter_under_the_pointer_six_pixels_from_its_drawn_centre() {
-    for scale in [1.0_f32, 1.25, 1.5, 2.0] {
+    for scale in [1.0_f32, 1.25, 1.5, 1.75, 2.0] {
         let mut page = with_text("Alpha beta gamma delta [TODO] omega\n");
         at_scale(&mut page, scale);
         let plain = pin_items(&page)[0].1;
@@ -1443,8 +1443,8 @@ fn a_page_that_scrolls_under_a_still_pointer_moves_the_hover_with_it() {
 }
 
 #[test]
-fn the_nib_is_the_outline_the_board_gives_in_numbers() {
-    // The board's key, measured up from the tip: the right edge rises to 6.5,
+fn the_nib_is_the_outline_the_design_gives_in_numbers() {
+    // The design's key, measured up from the tip: the right edge rises to 6.5,
     // goes out to 2.45 at 4.5, and the tip is at x 1; the left edge rises to 3
     // and then to the tip; the tip is 2 pixels below the bar's end. Written
     // out here, not taken from the constants of the code.
