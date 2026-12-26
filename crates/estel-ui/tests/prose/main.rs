@@ -9,6 +9,7 @@ mod common;
 mod edit;
 mod edited_text;
 mod expanded;
+mod first_glyph_off_the_edge;
 mod flow;
 mod frame;
 mod generated;
