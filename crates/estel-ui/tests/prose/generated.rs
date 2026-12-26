@@ -927,74 +927,83 @@ fn strike_marks(layout: &BlockLayout, text: &str) -> Vec<Mark> {
 /// have a line over their start, and no line lies over a glyph that is not
 /// struck. Glyphs that draw nothing are left out.
 fn check_strikes(layout: &BlockLayout, text: &str, marks: &[Mark]) -> Result<(), String> {
-    let struck = |byte: usize| marks.iter().any(|mark| mark.range.contains(&byte));
     for row in &layout.rows {
         let text_end = row.range.start + row.text.trim_end_matches(' ').len();
         for piece in &row.pieces {
-            for strike in &piece.strikes {
-                if strike.end <= strike.start {
-                    return Err(format!(
-                        "a line of {strike:?} in {:?} is empty",
-                        piece.range
-                    ));
-                }
-            }
-            // The glyphs of the row's text that draw something, left to right.
-            let mut glyphs: Vec<(f32, usize)> = piece
-                .line
-                .runs
-                .iter()
-                .flat_map(|run| run.glyphs.iter())
-                .map(|glyph| (f32::from(glyph.position.x), piece.range.start + glyph.index))
-                .filter(|&(_, byte)| {
-                    byte < text_end
-                        && text[byte..]
-                            .chars()
-                            .next()
-                            .is_some_and(|c| !BIDI_CONTROLS.contains(&c))
-                })
-                .collect();
-            glyphs.sort_by(|a, b| a.0.total_cmp(&b.0));
-            // A row whose glyphs lie apart (the glyphs of one byte with those of
-            // others between them) cannot be cut out by bytes; what lies
-            // between the glyphs of its piece is not text.
-            if glyphs
-                .windows(2)
-                .any(|pair| pair[1].0 - pair[0].0 > WIDEST_GLYPH)
-            {
-                continue;
-            }
-            for (at, &(x, byte)) in glyphs.iter().enumerate() {
-                let Some(&(next, _)) = glyphs.get(at + 1) else {
-                    continue;
-                };
-                if next - x < MEASURABLE {
-                    continue;
-                }
-                let middle = (x + next) / 2.0;
-                let covered = piece.strikes.iter().any(|strike| {
-                    strike.start - MEASURABLE / 2.0 <= middle
-                        && middle <= strike.end + MEASURABLE / 2.0
-                });
-                if struck(byte) && !covered {
-                    return Err(format!(
-                        "the struck glyph of byte {byte} at {x} has no line over it in {:?}: {:?}",
-                        piece.range, piece.strikes
-                    ));
-                }
-                if !struck(byte)
-                    && covered
-                    && piece.strikes.iter().any(|strike| {
-                        strike.start + MEASURABLE / 2.0 < middle
-                            && middle < strike.end - MEASURABLE / 2.0
-                    })
-                {
-                    return Err(format!(
-                        "a line lies over the glyph of byte {byte} at {x}, which is not struck, in {:?}: {:?}",
-                        piece.range, piece.strikes
-                    ));
-                }
-            }
+            check_piece_strikes(piece, text, text_end, marks)?;
+        }
+    }
+    Ok(())
+}
+
+/// [`check_strikes`] for one piece of a row whose text ends at `text_end`.
+pub(super) fn check_piece_strikes(
+    piece: &Piece,
+    text: &str,
+    text_end: usize,
+    marks: &[Mark],
+) -> Result<(), String> {
+    let struck = |byte: usize| marks.iter().any(|mark| mark.range.contains(&byte));
+    for strike in &piece.strikes {
+        if strike.end <= strike.start {
+            return Err(format!(
+                "a line of {strike:?} in {:?} is empty",
+                piece.range
+            ));
+        }
+    }
+    // The glyphs of the row's text that draw something, left to right.
+    let mut glyphs: Vec<(f32, usize)> = piece
+        .line
+        .runs
+        .iter()
+        .flat_map(|run| run.glyphs.iter())
+        .map(|glyph| (f32::from(glyph.position.x), piece.range.start + glyph.index))
+        .filter(|&(_, byte)| {
+            byte < text_end
+                && text[byte..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| !BIDI_CONTROLS.contains(&c))
+        })
+        .collect();
+    glyphs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // A row whose glyphs lie apart (the glyphs of one byte with those of
+    // others between them) cannot be cut out by bytes; what lies
+    // between the glyphs of its piece is not text.
+    if glyphs
+        .windows(2)
+        .any(|pair| pair[1].0 - pair[0].0 > WIDEST_GLYPH)
+    {
+        return Ok(());
+    }
+    for (at, &(x, byte)) in glyphs.iter().enumerate() {
+        let Some(&(next, _)) = glyphs.get(at + 1) else {
+            continue;
+        };
+        if next - x < MEASURABLE {
+            continue;
+        }
+        let middle = (x + next) / 2.0;
+        let covered = piece.strikes.iter().any(|strike| {
+            strike.start - MEASURABLE / 2.0 <= middle && middle <= strike.end + MEASURABLE / 2.0
+        });
+        if struck(byte) && !covered {
+            return Err(format!(
+                "the struck glyph of byte {byte} at {x} has no line over it in {:?}: {:?}",
+                piece.range, piece.strikes
+            ));
+        }
+        if !struck(byte)
+            && covered
+            && piece.strikes.iter().any(|strike| {
+                strike.start + MEASURABLE / 2.0 < middle && middle < strike.end - MEASURABLE / 2.0
+            })
+        {
+            return Err(format!(
+                "a line lies over the glyph of byte {byte} at {x}, which is not struck, in {:?}: {:?}",
+                piece.range, piece.strikes
+            ));
         }
     }
     Ok(())
