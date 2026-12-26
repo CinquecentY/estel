@@ -15,6 +15,10 @@
 //!    more than one block, a blank line is put between those blocks; no
 //!    character is changed or lost, and it reads back as the blocks the file
 //!    makes of it (the test looks for one source text in up to 40 blocks);
+//!    source text that ends in an indented code line, followed by source text
+//!    whose first line is indented four columns or more (a tab counts as
+//!    four), reads back as one block, the code going on over the blank line
+//!    between them;
 //! 5. a mark on a blank character;
 //! 6. a mark on punctuation at the edge of a marked run where Markdown cannot
 //!    open or close it;
@@ -1865,7 +1869,7 @@ fn expected_marking(blocks: &[Block], read: &[Block], went_on: &mut Vec<usize>) 
     let mut ordered_at: Vec<Option<bool>> = Vec::new();
     let mut number_at: Vec<Option<u64>> = Vec::new();
     let mut kept: Vec<Item> = Vec::new();
-    for item in flat {
+    for item in join_indented_code(flat) {
         let Item::Exact(mut shape) = item else {
             previous = None;
             ordered_at.clear();
@@ -1926,6 +1930,66 @@ fn expected_marking(blocks: &[Block], read: &[Block], went_on: &mut Vec<usize>) 
         kept.push(Item::Exact(shape));
     }
     kept
+}
+
+/// The source text an item stands for, when it is source text.
+fn source_text_of(item: &Item) -> Option<String> {
+    match item {
+        Item::Source { text, .. } => Some(text.clone()),
+        Item::Exact(shape) if shape.kind == BlockKind::RawPassthrough => {
+            Some(shape.lines.join("\n"))
+        }
+        Item::Exact(_) => None,
+    }
+}
+
+/// Whether source text ends in an indented code line: the last block it reads
+/// as is source text that starts with a line indented four columns or more.
+fn ends_in_indented_code(source: &str) -> bool {
+    read_as(source).last().is_some_and(|last| {
+        last.kind() == BlockKind::RawPassthrough
+            && last
+                .text()
+                .lines()
+                .next()
+                .is_some_and(|line| indent_reaches(line, 4))
+    })
+}
+
+/// Source text that ends in an indented code line, followed by source text
+/// whose first line is indented four columns or more, reads back as one
+/// block: the code goes on over the blank line between them (difference 4).
+fn join_indented_code(flat: Vec<Item>) -> Vec<Item> {
+    let mut joined: Vec<Item> = Vec::new();
+    for item in flat {
+        let next = source_text_of(&item).filter(|text| {
+            text.lines()
+                .next()
+                .is_some_and(|line| indent_reaches(line, 4))
+        });
+        let before = joined
+            .last()
+            .and_then(source_text_of)
+            .filter(|text| ends_in_indented_code(text));
+        match (before, next, &item) {
+            (Some(before), Some(next), Item::Source { closes, .. }) => {
+                joined.pop();
+                joined.push(Item::Source {
+                    text: format!("{before}\n\n{next}"),
+                    closes: *closes,
+                });
+            }
+            (Some(before), Some(next), Item::Exact(_)) => {
+                joined.pop();
+                joined.push(Item::Source {
+                    text: format!("{before}\n\n{next}"),
+                    closes: false,
+                });
+            }
+            _ => joined.push(item),
+        }
+    }
+    joined
 }
 
 /// The characters of a text that are not blanks or line breaks.
@@ -4124,7 +4188,8 @@ fn marker_documents_that_failed_before_stay_fixed() {
 
 /// States of the generator with indented headings, quotes and scene breaks
 /// that once failed.
-const FIXED_INDENTED_STATES: [u64; 6] = [
+const FIXED_INDENTED_STATES: [u64; 7] = [
+    10_486_824_368_996_452_495,
     12_825_612_510_375_685_350,
     13_898_132_569_911_185_926,
     5_408_050_126_418_092_570,
@@ -4665,6 +4730,9 @@ enum Letter {
     RawOpening { read: bool, ordered: bool },
     /// Source text with an indented first line, as read or edited.
     RawIndented { read: bool, indent: &'static str },
+    /// Source text that was edited, with a line of its own before an indented
+    /// code line that ends it.
+    RawEndsInCode { indent: &'static str },
     /// A block that the reader takes for what it is with `spaces` before it.
     Indented {
         shaped: Shaped,
@@ -4728,6 +4796,13 @@ fn built(letter: Letter, pos: usize) -> (Block, Option<Block>) {
             indent,
         } => (
             created(BlockKind::RawPassthrough, format!("{indent}t{pos}")),
+            None,
+        ),
+        Letter::RawEndsInCode { indent } => (
+            created(
+                BlockKind::RawPassthrough,
+                format!("c{pos}\n\n{indent}d{pos}"),
+            ),
             None,
         ),
         Letter::Indented {
@@ -4865,6 +4940,9 @@ fn full_alphabet() -> Vec<Letter> {
             indent,
         });
     }
+    for indent in ["\t", "    "] {
+        letters.push(Letter::RawEndsInCode { indent });
+    }
     for shaped in [
         Shaped::Paragraph,
         Shaped::Heading,
@@ -4900,6 +4978,7 @@ fn medium_alphabet(full: &[Letter]) -> Vec<Letter> {
                 "  " => !read,
                 _ => false,
             },
+            Letter::RawEndsInCode { indent } => *indent == "\t",
             Letter::Indented {
                 shaped,
                 spaces,
@@ -4928,6 +5007,7 @@ fn short_alphabet(full: &[Letter]) -> Vec<Letter> {
             Letter::Item { ordered, index } => !*ordered || *index == 1,
             Letter::RawOpening { read, ordered } => !*read && !*ordered,
             Letter::RawIndented { read, indent } => !*read && *indent == "\t",
+            Letter::RawEndsInCode { .. } => true,
             Letter::Indented { shaped, state, .. } => {
                 *state == State::AsRead && *shaped != Shaped::Quote
             }
@@ -5083,6 +5163,44 @@ fn an_indented_first_line_goes_on_with_the_item_before_it_by_columns() {
     // A line of blanks only is no indent at all.
     assert!(!list_shaped(&source("  "), 2));
     assert!(!list_shaped(&source(" \t"), 2));
+}
+
+/// Source text that ends in an indented code line, followed by source text
+/// whose first line is indented four columns or more, reads back as one
+/// block, and the model joins exactly those and no other pair: a first line
+/// indented less, and a line that is no indented code (a paragraph's own
+/// line, a line inside a fence) are not joined; a list that goes on with the
+/// source after it is the rule of the list, not this one.
+#[test]
+fn indented_code_goes_on_over_a_blank_line_into_source_text_indented_four_columns() {
+    let source = |text: &str| Item::Source {
+        text: text.to_owned(),
+        closes: false,
+    };
+    let joined = |before: &str, after: &str| {
+        let items = join_indented_code(vec![source(before), source(after)]);
+        let one = items.len() == 1;
+        let doc = SceneDoc::parse(&format!("\n{before}\n\n{after}\n")).unwrap();
+        let last = doc.blocks.last().unwrap();
+        // The reader's last block holds the first line of the second text
+        // and the last line of the first, or neither of them.
+        let reader = last.kind() == BlockKind::RawPassthrough
+            && last.text().contains(before.lines().last().unwrap())
+            && last.text().contains(after.lines().next().unwrap().trim());
+        assert_eq!(one, reader, "{before:?} then {after:?}");
+        one
+    };
+    for before in ["a\n\n    c", "a\n\n\tc", "    c", "a\n\n    c\n\n\td"] {
+        for after in ["\tm", "    m", "     m", " \tm", "\t m"] {
+            assert!(joined(before, after), "{before:?} then {after:?}");
+        }
+        for after in ["   m", "  m", " m", "m"] {
+            assert!(!joined(before, after), "{before:?} then {after:?}");
+        }
+    }
+    for before in ["a", "a\n    b", "```\n    c\n```"] {
+        assert!(!joined(before, "\tm"), "{before:?}");
+    }
 }
 
 /// The reader counts only a space and a tab as blank: a line of two spaces and
