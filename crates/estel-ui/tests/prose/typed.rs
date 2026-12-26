@@ -336,3 +336,29 @@ fn a_focus_loss_ends_the_dash_fact_and_so_does_a_composition() {
     typed(&mut page, "-");
     assert_eq!(blocks(&page, 0), ["p:wait\u{2014}x-"]);
 }
+
+/// A format key pressed with no selection applies to what is typed next; a
+/// block form typed after it leaves that as it was, and the marker characters
+/// carry no mark.
+#[test]
+fn an_armed_mark_survives_a_block_form_typed_after_it() {
+    for form in ["# ", "## ", "### ", "> ", "- ", "1. "] {
+        for (shortcut, delimiter) in [("ctrl-b", "**"), ("ctrl-i", "*"), ("ctrl-shift-x", "~~")] {
+            let mut page = blank();
+            key(&mut page, shortcut);
+            typed(&mut page, form);
+            typed(&mut page, "AA");
+            let file = saved(&mut page);
+            let wanted = format!("{form}{delimiter}AA{delimiter}");
+            assert!(
+                file.contains(&wanted),
+                "{shortcut} then {form:?}: {file:?} has no {wanted:?}"
+            );
+            // Nothing of the marker is marked.
+            assert!(
+                !file.contains(&format!("{delimiter}{}", form.trim_end())),
+                "{shortcut} then {form:?}: {file:?}"
+            );
+        }
+    }
+}

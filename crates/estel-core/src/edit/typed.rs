@@ -118,6 +118,7 @@ pub fn type_char(
         dash: None,
         kinds: Vec::new(),
     };
+    let block_form = matches!(plan, Plan::BlockForm { .. });
     let done = match plan {
         Plan::Replace {
             range,
@@ -137,6 +138,17 @@ pub fn type_char(
     };
     if done.is_none() {
         return Some(plain(literal));
+    }
+    if block_form {
+        // A block form leaves the armed marks as they were: they apply to
+        // what is typed next, in the block it made. The characters of the form
+        // took them as they were typed, so they are what the last one carries.
+        let at = caret.saturating_sub(c.len_utf8());
+        typed.pending = block
+            .marks()
+            .iter()
+            .find(|mark| mark.range.contains(&at))
+            .map(|mark| mark.flags);
     }
     typed.edits = edits;
     Some(typed)
