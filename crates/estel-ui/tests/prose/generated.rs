@@ -696,7 +696,7 @@ fn check_cuts(
 /// pieces do not overlap; the exception is a row with a byte whose glyphs lie
 /// apart on the line, with the glyphs of other bytes between them, which
 /// cannot be cut out by bytes.
-fn check_what_is_drawn(
+pub(super) fn check_what_is_drawn(
     whole: &ShapedLine,
     line: &str,
     limit: f32,
