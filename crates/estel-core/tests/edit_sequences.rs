@@ -38,8 +38,16 @@
 //!     directly after edited source text that holds a list-opening line or
 //!     after another such paragraph, may read back as part of that source
 //!     text; bytes stable, every non-blank
-//!     character kept. A paragraph the writer typed or edited, a heading, a
-//!     quote and a list item never falls under this. Source
+//!     character kept. A paragraph, heading or quote written as it was read
+//!     (never edited, or edited back to what it was) that holds `[` may read
+//!     back as source text when a definition in another block makes a
+//!     bracketed word of it a link, the writer having written it as it was
+//!     read; the same bytes, every character kept. Both are judged by what
+//!     the writer wrote for the block, not by its revision. A paragraph the
+//!     writer typed or edited, and a list item, never falls under either (the
+//!     writer gives a typed or edited bracketed word a backslash where a
+//!     definition would make it a link), and a heading or quote never falls
+//!     under the first. Source
 //!     blocks of link reference definitions that stand together read back as
 //!     one block, as they do in any file. Only such a run of blocks, never a
 //!     heading, paragraph, quote, scene break or other source text, and what
@@ -1242,6 +1250,51 @@ fn without_blank_lines(text: &str) -> String {
 /// is not a list item, the source text of a raw block that was edited, and
 /// list items numbered, nested and of one kind as the reader finds them, with
 /// two lists of one kind that have only an empty block between them as one.
+/// Whether the writer writes block `at` as it was read, so that a definition
+/// of the file makes a link of its brackets: its bytes in the file are those
+/// it has written alone, with no backslash put in front of a bracket, and the
+/// reader reads a link in them. (A block that is typed, or that differs from
+/// what was read, is written with that backslash, and no link is read in it.)
+/// The bytes of the block in the file are found as the chunk the file loses
+/// when the block is taken out; the block is a paragraph, heading or quote,
+/// one chunk.
+fn written_as_read(blocks: &[Block], at: usize) -> bool {
+    let own = written(std::slice::from_ref(&blocks[at]));
+    let mut without = blocks.to_vec();
+    without.remove(at);
+    let (file, rest) = (written(blocks), written(&without));
+    let file = file.trim_matches('\n');
+    let chunks = |text: &str| -> Vec<String> {
+        text.trim_matches('\n')
+            .split("\n\n")
+            .map(str::to_owned)
+            .collect()
+    };
+    let (all, rest) = (chunks(file), chunks(&rest));
+    let index = all
+        .iter()
+        .zip(&rest)
+        .position(|(a, b)| a != b)
+        .unwrap_or(rest.len());
+    let Some(chunk) = all.get(index) else {
+        return false;
+    };
+    if *chunk != own.trim_matches('\n') {
+        return false;
+    }
+    let from: usize = all[..index].iter().map(|chunk| chunk.len() + 2).sum();
+    let range = from..from + chunk.len();
+    pulldown_cmark::Parser::new_ext(file, pulldown_cmark::Options::ENABLE_STRIKETHROUGH)
+        .into_offset_iter()
+        .any(|(event, at)| {
+            matches!(
+                event,
+                pulldown_cmark::Event::Start(pulldown_cmark::Tag::Link { .. })
+            ) && range.start <= at.start
+                && at.end <= range.end
+        })
+}
+
 fn expected(blocks: &[Block]) -> Vec<Item> {
     let mut flat: Vec<Item> = Vec::new();
     // Whether some source text of the file holds a link reference definition.
@@ -1323,15 +1376,16 @@ fn expected(blocks: &[Block]) -> Vec<Item> {
                 indented_paragraph = Some(flat.len() - 1);
                 continue;
             }
-            if block.rev() == 0
-                && defined
+            if defined
                 && block.text().contains('[')
                 && matches!(
                     block.kind(),
                     BlockKind::Paragraph | BlockKind::Heading(_) | BlockKind::Blockquote
                 )
+                && (block.rev() == 0 || written_as_read(blocks, at))
             {
-                // A block that was not edited is written as it was read. When
+                // A block that was not edited, or was edited back to what it
+                // was, is written as it was read. When
                 // a definition in the file (typed in another block) makes a
                 // bracketed word of it a link, it reads back as source text
                 // with the same bytes, and as what it is when none does.
@@ -3345,7 +3399,7 @@ fn documents_that_failed_before_stay_fixed() {
 
 /// States of the wider generator (marks on one word, bracketed words, a
 /// definition inside a code block) that once failed, kept like the others.
-const FIXED_WIDE_STATES: [u64; 26] = [
+const FIXED_WIDE_STATES: [u64; 27] = [
     8_357_857_123_447_666_016,
     17_231_201_486_903_931_680,
     10_644_234_520_007_608_994,
@@ -3372,6 +3426,7 @@ const FIXED_WIDE_STATES: [u64; 26] = [
     15_166_085_901_536_085_388,
     10_985_704_985_822_909_169,
     600_975_315_039_696_756,
+    9_459_110_430_064_775_021,
 ];
 
 #[test]
@@ -3906,6 +3961,61 @@ fn the_oracle_asks_the_best_up_to_the_demand_and_only_the_text_beyond_it() {
     let back = back_of(&block);
     let (outcome, _) = judged(&block, &back.blocks[0]);
     outcome.unwrap_or_else(|why| panic!("beyond: {why}"));
+}
+
+/// A bracketed paragraph written as it was read (edited back to what it was)
+/// reads back as source text when another block defines its label, and only
+/// such a paragraph is excused: one that is typed, or whose text or marks
+/// differ from what was read, is written with a backslash and is exact.
+#[test]
+fn a_bracketed_paragraph_edited_back_is_excused_by_what_the_writer_wrote_and_nothing_wider() {
+    let definition = |text: &str| {
+        Block::created(
+            BlockId(9),
+            BlockKind::RawPassthrough,
+            text.to_owned(),
+            Vec::new(),
+        )
+    };
+    let read = || {
+        SceneDoc::parse("[ref]:\n\nplain\n")
+            .unwrap()
+            .blocks
+            .remove(0)
+    };
+    let first_is_source =
+        |blocks: &[Block]| matches!(expected(blocks).first(), Some(Item::Source { .. }));
+    // Read, edited, and edited back to what it was.
+    let mut back_again = read();
+    assert_eq!(back_again.rev(), 0);
+    back_again.set_text("changed", Vec::new());
+    back_again.set_text("[ref]:", Vec::new());
+    assert!(back_again.rev() > 1);
+    let blocks = [back_again, definition("[ref]: http://example.com")];
+    assert!(first_is_source(&blocks));
+    let file = written(&blocks);
+    let reloaded = SceneDoc::parse(&file).unwrap().blocks;
+    assert_eq!(reloaded[0].kind(), BlockKind::RawPassthrough, "{file:?}");
+    assert!(reads_back(&blocks, &reloaded).is_ok(), "{file:?}");
+    assert_eq!(written(&reloaded), file);
+    // Typed, or read and then changed: the writer escapes the bracket, the
+    // paragraph is exact, and a reload that read it as source text is refused.
+    let mut typed = read();
+    typed.set_text("[ref]: typed", Vec::new());
+    let mut with_marks = read();
+    with_marks.set_marks(vec![estel_core::Mark {
+        range: 1..4,
+        flags: MarkFlags::BOLD,
+    }]);
+    for paragraph in [typed, with_marks] {
+        let blocks = [paragraph, definition("[ref]: http://example.com")];
+        assert!(!first_is_source(&blocks), "{blocks:?}");
+        let file = written(&blocks);
+        let own = SceneDoc::parse(&file).unwrap().blocks;
+        assert_eq!(own[0].kind(), BlockKind::Paragraph, "{file:?}");
+        assert!(reads_back(&blocks, &own).is_ok(), "{file:?}");
+        assert!(reads_back(&blocks, &reloaded).is_err(), "{blocks:?}");
+    }
 }
 
 /// A mark that reads back only with the delimiters of a later run is lost on
