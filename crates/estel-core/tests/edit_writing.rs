@@ -1,6 +1,6 @@
 //! Scenes that were edited are written in a form that reads back.
 
-use estel_core::{Block, BlockId, BlockKind, SceneDoc};
+use estel_core::{Block, BlockId, BlockKind, Mark, MarkFlags, SceneDoc};
 
 fn save(blocks: Vec<Block>) -> String {
     SceneDoc {
@@ -1200,4 +1200,78 @@ fn a_heading_with_many_touching_marks_tries_every_edge_of_the_marks_it_has_to_na
     let file = save(vec![heading]);
     let flags = letters(&file);
     assert!(flags.contains("\u{628}is|"), "{file:?} {flags}");
+}
+
+/// Marks for the tests below: a bit mask of bold, italic and strike.
+fn flags(bits: u8) -> MarkFlags {
+    let mut flags = MarkFlags::NONE;
+    for (bit, flag) in [
+        (1, MarkFlags::BOLD),
+        (2, MarkFlags::ITALIC),
+        (4, MarkFlags::STRIKE),
+    ] {
+        if bits & bit != 0 {
+            flags = flags | flag;
+        }
+    }
+    flags
+}
+
+fn block_with_marks(kind: BlockKind, text: &str, marks: &[(std::ops::Range<usize>, u8)]) -> Block {
+    let marks = marks
+        .iter()
+        .map(|(range, bits)| Mark {
+            range: range.clone(),
+            flags: flags(*bits),
+        })
+        .collect();
+    Block::created(BlockId(1), kind, text.to_owned(), marks)
+}
+
+/// A list item whose marks cannot all be written is still a list item after a
+/// reload, and the second save is the first: what is written is the way the
+/// marks that are carried are written, so that a reader writing them again
+/// gives the same text (a list that is not written as it reads is source text).
+#[test]
+fn a_list_item_that_loses_a_mark_stays_a_list_item_and_writes_the_same_again() {
+    let text = "a\nb# not a headingboth sem_\na----~~";
+    let marks = [
+        (12..13, 2),
+        (13..14, 3),
+        (14..18, 1),
+        (18..22, 3),
+        (23..27, 1),
+    ];
+    let kind = BlockKind::ListItem {
+        ordered: false,
+        index: 0,
+        depth: 0,
+    };
+    let file = save(vec![block_with_marks(kind, text, &marks)]);
+    assert_eq!(
+        file,
+        "- a\n  b# not a he***a*ding*****both*** **sem\\_**\n  a----\\~\\~\n"
+    );
+    let back = SceneDoc::parse(&file).unwrap();
+    assert_eq!(back.blocks.len(), 1);
+    assert_eq!(back.blocks[0].kind(), kind);
+    assert_eq!(back.blocks[0].text(), text);
+    // The italic of the first marked letter is the loss; the rest stay.
+    let kept: Vec<(std::ops::Range<usize>, MarkFlags)> = back.blocks[0]
+        .marks()
+        .iter()
+        .map(|m| (m.range.clone(), m.flags))
+        .collect();
+    let wanted: Vec<(std::ops::Range<usize>, MarkFlags)> = marks[1..]
+        .iter()
+        .map(|(range, bits)| (range.clone(), flags(*bits)))
+        .collect();
+    assert_eq!(kept, wanted);
+    assert_eq!(back.to_markdown().unwrap(), file);
+    // The same words as a paragraph.
+    let file = save(vec![block_with_marks(BlockKind::Paragraph, text, &marks)]);
+    assert_eq!(
+        file,
+        "a\nb# not a he***a*ding*****both*** **sem\\_**\na----\\~\\~\n"
+    );
 }

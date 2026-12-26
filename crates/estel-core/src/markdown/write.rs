@@ -496,7 +496,47 @@ fn inline(block: &Block, heading: bool, check: bool, labels: &[String]) -> Strin
 }
 
 /// As `inline`, with the limits of the search for how to write the marks.
+///
+/// When a mark cannot be carried, the text read back has fewer marks than the
+/// block, and writing those would give other delimiters than the ones written
+/// (the search has other marks to fit). A list whose item is not written as it
+/// reads is source text, so what is written is the way the marks that are
+/// carried are written: reading it gives the same marks and writing them
+/// again gives the same text.
 fn inline_within(
+    block: &Block,
+    heading: bool,
+    check: bool,
+    labels: &[String],
+    search: &Search,
+) -> String {
+    let out = inline_fitted(block, heading, check, labels, search);
+    if !check || super::load::reads_back(&out, block, heading) {
+        return out;
+    }
+    let Some(read) = super::load::read_inline(&out, heading) else {
+        return out;
+    };
+    if read.text() != block.text() || read.marks() == block.marks() {
+        return out;
+    }
+    // The marks that were carried, written on their own.
+    let carried = Block::from_parts(
+        block.id,
+        block.kind(),
+        block.text().to_owned(),
+        read.marks().to_vec(),
+    );
+    // (With a search of its own: what the first one counted stays counted.)
+    let own = Search::within(search.most_tries, search.most_orders);
+    let again = inline_fitted(&carried, heading, check, labels, &own);
+    if again != out && super::load::reads_back(&again, &carried, heading) {
+        return again;
+    }
+    out
+}
+
+fn inline_fitted(
     block: &Block,
     heading: bool,
     check: bool,

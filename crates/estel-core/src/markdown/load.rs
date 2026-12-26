@@ -63,6 +63,20 @@ pub(crate) fn reads_back(inline: &str, block: &Block, heading: bool) -> bool {
     }
 }
 
+/// The one block `inline` (as written for a block) is read as, with the text
+/// and the marks the reader finds, none of them added to or left out.
+pub(crate) fn read_inline(inline: &str, heading: bool) -> Option<Block> {
+    let source = if heading {
+        format!("# {inline}")
+    } else {
+        inline.to_owned()
+    };
+    match read_with_definitions(&source, false).as_slice() {
+        [read] => Some(read.clone()),
+        _ => None,
+    }
+}
+
 /// A block before it has an id.
 struct Piece {
     kind: BlockKind,
