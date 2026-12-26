@@ -687,7 +687,7 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
                             block: index,
                             start: pin.range.start,
                         });
-                    let corner = pins::corner_height(row.height, row.size, row.lift);
+                    let corner = pins::corner_height(row.height, row.size, row.full_lift);
                     let moving = self.motions.and_then(|(motions, now, _)| {
                         let key = PinKey {
                             scene: slot,

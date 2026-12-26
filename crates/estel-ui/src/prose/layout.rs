@@ -81,6 +81,9 @@ pub struct VisualRow {
     /// How much room the row has above its line of text for the notes of its
     /// pins: nothing unless the rows are lifted and the row holds a pin.
     pub lift: f32,
+    /// The room the row's notes need above its text when it is fully lifted.
+    /// `lift` is as much of it as the row has now, while the lift slides.
+    pub full_lift: f32,
     /// How wide the row's text is, without the spaces at its end: from `x` to
     /// the right edge of the last piece.
     pub width: f32,
@@ -140,6 +143,27 @@ pub struct BlockLayout {
     pub marker: Option<Marker>,
     /// Whether a rule runs along the left edge over all the rows.
     pub rule: bool,
+}
+
+impl BlockLayout {
+    /// The layout with each row's lift taken to `scale` of what it is, from
+    /// 0 to 1, and the rows below moved to follow it. Only the places move:
+    /// nothing is wrapped or shaped again.
+    pub(super) fn slid(&self, scale: f32) -> BlockLayout {
+        let mut slid = self.clone();
+        let mut lifted = 0.0;
+        for (index, row) in slid.rows.iter_mut().enumerate() {
+            row.lift = row.full_lift * scale;
+            lifted += row.lift;
+            row.y = index as f32 * row.height + lifted;
+        }
+        slid.content_height = slid
+            .rows
+            .iter()
+            .map(|row| row.height + row.lift)
+            .sum::<f32>();
+        slid
+    }
 }
 
 /// How GPUI names a colour it paints.
@@ -486,6 +510,7 @@ fn text_rows(
                 x,
                 y: 0.0,
                 lift,
+                full_lift: lift,
                 width: cut.width,
                 hang: cut.hang,
                 height: face.line_height,

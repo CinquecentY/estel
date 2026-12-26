@@ -153,7 +153,7 @@ pub(super) fn pins_among(
                     // While the page has its pins open the whole drawn bar and
                     // head take the pointer, and the note takes none.
                     let (left, up, right, down) = if open && pin.note.is_some() {
-                        let corner = corner_height(row.height, row.size, row.lift);
+                        let corner = corner_height(row.height, row.size, row.full_lift);
                         open_hit_area(
                             column_left + pin.x,
                             row_top,

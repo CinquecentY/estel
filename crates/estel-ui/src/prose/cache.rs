@@ -31,17 +31,44 @@ pub struct LayoutKey {
     pub editing: Option<usize>,
 }
 
+/// All of the lift of a lifted row.
+pub(super) const WHOLE_LIFT: f32 = 1.0;
+
 /// Laid-out blocks by key. After every frame it keeps only what that frame
 /// used, so what it holds follows the window and not the length of the
 /// story.
-#[derive(Default)]
 pub struct LayoutCache {
     entries: HashMap<LayoutKey, Rc<BlockLayout>>,
     used: HashSet<LayoutKey>,
     made: usize,
+    /// How much of its lift a lifted row has while the lift slides, from 0
+    /// to 1. The layouts kept are the fully lifted ones; the places of the
+    /// rows are taken from them at this scale.
+    lift_scale: f32,
+}
+
+impl Default for LayoutCache {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+            used: HashSet::new(),
+            made: 0,
+            lift_scale: WHOLE_LIFT,
+        }
+    }
 }
 
 impl LayoutCache {
+    /// Sets how much of their lift the lifted rows have.
+    pub fn set_lift_scale(&mut self, scale: f32) {
+        self.lift_scale = scale;
+    }
+
+    /// How much of their lift the lifted rows have.
+    pub fn lift_scale(&self) -> f32 {
+        self.lift_scale
+    }
+
     /// The layout for `key`, made by `make` the first time it is asked for.
     pub fn get_or_layout(
         &mut self,

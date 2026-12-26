@@ -49,8 +49,14 @@ impl ProseView {
         let now = cx.background_executor().now();
         let opening = !self.markers_expanded;
         let was = self.motions.poses(now);
+        // The lift goes on from where it is, which is all of it or none of
+        // it when it is not sliding.
+        let lift = self.motions.lift_now(now, self.markers_expanded);
         self.markers_expanded = opening;
         self.motions.clear();
+        if !cx.reduce_motion() {
+            self.motions.begin_lift(lift, now, opening);
+        }
         self.press = if cx.reduce_motion() {
             None
         } else {
@@ -132,7 +138,7 @@ pub(super) fn start_motions(
                         ordinal: first + nth,
                         who: PinKey::who(pin.kind, &pin.range),
                     };
-                    let corner = corner_height(row.height, row.size, row.lift);
+                    let corner = corner_height(row.height, row.size, row.full_lift);
                     let from = press.was.get(&key).copied().unwrap_or(if press.opening {
                         Pose::closed()
                     } else {

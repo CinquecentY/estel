@@ -430,7 +430,15 @@ fn reveal(page: &Page) -> f32 {
 }
 
 fn lift(page: &Page) -> f32 {
-    rows(page).iter().map(|row| row.lift).fold(0.0, f32::max)
+    page.view.read_with(&page.cx, |window, cx| {
+        window
+            .prose()
+            .read(cx)
+            .drawn_layouts()
+            .iter()
+            .flat_map(|layout| layout.rows.iter().map(|row| row.lift))
+            .fold(0.0, f32::max)
+    })
 }
 
 fn animating(page: &Page) -> bool {
@@ -450,14 +458,16 @@ fn near(actual: f32, expected: f32) {
 fn opening_lifts_the_row_at_the_press_and_moves_the_bar_and_note_by_the_clock() {
     let mut page = with_text("one [TODO: first] two\n");
     key(&mut page, "ctrl-k m");
-    assert_eq!(lift(&page), 14.0, "the room is there at the press");
+    assert_eq!(lift(&page), 0.0, "the room grows from the press");
     assert!(animating(&page));
     near(bar(&page), 14.0);
     assert_eq!(reveal(&page), 0.0);
     wait(&mut page, 60);
+    assert!(lift(&page) > 0.0 && lift(&page) < 14.0);
     assert!(bar(&page) > 14.0);
     assert_eq!(reveal(&page), 0.0, "the note starts to unroll at 60 ms");
     wait(&mut page, 90);
+    assert_eq!(lift(&page), 14.0, "the room is all there at 150 ms");
     near(bar(&page), corner() + 4.0);
     assert!(reveal(&page) > 0.0 && reveal(&page) < 1.0);
     wait(&mut page, 150);
@@ -491,12 +501,13 @@ fn closing_rolls_the_note_back_then_drops_the_row_then_dips_the_bar() {
     wait(&mut page, 1);
     assert_eq!(
         lift(&page),
-        0.0,
-        "dropped in one step when the note is back"
+        14.0,
+        "the lift starts to shrink when the note is back"
     );
     assert_eq!(reveal(&page), 0.0);
     near(bar(&page), corner());
     wait(&mut page, 140);
+    assert_eq!(lift(&page), 0.0, "and is gone with the dip");
     near(bar(&page), 10.0);
     wait(&mut page, 169);
     near(bar(&page), 14.0);
@@ -567,10 +578,11 @@ fn a_press_while_opening_keeps_the_height_it_has_until_the_note_is_back_then_dip
     assert_eq!(lift(&page), 14.0, "the note is not quite back");
     near(bar(&page), corner() + 4.0);
     wait(&mut page, 1);
-    assert_eq!(lift(&page), 0.0);
+    assert!(lift(&page) < 14.0, "the lift shrinks");
     assert_eq!(reveal(&page), 0.0);
     assert!(bar(&page) <= corner() + 4.0, "it dips from where it was");
     wait(&mut page, 140);
+    assert_eq!(lift(&page), 0.0);
     near(bar(&page), 10.0);
     wait(&mut page, 169);
     near(bar(&page), 14.0);
@@ -588,10 +600,11 @@ fn a_press_before_the_note_began_drops_the_row_at_the_press_and_dips_from_the_he
     assert!(low > 14.0);
     key(&mut page, "ctrl-k m");
     near(bar(&page), low);
-    // The row has nothing to wait for: it is down one frame later.
+    // The row has nothing to wait for: it shrinks from the press.
     wait(&mut page, 1);
-    assert_eq!(lift(&page), 0.0);
+    assert!(lift(&page) < 14.0);
     wait(&mut page, 139);
+    assert_eq!(lift(&page), 0.0);
     near(bar(&page), 10.0);
     wait(&mut page, 170);
     assert_eq!(pins(&page)[0].state, PinState::Collapsed);
@@ -1410,6 +1423,8 @@ fn a_pin_opened_for_editing_in_a_motion_comes_back_at_rest_with_no_motion() {
     wait(&mut page, 50);
     key(&mut page, "escape");
     assert!(!editing(&page));
+    // The lift is done sliding.
+    wait(&mut page, 100);
     all_at_rest(&mut page);
 }
 
@@ -1509,7 +1524,8 @@ fn a_split_a_join_and_a_marker_typed_end_the_motions_and_so_does_their_undo() {
             type_text(&mut page, words);
         }
         key(&mut page, "ctrl-end");
-        wait(&mut page, 0);
+        // The lift is done sliding.
+        wait(&mut page, 100);
         assert!(!animating(&page), "{text:?}: after the edit");
         // Its undo, in the middle of a motion that started after the edit.
         let mut page = with_text(text);
@@ -1561,8 +1577,13 @@ fn two_pins_with_different_notes_back_at_different_times_dip_on_one_clock() {
     near(pins(&page)[0].bar_height, bars.0);
     near(pins(&page)[1].bar_height, bars.1);
     wait(&mut page, 100 - roll - 2);
-    assert_eq!(lift(&page), 0.0);
+    assert_eq!(
+        lift(&page),
+        lifted,
+        "the lift starts to shrink with the dip"
+    );
     wait(&mut page, 140);
+    assert_eq!(lift(&page), 0.0);
     for pin in pins(&page) {
         near(pin.bar_height, 10.0);
     }

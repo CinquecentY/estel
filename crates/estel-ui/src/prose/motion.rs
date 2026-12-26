@@ -318,11 +318,46 @@ pub struct Press {
     pub was: HashMap<PinKey, Pose>,
 }
 
+/// How the lift of the lifted rows goes from what it is to what the press
+/// asked for: all of it, over the time the bar rises, or none of it, from the
+/// moment the rows drop, over the time the bar dips.
+#[derive(Debug, Clone, Copy)]
+struct LiftRamp {
+    from: f32,
+    started: Instant,
+    opening: bool,
+    /// When the lift starts to shrink, for a closing press.
+    drop: Instant,
+}
+
+impl LiftRamp {
+    fn ends_at(&self) -> Instant {
+        if self.opening {
+            self.started + RISE
+        } else {
+            self.drop + DIP_DOWN
+        }
+    }
+
+    /// How much of the lift there is at `now`, from 0 to 1.
+    fn scale(&self, now: Instant) -> f32 {
+        let out = ease_out();
+        if self.opening {
+            let t = now.saturating_duration_since(self.started);
+            mix(self.from, WHOLE, out.sample(share(t, RISE)))
+        } else {
+            let t = now.saturating_duration_since(self.drop);
+            mix(self.from, 0.0, out.sample(share(t, DIP_DOWN)))
+        }
+    }
+}
+
 /// The motions of the pins of the page.
 #[derive(Debug, Default)]
 pub struct PinMotions {
     motions: HashMap<PinKey, PinMotion>,
     drop_at: Option<Instant>,
+    ramp: Option<LiftRamp>,
 }
 
 impl PinMotions {
@@ -346,6 +381,39 @@ impl PinMotions {
     pub fn clear(&mut self) {
         self.motions.clear();
         self.drop_at = None;
+        self.ramp = None;
+    }
+
+    /// How much of the lift the rows have at `now`, from 0 to 1: the lift
+    /// that is sliding, or all of it when it is not.
+    pub fn lift_scale(&self, now: Instant) -> f32 {
+        self.ramp.map_or(WHOLE, |ramp| ramp.scale(now))
+    }
+
+    /// How much of the lift the rows have at `now` when `open` says whether
+    /// the page is open, for a press that takes the lift from there.
+    pub fn lift_now(&self, now: Instant, open: bool) -> f32 {
+        self.ramp
+            .map_or(if open { WHOLE } else { 0.0 }, |ramp| ramp.scale(now))
+    }
+
+    /// Starts the lift sliding from `from` at the press at `started`. A
+    /// closing lift holds until the notes are back: until the drop that
+    /// [`Self::set_drop`] gives, which is by default the time a whole note
+    /// takes to roll back.
+    pub fn begin_lift(&mut self, from: f32, started: Instant, opening: bool) {
+        self.ramp = Some(LiftRamp {
+            from,
+            started,
+            opening,
+            drop: started + NOTE_ROLL_BACK,
+        });
+    }
+
+    /// Whether the lift is still sliding at `now`, which keeps the rows laid
+    /// out lifted.
+    pub fn sliding(&self, now: Instant) -> bool {
+        self.ramp.is_some_and(|ramp| now < ramp.ends_at())
     }
 
     /// Sets when the rows drop, when the motions close the pins: the last of
@@ -362,6 +430,9 @@ impl PinMotions {
             motion.drop = drop;
         }
         self.drop_at = Some(drop);
+        if let Some(ramp) = self.ramp.as_mut().filter(|ramp| !ramp.opening) {
+            ramp.drop = drop;
+        }
     }
 
     /// Whether the rows are still lifted by a closing at `now`.
@@ -375,7 +446,10 @@ impl PinMotions {
         if self.motions.is_empty() || self.drop_at.is_some_and(|at| now >= at) {
             self.drop_at = None;
         }
-        !self.motions.is_empty() || self.drop_at.is_some()
+        if !self.sliding(now) {
+            self.ramp = None;
+        }
+        !self.motions.is_empty() || self.drop_at.is_some() || self.ramp.is_some()
     }
 
     /// Ends the motion of the pin at this place, whoever it was started for.

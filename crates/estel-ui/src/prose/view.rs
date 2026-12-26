@@ -222,7 +222,7 @@ pub(super) fn lay_out_scene(
                 // whether its layout is made now or taken from the cache.
                 notes.borrow_mut().own(owner);
             }
-            cache.get_or_layout(key, || {
+            let laid = cache.get_or_layout(key, || {
                 // A block laid out again keeps the notes its layout asks
                 // for, and no others.
                 if let Some(notes) = notes {
@@ -233,7 +233,15 @@ pub(super) fn lay_out_scene(
                     notes.borrow_mut().end_layout();
                 }
                 laid
-            })
+            });
+            // While the lift slides, the places of the rows are those of the
+            // fully lifted layout at the scale of the moment.
+            let scale = cache.lift_scale();
+            if key.markers_expanded && scale < super::cache::WHOLE_LIFT {
+                std::rc::Rc::new(laid.slid(scale))
+            } else {
+                laid
+            }
         })
         .collect();
     let before_divider = slot + 1 < slots.len();
@@ -564,6 +572,23 @@ impl ProseView {
         self.cache.layouts()
     }
 
+    /// The layouts of the blocks as the last frame drew them, which differ
+    /// from the kept ones while the lift slides. For tests.
+    #[doc(hidden)]
+    pub fn drawn_layouts(&self) -> Vec<std::rc::Rc<super::layout::BlockLayout>> {
+        let mut slots: Vec<&usize> = self.laid.keys().collect();
+        slots.sort();
+        slots
+            .into_iter()
+            .flat_map(|slot| {
+                self.laid[slot]
+                    .blocks
+                    .iter()
+                    .map(|placed| placed.layout.clone())
+            })
+            .collect()
+    }
+
     /// Whether the focus ring is asked for. It shows only while the page also
     /// has the focus.
     pub fn ring(&self) -> bool {
@@ -608,7 +633,16 @@ impl ProseView {
         // until the notes are back.
         let lifted = self.markers_expanded
             || self.press.as_ref().is_some_and(|press| !press.opening)
-            || self.motions.lifted(now);
+            || self.motions.lifted(now)
+            || self.motions.sliding(now);
+        // The lifted rows have as much of their lift as the press has slid
+        // them to: the layouts are the fully lifted ones, and only the places
+        // of the rows change from frame to frame.
+        self.cache.set_lift_scale(if lifted {
+            self.motions.lift_scale(now)
+        } else {
+            super::cache::WHOLE_LIFT
+        });
         let ctx = LayoutContext {
             text,
             typography: &typography,
