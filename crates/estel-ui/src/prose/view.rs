@@ -57,6 +57,27 @@ struct RowPlace {
     block: usize,
     byte: usize,
     y: f32,
+    /// The room the rows lift above this row's text, from the top of the
+    /// scene to the row, as the layout the place was found in had it.
+    lift: f32,
+}
+
+/// The room the rows lift in a scene above the text line that holds `byte` of
+/// block `block`, that line's own included.
+fn lift_through(scene: &SceneLayout, block: usize, byte: usize) -> f32 {
+    let above: f32 = scene.blocks[..block.min(scene.blocks.len())]
+        .iter()
+        .map(|placed| placed.layout.rows.iter().map(|row| row.lift).sum::<f32>())
+        .sum();
+    let Some(placed) = scene.blocks.get(block) else {
+        return above;
+    };
+    let rows = &placed.layout.rows;
+    let held = rows
+        .iter()
+        .rposition(|row| row.range.start <= byte)
+        .unwrap_or(0);
+    above + rows.iter().take(held + 1).map(|row| row.lift).sum::<f32>()
 }
 
 impl RowPlace {
@@ -93,6 +114,7 @@ impl RowPlace {
                     block: at.block,
                     byte: at.byte,
                     y,
+                    lift: lift_through(scene, at.block, at.byte),
                 });
             }
         }
@@ -113,6 +135,7 @@ impl RowPlace {
                             block,
                             byte: row.range.start,
                             y,
+                            lift: lift_through(scene, block, row.range.start),
                         });
                     }
                 }
@@ -586,7 +609,11 @@ impl ProseView {
             .caret
             .selection
             .and_then(|selection| pos_of(session, self.page.slots(), &selection.head));
-        let kept_row = if changed {
+        // While rows are lifted, or were, a row that gains or loses its lift
+        // moves the text under it: the row the writer is looking at is kept
+        // for that too.
+        let watch_lift = lifted || self.last_lifted == Some(true);
+        let kept_row = if changed || watch_lift {
             RowPlace::of(&self.page, &self.laid, caret_at, pane_height)
         } else {
             None
@@ -646,7 +673,8 @@ impl ProseView {
                 if !known || (height - self.page.height(slot)).abs() > SAME_HEIGHT {
                     self.page.set_measured_height(slot, height);
                 }
-                if let Some(row) = &kept_row
+                if changed
+                    && let Some(row) = &kept_row
                     && row.slot == slot
                     && let Some(distance) = row.distance_in(&scene)
                 {
@@ -660,6 +688,19 @@ impl ProseView {
             if self.page.materialize_range() == reach {
                 break;
             }
+        }
+
+        // A row's lift changed by something else than the key (a marker
+        // opened for editing or put back, a note of other lines after an
+        // edit): the text of the row the writer is looking at stays where it
+        // was, as far as the page's ends let it.
+        if !changed
+            && let Some(row) = &kept_row
+            && let Some(scene) = layouts.get(&row.slot)
+            && (lift_through(scene, row.block, row.byte) - row.lift).abs() > SAME_HEIGHT as f32
+            && let Some(distance) = row.distance_in(scene)
+        {
+            self.page.restore_anchor(row.slot, distance);
         }
 
         let visible: Vec<(usize, f32)> = self

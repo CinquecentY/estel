@@ -1354,3 +1354,167 @@ fn a_split_a_join_and_a_marker_typed_end_the_motions_and_so_does_their_undo() {
         all_at_rest(&mut page);
     }
 }
+
+#[test]
+fn two_pins_with_different_notes_back_at_different_times_dip_on_one_clock() {
+    let mut page = with_text("a [TODO: one] b [RETCON: two] c\n");
+    key(&mut page, "ctrl-k m");
+    wait(&mut page, 150);
+    // The first pin is opened for editing and put back: it rests, open, while
+    // the second is still unrolling.
+    key(&mut page, "right right right escape");
+    assert_eq!(motions(&page), 1);
+    let (rest, moving) = (pins(&page)[0].reveal, pins(&page)[1].reveal);
+    assert_eq!(rest, 1.0);
+    assert!(moving > 0.0 && moving < 1.0);
+    let (bars, lifted) = (
+        (pins(&page)[0].bar_height, pins(&page)[1].bar_height),
+        lift(&page),
+    );
+    key(&mut page, "ctrl-k m");
+    // The second pin's note is back before the first one's; it waits.
+    let roll = (moving * 100.0) as u64;
+    wait(&mut page, roll + 2);
+    assert_eq!(pins(&page)[1].reveal, 0.0);
+    assert!(pins(&page)[0].reveal > 0.0);
+    assert_eq!(lift(&page), lifted, "the row waits for the last note");
+    near(pins(&page)[0].bar_height, bars.0);
+    near(pins(&page)[1].bar_height, bars.1);
+    wait(&mut page, 100 - roll - 2);
+    assert_eq!(lift(&page), 0.0);
+    wait(&mut page, 140);
+    for pin in pins(&page) {
+        near(pin.bar_height, 10.0);
+    }
+    wait(&mut page, 170);
+    for pin in pins(&page) {
+        assert_eq!(pin.state, PinState::Collapsed);
+    }
+    assert!(!animating(&page));
+}
+
+// The text keeps its place whenever a row's lift changes --------------------------
+
+fn long_page(pin_row: &str) -> String {
+    let long = "A paragraph of plain words. ".repeat(120);
+    format!("{long}\n\n{pin_row}\n\n{long}\n")
+}
+
+/// Where the text line that holds `word` stands, from the top of the pane.
+fn text_y(page: &Page, word: &str) -> f32 {
+    page.rows()
+        .iter()
+        .find(|row| row.3.contains(word))
+        .map(|row| row.1)
+        .unwrap_or_else(|| panic!("no row shows {word:?}"))
+}
+
+#[track_caller]
+fn keeps(page: &Page, word: &str, before: f32, what: &str) {
+    let now = text_y(page, word);
+    assert!((now - before).abs() < 0.5, "{what}: {before} -> {now}");
+}
+
+fn wheel(page: &mut Page, delta: f32) {
+    use gpui_kit::test::TestWindowExt;
+    page.with_window(|window, cx| {
+        window.scroll(
+            "prose-editor",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.0), gpui_kit::px(delta))),
+            cx,
+        );
+    });
+}
+
+/// The pin row stands in the middle of the pane, the caret on it.
+fn on_the_pin_row() -> Page {
+    let mut page = with_text(&long_page("one [TODO: first] two"));
+    key(&mut page, "ctrl-down");
+    wheel(&mut page, -400.0);
+    page.frame();
+    open_now(&mut page);
+    let y = text_y(&page, "one");
+    assert!(y > 100.0 && y < 700.0, "the row is in the middle: {y}");
+    page
+}
+
+#[test]
+fn entering_a_marker_by_the_arrows_and_leaving_it_keeps_the_text_where_it_was() {
+    let mut page = on_the_pin_row();
+    let before = text_y(&page, "one");
+    key(&mut page, "right right right right right");
+    assert!(editing(&page));
+    keeps(&page, "one", before, "entering");
+    key(&mut page, "escape");
+    assert!(!editing(&page));
+    keeps(&page, "one", before, "leaving by escape");
+    key(&mut page, "home right right right right right");
+    assert!(editing(&page));
+    key(&mut page, "end");
+    assert!(!editing(&page));
+    keeps(&page, "one", before, "walking out");
+}
+
+#[test]
+fn a_click_on_an_open_bar_does_not_move_the_text_under_the_pointer() {
+    let mut page = on_the_pin_row();
+    at_scale(&mut page, 1.0);
+    let before = text_y(&page, "one");
+    let g = pins(&page)[0].clone();
+    let foot = hit_area(g.x, g.y, g.height, 16.5, Pane::default()).3;
+    let area = hit_area(g.x, g.y, g.height, 16.5, Pane::default());
+    let centre = (area.0 + area.2) / 2.0;
+    press(
+        &mut page,
+        (centre, foot - corner() + 4.0),
+        1,
+        gpui_kit::Modifiers::default(),
+    );
+    assert!(editing(&page));
+    keeps(&page, "one", before, "the click");
+    key(&mut page, "escape");
+    keeps(&page, "one", before, "leaving");
+}
+
+#[test]
+fn a_note_that_grows_to_two_lines_after_an_edit_keeps_the_text_where_it_was() {
+    let mut page = on_the_pin_row();
+    key(&mut page, "right right right right right");
+    key(
+        &mut page,
+        "right right right right right right right right right right right",
+    );
+    type_text(
+        &mut page,
+        &" with a good many more words than one line holds here".repeat(2),
+    );
+    // The caret stands on the last row of the marker's source, which holds
+    // "two"; that row is the one the writer is looking at.
+    let before = text_y(&page, "two");
+    key(&mut page, "escape");
+    assert!(!editing(&page));
+    assert!(
+        lift(&page) > 14.0,
+        "the note is longer now: {}",
+        lift(&page)
+    );
+    keeps(&page, "two", before, "leaving the marker");
+}
+
+#[test]
+fn at_the_top_of_the_page_the_text_moves_by_what_cannot_be_held() {
+    // With nothing above the row the page cannot be scrolled lower than its
+    // top, so a row that loses its lift moves up by it.
+    let mut page = with_text("one [TODO: first] two\n");
+    open_now(&mut page);
+    let lifted = text_y(&page, "one");
+    key(&mut page, "right right right right right");
+    assert!(editing(&page));
+    let editing_y = text_y(&page, "one");
+    assert!(
+        (lifted - editing_y - 14.0).abs() < 0.5,
+        "{lifted} -> {editing_y}"
+    );
+    key(&mut page, "escape");
+    keeps(&page, "one", lifted, "back at the top");
+}
