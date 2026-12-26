@@ -3257,7 +3257,7 @@ fn documents_that_failed_before_stay_fixed() {
 
 /// States of the wider generator (marks on one word, bracketed words, a
 /// definition inside a code block) that once failed, kept like the others.
-const FIXED_WIDE_STATES: [u64; 25] = [
+const FIXED_WIDE_STATES: [u64; 26] = [
     8_357_857_123_447_666_016,
     17_231_201_486_903_931_680,
     10_644_234_520_007_608_994,
@@ -3283,6 +3283,7 @@ const FIXED_WIDE_STATES: [u64; 25] = [
     6_064_053_019_225_391_704,
     15_166_085_901_536_085_388,
     10_985_704_985_822_909_169,
+    600_975_315_039_696_756,
 ];
 
 #[test]

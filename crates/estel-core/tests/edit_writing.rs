@@ -721,6 +721,120 @@ fn an_item_with_an_escaped_label_in_a_file_with_definitions_stays_an_item() {
     assert!(file.starts_with("- [ ] open\n"), "{file:?}");
 }
 
+/// Whether the reader makes `typed` (a bracketed word) a link next to the
+/// definition: asked of the reader itself.
+fn the_reader_links(typed: &str, definition: &str) -> bool {
+    use pulldown_cmark::{Event, Options, Parser, Tag};
+    let source = format!("{typed}\n\n{definition}\n");
+    Parser::new_ext(&source, Options::ENABLE_STRIKETHROUGH)
+        .any(|event| matches!(event, Event::Start(Tag::Link { .. })))
+}
+
+/// Bracketed words and the definition they are set against: the reader
+/// matches the label with white space and line breaks folded to one space,
+/// trimmed at both ends, and the case folded.
+const LABELS: [(&str, &str); 16] = [
+    ("[\nref]", "[ref]: http://example.com"),
+    ("[ref\n]", "[ref]: http://example.com"),
+    ("[ref\nx]", "[ref x]: http://example.com"),
+    ("[ref  \t  x]", "[ref x]: http://example.com"),
+    ("[ ref ]", "[ref]: http://example.com"),
+    ("[ref x]", "[ref \t\n x]: http://example.com"),
+    ("[REF]", "[ref]: http://example.com"),
+    ("[Ref]", "[ref]: http://example.com"),
+    ("[ref]", "[REF]: http://example.com"),
+    ("[\u{c4}rger]", "[\u{e4}rger]: http://example.com"),
+    ("[STRASSE]", "[stra\u{df}e]: http://example.com"),
+    ("[stra\u{df}e]", "[STRASSE]: http://example.com"),
+    (
+        "[\u{3a3}\u{391}\u{3a3}]",
+        "[\u{3c3}\u{3b1}\u{3c2}]: http://example.com",
+    ),
+    // Not the same label for the reader.
+    ("[refs]", "[ref]: http://example.com"),
+    ("[ref\u{a0}x]", "[ref x]: http://example.com"),
+    ("[ref\n\n x]", "[ref x]: http://example.com"),
+];
+
+#[test]
+fn a_bracketed_word_is_compared_with_the_definitions_as_the_reader_matches_labels() {
+    let mut escaped = 0;
+    for (typed, definition) in LABELS {
+        let links = the_reader_links(typed, definition);
+        // The text of a block never holds a blank line.
+        if typed.contains("\n\n") {
+            continue;
+        }
+        let file = save(vec![
+            block(0, BlockKind::Paragraph, typed),
+            block(1, BlockKind::RawPassthrough, definition),
+        ]);
+        let want = if links {
+            escaped += 1;
+            format!("\\{typed}\n\n{definition}\n")
+        } else {
+            format!("{typed}\n\n{definition}\n")
+        };
+        assert_eq!(file, want, "{typed:?} against {definition:?}");
+        let again = SceneDoc::parse(&file).unwrap();
+        assert_eq!(again.blocks.len(), 2, "{file:?}");
+        assert_eq!(again.blocks[0].kind(), BlockKind::Paragraph, "{file:?}");
+        assert_eq!(again.blocks[0].text(), typed, "{file:?}");
+        assert_eq!(save(again.blocks), file, "{file:?}");
+    }
+    assert!(escaped >= 12, "{escaped}");
+}
+
+/// What is compared with the definitions is the word as it is written, with
+/// the delimiters of its marks and the backslashes before its characters, not
+/// the word as it was typed.
+#[test]
+fn a_bracketed_word_is_compared_with_the_definitions_as_it_is_written() {
+    // Bold over `ref` is written `[**ref**]`, which is a definition's label.
+    let typed = block_with_marks(BlockKind::Paragraph, "[ref] x", &[(1..4, 1)]);
+    let file = save(vec![
+        typed,
+        block(
+            1,
+            BlockKind::RawPassthrough,
+            "[**ref**]: http://example.com",
+        ),
+    ]);
+    let again = SceneDoc::parse(&file).unwrap();
+    assert_eq!(again.blocks.len(), 2, "{file:?}");
+    assert_eq!(again.blocks[0].kind(), BlockKind::Paragraph, "{file:?}");
+    assert_eq!(again.blocks[0].text(), "[ref] x", "{file:?}");
+    assert_eq!(again.blocks[0].marks().len(), 1, "{file:?}");
+    assert_eq!(save(again.blocks), file, "{file:?}");
+    // A backslash of the text is written twice, and the label has both.
+    let file = save(vec![
+        block(0, BlockKind::Paragraph, "[a\\]"),
+        block(1, BlockKind::RawPassthrough, "[a\\\\]: http://example.com"),
+    ]);
+    let again = SceneDoc::parse(&file).unwrap();
+    assert_eq!(again.blocks[0].kind(), BlockKind::Paragraph, "{file:?}");
+    assert_eq!(again.blocks[0].text(), "[a\\]", "{file:?}");
+    assert_eq!(save(again.blocks), file, "{file:?}");
+}
+
+#[test]
+fn a_paragraph_that_was_not_edited_is_source_text_only_where_the_reader_makes_it_a_link() {
+    for (typed, definition) in LABELS {
+        if typed.contains("\n\n") {
+            continue;
+        }
+        let file = format!("{typed}\n\n{definition}\n");
+        let scene = SceneDoc::parse(&file).unwrap();
+        let kind = if the_reader_links(typed, definition) {
+            BlockKind::RawPassthrough
+        } else {
+            BlockKind::Paragraph
+        };
+        assert_eq!(scene.blocks[0].kind(), kind, "{file:?}");
+        assert_eq!(save(scene.blocks), file, "{file:?}");
+    }
+}
+
 const HEAD: &str = "---\nid: 0194e0d5-0000-7000-8000-000000000001\ntitle: T\n---\n\n";
 
 /// The scene file of `body`, read, with the text of the block whose text is

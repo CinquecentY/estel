@@ -8,20 +8,61 @@ use estel_io::text::is_blank;
 
 use crate::scene::{Block, BlockKind, Mark, MarkFlags, SceneDoc, SceneError, Written};
 
-/// The labels of the link reference definitions in the source text of a scene,
-/// in the form a reader compares them (lower case, blanks as one space).
+/// The link reference definitions in the source text of a scene.
 ///
-/// A bracketed word that is one of them reads as a link in the same file, so
-/// a block that is written gets a backslash before its bracket. A block that
-/// was not edited is written as it was read, and was read with the
-/// definitions that were there then: only the labels of source text that was
-/// not edited count for it.
+/// A bracketed word that one of them makes a link in the same file reads as a
+/// link, so a block that is written gets a backslash before its bracket. A
+/// block that was not edited is written as it was read, and was read with the
+/// definitions that were there then: only the definitions of source text that
+/// was not edited count for it.
 #[derive(Default)]
 pub(crate) struct Defined {
     /// The labels of source text that was not edited.
-    loaded: Vec<String>,
+    loaded: Labels,
     /// The labels of all source text.
-    all: Vec<String>,
+    all: Labels,
+}
+
+/// The labels some definitions have. Whether a bracketed word is one of them
+/// is asked of the reader, which matches a label with its white space and
+/// line breaks folded to one space, trimmed at both ends, and its case
+/// folded.
+#[derive(Default)]
+pub(crate) struct Labels {
+    /// One definition for each label, as the reader keeps the label.
+    source: String,
+    /// What the reader said about a bracketed word already asked about.
+    asked: std::cell::RefCell<std::collections::HashMap<String, bool>>,
+}
+
+impl Labels {
+    fn add(&mut self, label: &str) {
+        self.source.push('[');
+        self.source.push_str(label);
+        self.source.push_str("]: /\n");
+    }
+
+    /// Whether the bracketed word `[word]`, `word` as it stands between the
+    /// brackets, is read as a link by a definition of these labels.
+    fn make_a_link(&self, word: &str) -> bool {
+        if self.source.is_empty() {
+            return false;
+        }
+        if let Some(&known) = self.asked.borrow().get(word) {
+            return known;
+        }
+        let source = format!("[{word}]\n\n{}", self.source);
+        let links =
+            pulldown_cmark::Parser::new_ext(&source, pulldown_cmark::Options::ENABLE_STRIKETHROUGH)
+                .any(|event| {
+                    matches!(
+                        event,
+                        pulldown_cmark::Event::Start(pulldown_cmark::Tag::Link { .. })
+                    )
+                });
+        self.asked.borrow_mut().insert(word.to_owned(), links);
+        links
+    }
 }
 
 impl Defined {
@@ -41,9 +82,9 @@ impl Defined {
         {
             for label in labels_defined_by(block.text()) {
                 if block.rev() == 0 {
-                    defined.loaded.push(label.clone());
+                    defined.loaded.add(&label);
                 }
-                defined.all.push(label);
+                defined.all.add(&label);
             }
         }
         defined
@@ -51,45 +92,80 @@ impl Defined {
 
     /// Whether no label is defined.
     pub(super) fn is_empty(&self) -> bool {
-        self.all.is_empty()
+        self.all.source.is_empty()
     }
 
     /// The labels to write a block with: all of them for a block that was
     /// edited, those that were there when the file was read for one that was
     /// not.
-    fn labels(&self, edited: bool) -> &[String] {
+    fn labels(&self, edited: bool) -> &Labels {
         if edited { &self.all } else { &self.loaded }
     }
 }
 
-/// The labels the reader finds defined in `source`, read alone.
+/// The labels the reader finds defined in `source`, read alone, as it keeps
+/// them.
 fn labels_defined_by(source: &str) -> Vec<String> {
     let parser =
         pulldown_cmark::Parser::new_ext(source, pulldown_cmark::Options::ENABLE_STRIKETHROUGH);
-    parser
+    let mut labels: Vec<String> = parser
         .reference_definitions()
         .iter()
-        .map(|(label, _)| normal_label(label))
+        .map(|(label, _)| label.to_owned())
         // A label with nothing in it defines nothing.
-        .filter(|label| !label.is_empty())
-        .collect()
+        .filter(|label| !label.trim().is_empty())
+        .collect();
+    labels.sort();
+    labels.dedup();
+    labels
 }
 
-fn normal_label(label: &str) -> String {
-    label
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase()
+/// Puts a backslash in front of each `[` of `written` that opens a bracketed
+/// word a definition makes a link. The word is looked at as it is written,
+/// with the delimiters of its marks and the backslashes in it.
+fn escape_defined_labels(written: String, labels: &Labels) -> String {
+    if labels.source.is_empty() || !written.contains('[') {
+        return written;
+    }
+    let mut out = String::with_capacity(written.len() + 2);
+    let mut chars = written.char_indices();
+    while let Some((at, ch)) = chars.next() {
+        match ch {
+            '\\' => {
+                out.push(ch);
+                if let Some((_, next)) = chars.next() {
+                    out.push(next);
+                }
+            }
+            '[' => {
+                if let Some(word) = bracketed_word(&written[at + 1..])
+                    && labels.make_a_link(word)
+                {
+                    out.push('\\');
+                }
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
-/// Whether the `[` at `at` opens a bracketed word that is one of `labels`.
-fn opens_defined_label(text: &str, at: usize, labels: &[String]) -> bool {
-    let rest = &text[at + 1..];
-    let Some(end) = rest.find([']', '[', '\n']) else {
-        return false;
-    };
-    rest[end..].starts_with(']') && labels.contains(&normal_label(&rest[..end]))
+/// What stands between the `[` that was just read and the `]` that closes it,
+/// if one does before another `[`; a backslash escapes the character after it.
+fn bracketed_word(rest: &str) -> Option<&str> {
+    let mut chars = rest.char_indices();
+    while let Some((at, ch)) = chars.next() {
+        match ch {
+            '\\' => {
+                chars.next();
+            }
+            '[' => return None,
+            ']' => return Some(&rest[..at]),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// How many times the body is written again at most, each time from what a
@@ -507,7 +583,7 @@ const DELIMITERS: [(MarkFlags, &str); 3] = [
 /// The block's text with its marks written as Markdown and every symbol that
 /// would start Markdown written with a backslash. Blanks at the edge of a
 /// marked run go outside the delimiters, where Markdown needs them.
-fn inline(block: &Block, heading: bool, check: bool, labels: &[String]) -> String {
+fn inline(block: &Block, heading: bool, check: bool, labels: &Labels) -> String {
     inline_within(
         block,
         heading,
@@ -529,7 +605,7 @@ fn inline_within(
     block: &Block,
     heading: bool,
     check: bool,
-    labels: &[String],
+    labels: &Labels,
     search: &Search,
 ) -> String {
     let out = inline_fitted(block, heading, check, labels, search);
@@ -562,7 +638,7 @@ fn inline_fitted(
     block: &Block,
     heading: bool,
     check: bool,
-    labels: &[String],
+    labels: &Labels,
     search: &Search,
 ) -> String {
     let all: Vec<Placed> = block.marks().iter().cloned().map(Placed::plain).collect();
@@ -674,7 +750,7 @@ fn marks_as_a_whole(
     block: &Block,
     heading: bool,
     than: usize,
-    labels: &[String],
+    labels: &Labels,
     search: &Search,
     fitted: &[Placed],
 ) -> Option<String> {
@@ -748,7 +824,7 @@ fn the_best_way_to_write(
     heading: bool,
     known: Known<'_>,
     group: &[Mark],
-    labels: &[String],
+    labels: &Labels,
     search: &Search,
     room: usize,
 ) -> Option<Vec<Placed>> {
@@ -1113,7 +1189,7 @@ fn fit(
     kept: &[Placed],
     mark: &Mark,
     heading: bool,
-    labels: &[String],
+    labels: &Labels,
 ) -> Option<Placed> {
     let text = block.text();
     let ranges = narrowed(block, mark);
@@ -1149,7 +1225,7 @@ fn fit(
     None
 }
 
-fn inline_with_marks(text: &str, marks: &[Placed], heading: bool, labels: &[String]) -> String {
+fn inline_with_marks(text: &str, marks: &[Placed], heading: bool, labels: &Labels) -> String {
     let mut pieces: Vec<(std::ops::Range<usize>, Vec<usize>)> = Vec::new();
     let mut position = 0;
     for Placed {
@@ -1191,12 +1267,12 @@ fn inline_with_marks(text: &str, marks: &[Placed], heading: bool, labels: &[Stri
             delimiter(&mut out, DELIMITERS[at].1);
             open.push(at);
         }
-        escape(&mut out, text, range, heading, labels);
+        escape(&mut out, text, range, heading);
     }
     for at in open.into_iter().rev() {
         delimiter(&mut out, DELIMITERS[at].1);
     }
-    out
+    escape_defined_labels(out, labels)
 }
 
 /// Appends a delimiter. A backslash of the text just before it would escape
@@ -1210,14 +1286,10 @@ fn delimiter(out: &mut String, delimiter: &str) {
 }
 
 /// Appends `text[range]`, escaping what Markdown would take for syntax.
-/// `[` and a lone `]` stay as they are: a bracketed word is not a link.
-fn escape(
-    out: &mut String,
-    text: &str,
-    range: std::ops::Range<usize>,
-    heading: bool,
-    labels: &[String],
-) {
+/// `[` and a lone `]` stay as they are: a bracketed word is not a link, and
+/// one a definition would make a link is given its backslash after, from what
+/// is written.
+fn escape(out: &mut String, text: &str, range: std::ops::Range<usize>, heading: bool) {
     for (offset, ch) in text[range.clone()].char_indices() {
         let at = range.start + offset;
         let before = text[..at].chars().next_back();
@@ -1228,7 +1300,6 @@ fn escape(
         let blank_after = matches!(after, None | Some('\n' | ' ' | '\t'));
         let escaped = match ch {
             '`' | '*' | '~' => true,
-            '[' => opens_defined_label(text, at, labels),
             '\\' => after.is_none_or(|next| next == '\n' || next.is_ascii_punctuation()),
             '_' => {
                 !(before.is_some_and(char::is_alphanumeric)
@@ -1287,7 +1358,7 @@ mod tests {
     }
 
     fn write_within(block: &Block, search: &Search) -> String {
-        inline_within(block, false, true, &[], search)
+        inline_within(block, false, true, &Labels::default(), search)
     }
 
     /// A strike that closes only inside an italic, after a bold and strike.
@@ -1615,7 +1686,7 @@ mod tests {
     /// ways, 4096 orders as usual.
     fn tries_of_a_complete_search(block: &Block, heading: bool) -> usize {
         let search = Search::within(usize::MAX / 2, 4096);
-        inline_within(block, heading, true, &[], &search);
+        inline_within(block, heading, true, &Labels::default(), &search);
         search.tries.get()
     }
 
@@ -1793,7 +1864,7 @@ mod tests {
         let mut most = 0;
         let mut check = |block: &Block, heading: bool| {
             let search = Search::usual_for(block.text().len());
-            inline_within(block, heading, true, &[], &search);
+            inline_within(block, heading, true, &Labels::default(), &search);
             most = most.max(search.tries.get());
             assert!(
                 search.tries.get() <= search.most_tries,
