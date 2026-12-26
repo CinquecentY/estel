@@ -69,7 +69,7 @@ fn page_of(seed: u64, blocks: usize) -> (String, Vec<Made>) {
             _ => ("", 4 + rng.next(60)),
         };
         // Quotes and list items that follow each other would be one block.
-        if previous_prefix != "" && prefix != "# " {
+        if !previous_prefix.is_empty() && prefix != "# " {
             (prefix, body_words) = ("", 4 + rng.next(60));
         }
         if at + 1 == blocks {
