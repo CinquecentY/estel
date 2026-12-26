@@ -257,6 +257,9 @@ pub struct ProseView {
     /// Where the pointer rests over the pane, so that the pin under it is
     /// found again when the page moves under it.
     pub(super) pointer: Option<(f32, f32)>,
+    /// Where the pane stands in the window and at what scale, as the pointer
+    /// last told: a pin's hit area follows the pin as it is drawn.
+    pub(super) pin_pane: super::pins::Pane,
     /// Where the caret was when the window was last told, so it is told when
     /// it moves.
     reported_caret: Option<Selection<super::place::Place>>,
@@ -315,6 +318,7 @@ impl ProseView {
             editing: None,
             hovered_pin: None,
             pointer: None,
+            pin_pane: super::pins::Pane::default(),
             reported_caret: None,
             _subscriptions: vec![watch],
         }
@@ -643,7 +647,7 @@ impl ProseView {
         // it is the one of this frame.
         if let Some((x, y)) = self.pointer {
             let left = ((pane_width - column) / 2.0).max(0.0);
-            let pins = super::marker_edit::pins_among(&layouts, &self.page, left);
+            let pins = super::marker_edit::pins_among(&layouts, &self.page, left, self.pin_pane);
             self.hovered_pin = super::marker_edit::pin_in(&pins, x, y);
         }
         let mut builder = FrameBuilder::new(&ctx, pane_width, pane_height);

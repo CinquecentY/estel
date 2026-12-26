@@ -16,7 +16,7 @@ use gpui_kit::{App, Context};
 use super::edit::{cursor_of, point_of};
 use super::layout::PinPlace;
 use super::nav::Page;
-use super::pins::{EditingMarker, Hovered, hit_area};
+use super::pins::{EditingMarker, Hovered, Pane, area_holds, hit_area};
 use super::place::{Affinity, Place, Selection};
 use super::view::ProseView;
 
@@ -137,6 +137,7 @@ pub(super) fn pins_among(
     laid: &std::collections::HashMap<usize, super::flow::SceneLayout>,
     page: &estel_workspace::MultibufferState,
     column_left: f32,
+    pane: Pane,
 ) -> Vec<(Hovered, f32, f32, f32, f32)> {
     let scroll_top = page.scroll_top() as f32;
     let mut found = Vec::new();
@@ -147,7 +148,7 @@ pub(super) fn pins_among(
                 let row_top = top + placed.y + row.y;
                 for pin in row.pins.iter().filter(|pin: &&PinPlace| pin.collapsed) {
                     let (left, up, right, down) =
-                        hit_area(column_left + pin.x, row_top, row.height, row.size);
+                        hit_area(column_left + pin.x, row_top, row.height, row.size, pane);
                     found.push((
                         Hovered {
                             scene,
@@ -169,7 +170,7 @@ pub(super) fn pins_among(
 /// The pin of `pins` whose hit area holds `x`, `y`; the edges are in it.
 pub(super) fn pin_in(pins: &[(Hovered, f32, f32, f32, f32)], x: f32, y: f32) -> Option<Hovered> {
     pins.iter()
-        .find(|(_, left, up, right, down)| x >= *left && x <= *right && y >= *up && y <= *down)
+        .find(|(_, left, up, right, down)| area_holds((*left, *up, *right, *down), x, y))
         .map(|(pin, ..)| *pin)
 }
 
@@ -256,13 +257,20 @@ impl ProseView {
     /// The pins of the laid-out rows, with the pane's place of each pin's hit
     /// area.
     fn pins_in_pane(&self) -> Vec<(Hovered, f32, f32, f32, f32)> {
-        pins_among(&self.laid, &self.page, self.column_left)
+        pins_among(&self.laid, &self.page, self.column_left, self.pin_pane)
     }
 
     /// The pin at `x`, `y` of the pane, if one is. The edges of the hit area
     /// are part of it, the left one and the right one alike.
     pub fn pin_at(&self, x: f32, y: f32) -> Option<Hovered> {
         pin_in(&self.pins_in_pane(), x, y)
+    }
+
+    /// Where the pane stands in the window and at what scale. The pointer
+    /// says so with each press and move, so the hit area of a pin is the
+    /// pin as the painter draws it at that scale and place.
+    pub fn set_pane(&mut self, origin: (f32, f32), scale: f32) {
+        self.pin_pane = Pane { origin, scale };
     }
 
     /// The pointer moved over the pane without a button: a pin under it is

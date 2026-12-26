@@ -267,18 +267,46 @@ pub fn pin_shape(left: f32, top: f32, height: f32, size: f32, scale: f32, side: 
     }
 }
 
-/// The area that takes a click on the pin whose room starts at `left`, as
-/// `(left, top, right, bottom)` in the pane: 5 px beyond each side of the bar,
-/// 12 px wide, from the bottom of the bar up.
-pub fn hit_area(left: f32, top: f32, height: f32, size: f32) -> (f32, f32, f32, f32) {
-    let rise = (height - size) / 2.0 + FOOT_EM * size - FOOT_TRIM;
-    let bottom = top + height - rise;
-    (
-        left + BAR_LEFT - HIT_BEYOND,
-        bottom - HIT_HEIGHT,
-        left + BAR_LEFT + BAR_WIDTH + HIT_BEYOND,
-        bottom,
-    )
+/// Where the pane stands in the window and how many device pixels a logical
+/// pixel is: what the painter snaps a pin to, so what a click is measured
+/// against.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pane {
+    pub origin: (f32, f32),
+    pub scale: f32,
+}
+
+impl Default for Pane {
+    fn default() -> Self {
+        Self {
+            origin: (0.0, 0.0),
+            scale: FULL,
+        }
+    }
+}
+
+/// A hair that float error may take from a place on the edge of an area: far
+/// less than one device pixel, which is what the first place beyond is away.
+const HIT_SLACK: f32 = 0.002;
+
+/// The area that takes a click on the pin whose room starts at `left` and
+/// whose row's line box starts at `top`, as `(left, top, right, bottom)` in
+/// the pane. It follows the pin as drawn, snapped to device pixels like the
+/// bar: 6 px to each side of the drawn bar's centre, and 20 px up from the
+/// drawn foot of the bar.
+pub fn hit_area(left: f32, top: f32, height: f32, size: f32, pane: Pane) -> (f32, f32, f32, f32) {
+    let (ox, oy) = pane.origin;
+    let shape = pin_shape(ox + left, oy + top, height, size, pane.scale, Side::Right);
+    let centre = shape.head.0 - ox;
+    let foot = shape.bar_logical[3] - oy;
+    let beyond = BAR_WIDTH / 2.0 + HIT_BEYOND;
+    (centre - beyond, foot - HIT_HEIGHT, centre + beyond, foot)
+}
+
+/// Whether `x`, `y` is in `area`: its edges are in it, float error aside.
+pub fn area_holds(area: (f32, f32, f32, f32), x: f32, y: f32) -> bool {
+    let (left, up, right, down) = area;
+    x >= left - HIT_SLACK && x <= right + HIT_SLACK && y >= up - HIT_SLACK && y <= down + HIT_SLACK
 }
 
 /// The pin the pointer is over: the scene's place on the page, the block's

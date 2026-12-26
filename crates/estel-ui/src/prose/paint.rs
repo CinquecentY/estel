@@ -148,6 +148,7 @@ impl ProseCanvasElement {
 
     fn listen(&self, bounds: Bounds<Pixels>, window: &mut Window) {
         let Some(view) = &self.pointer else { return };
+        let origin = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
         let local = move |at: Point<Pixels>| {
             (
                 f32::from(at.x - bounds.origin.x),
@@ -164,19 +165,23 @@ impl ProseCanvasElement {
                     return;
                 }
                 let (x, y) = local(event.position);
+                let scale = window.scale_factor();
                 view.update(cx, |view, cx| {
+                    view.set_pane(origin, scale);
                     view.press(event.click_count, event.modifiers.shift, x, y, window, cx);
                 });
             }
         });
         window.on_mouse_event({
             let view = view.clone();
-            move |event: &MouseMoveEvent, phase, _, cx| {
+            move |event: &MouseMoveEvent, phase, window, cx| {
                 if phase != DispatchPhase::Bubble {
                     return;
                 }
                 let (x, y) = local(event.position);
+                let scale = window.scale_factor();
                 view.update(cx, |view, cx| {
+                    view.set_pane(origin, scale);
                     if event.pressed_button == Some(MouseButton::Left) {
                         view.drag_to(x, y, cx);
                     } else {

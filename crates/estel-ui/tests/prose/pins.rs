@@ -746,7 +746,13 @@ fn the_left_pin_is_the_right_one_mirrored() {
 
 #[test]
 fn the_hit_area_of_a_pin_is_twelve_pixels_wide_and_twenty_tall() {
-    let (left, top, right, bottom) = estel_ui::prose::pins::hit_area(100.0, 0.0, 28.875, 16.5);
+    let (left, top, right, bottom) = estel_ui::prose::pins::hit_area(
+        100.0,
+        0.0,
+        28.875,
+        16.5,
+        estel_ui::prose::pins::Pane::default(),
+    );
     near(right - left, 12.0);
     near(bottom - top, 20.0);
 }
@@ -1232,38 +1238,164 @@ fn pin_at(page: &Page, at: (f32, f32)) -> Option<estel_ui::prose::pins::Hovered>
 
 #[test]
 fn both_edges_of_the_hit_area_of_a_pin_hit_and_a_hair_beyond_them_misses() {
-    let page = with_text("a [TODO] b\n");
-    // The middle of the bar is 5 pixels into the room; the area is 6 pixels
-    // to each side of it.
-    let (middle, y) = pin_point(&page);
+    let mut page = with_text("a [TODO] b\n");
+    // The area is 6 pixels to each side of the drawn bar's centre and 20 up
+    // from the drawn foot of the bar.
+    let (middle, foot) = drawn_pin(&mut page, 1.0);
+    let y = foot - 7.0;
     assert!(pin_at(&page, (middle, y)).is_some());
     assert!(pin_at(&page, (middle - 6.0, y)).is_some(), "the left edge");
     assert!(pin_at(&page, (middle + 6.0, y)).is_some(), "the right edge");
     assert!(pin_at(&page, (middle - 6.01, y)).is_none());
     assert!(pin_at(&page, (middle + 6.01, y)).is_none());
     // The same going up and down the area: 20 pixels, the edges in it.
-    let (top, bottom) = page.view.read_with(&page.cx, |window, cx| {
-        let prose = window.prose().read(cx);
-        let layouts = prose.cached_layouts();
-        let geometry = prose.rows().first().expect("a row");
-        let visual = layouts
-            .iter()
-            .flat_map(|layout| layout.rows.iter())
-            .find(|row| !row.pins.is_empty())
-            .expect("a row with a pin");
-        let pin = &visual.pins[0];
-        let (_, top, _, bottom) = estel_ui::prose::pins::hit_area(
-            geometry.x - visual.x + pin.x,
-            geometry.y,
-            visual.height,
-            visual.size,
-        );
-        (top, bottom)
-    });
+    let (top, bottom) = (foot - 20.0, foot);
     assert!(pin_at(&page, (middle, top)).is_some(), "the top edge");
     assert!(pin_at(&page, (middle, bottom)).is_some(), "the bottom edge");
     assert!(pin_at(&page, (middle, top - 0.01)).is_none());
     assert!(pin_at(&page, (middle, bottom + 0.01)).is_none());
+}
+
+#[test]
+fn the_hit_area_is_six_pixels_each_side_of_the_bar_as_drawn_on_every_device_pixel() {
+    use estel_ui::prose::pins::{Pane, Side, area_holds, hit_area, pin_shape};
+    for scale in [1.0_f32, 1.25, 1.5, 2.0] {
+        for origin in [(0.0, 0.0), (250.3, 10.7), (312.5, 0.0)] {
+            // Several fractional places of the pin in its line.
+            for step in 0..24 {
+                let left = 100.0 + step as f32 * 0.137;
+                let top = 40.0 + step as f32 * 0.29;
+                let pane = Pane { origin, scale };
+                let shape = pin_shape(
+                    origin.0 + left,
+                    origin.1 + top,
+                    28.875,
+                    16.5,
+                    scale,
+                    Side::Right,
+                );
+                let centre = shape.head.0 - origin.0;
+                let foot = shape.bar_logical[3] - origin.1;
+                let area = hit_area(left, top, 28.875, 16.5, pane);
+                near(area.0, centre - 6.0);
+                near(area.2, centre + 6.0);
+                near(area.3, foot);
+                near(area.3 - area.1, 20.0);
+                let y = foot - 7.0;
+                // Every device pixel of the window within 6 px of the drawn
+                // centre is on the pin; the first one beyond is not.
+                let device_centre = shape.head.0 * scale;
+                for offset in -40..=40 {
+                    let device = (device_centre + offset as f32).round();
+                    let x = device / scale - origin.0;
+                    let away = (device / scale - shape.head.0).abs();
+                    let inside = away <= 6.0 + 1e-3;
+                    assert_eq!(
+                        area_holds(area, x, y),
+                        inside,
+                        "scale {scale}, origin {origin:?}, left {left}: {away} from the centre"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The pin as it is drawn at the scale the page is at: the centre of its bar
+/// and its foot in the pane, from the shape the painter draws. The pane's
+/// own place in the window is taken off.
+fn drawn_pin(page: &mut Page, scale: f32) -> (f32, f32) {
+    use estel_ui::prose::pins::pin_shape;
+    use gpui_kit::test::TestWindowExt;
+    let (ox, oy) = page.with_window(|window, _| {
+        let bounds = window.find("prose-editor").bounds();
+        (f32::from(bounds.origin.x), f32::from(bounds.origin.y))
+    });
+    page.view.read_with(&page.cx, |window, cx| {
+        let item = window
+            .prose()
+            .read(cx)
+            .paint_items()
+            .iter()
+            .find_map(|item| match item {
+                PaintItem::Pin {
+                    left,
+                    top,
+                    height,
+                    size,
+                    side,
+                    ..
+                } => Some((*left, *top, *height, *size, *side)),
+                _ => None,
+            })
+            .expect("a pin");
+        let (left, top, height, size, side) = item;
+        let shape = pin_shape(ox + left, oy + top, height, size, scale, side);
+        (shape.head.0 - ox, shape.bar_logical[3] - oy)
+    })
+}
+
+fn at_scale(page: &mut Page, scale: f32) {
+    use gpui_kit::VisualTestContext;
+    VisualTestContext::from_window(page.handle, &page.cx).simulate_scale_factor_change(scale);
+    page.frame();
+}
+
+/// Whether a click at `x` opens the pin, at `scale`, on the middle of the
+/// bar's height.
+fn click_opens(scale: f32, x_from_centre: impl Fn(f32) -> f32) -> bool {
+    let mut page = with_text("Alpha beta gamma delta [TODO] omega\n");
+    at_scale(&mut page, scale);
+    let (centre, foot) = drawn_pin(&mut page, scale);
+    let at = (x_from_centre(centre), foot - 7.0);
+    down(&mut page, at, 1);
+    up(&mut page, at, 1);
+    editing(&page).is_some()
+}
+
+#[test]
+fn a_click_six_pixels_from_the_bar_as_drawn_opens_the_pin_at_every_scale() {
+    for scale in [1.0_f32, 1.25, 1.5, 2.0] {
+        // A real pointer lands on a device pixel: the ones within six pixels
+        // of the drawn bar's centre are on the pin, on both sides, and the
+        // first one beyond is not.
+        let step = 1.0 / scale;
+        assert!(click_opens(scale, |c| c), "{scale}: the centre");
+        assert!(click_opens(scale, |c| c - 6.0), "{scale}: left, 6.0");
+        assert!(click_opens(scale, |c| c + 6.0), "{scale}: right, 6.0");
+        assert!(
+            !click_opens(scale, |c| c - 6.0 - step),
+            "{scale}: the first device pixel beyond, left"
+        );
+        assert!(
+            !click_opens(scale, |c| c + 6.0 + step),
+            "{scale}: the first device pixel beyond, right"
+        );
+    }
+}
+
+#[test]
+fn the_pin_is_brighter_under_the_pointer_six_pixels_from_its_drawn_centre() {
+    for scale in [1.0_f32, 1.25, 1.5, 2.0] {
+        let mut page = with_text("Alpha beta gamma delta [TODO] omega\n");
+        at_scale(&mut page, scale);
+        let plain = pin_items(&page)[0].1;
+        let (centre, foot) = drawn_pin(&mut page, scale);
+        for (x, over) in [
+            (centre - 6.0, true),
+            (centre + 6.0, true),
+            (centre - 6.0 - 1.0 / scale, false),
+            (centre + 6.0 + 1.0 / scale, false),
+        ] {
+            hover(&mut page, (x, foot - 7.0));
+            assert_eq!(
+                pin_items(&page)[0].1 != plain,
+                over,
+                "{scale}: {}",
+                x - centre
+            );
+        }
+    }
 }
 
 /// Scrolls the page as the wheel does, without the pointer moving (the
