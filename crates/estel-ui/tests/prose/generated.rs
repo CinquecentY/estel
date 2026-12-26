@@ -503,6 +503,50 @@ fn pushes(line: &ShapedLine) -> Vec<f32> {
     by_byte
 }
 
+/// Whether a glyph of `list` that starts a grapheme and draws has, at its
+/// place, a glyph listed after it for a mark of another grapheme. Glyphs are
+/// at one place where they are 0.01 apart or less, as read from left to right
+/// with those at one place in the order of the list.
+pub(super) fn mark_listed_after_a_glyph_at_its_place(list: &ShapedLine, shaped_text: &str) -> bool {
+    let starts = grapheme_starts(shaped_text);
+    let start_of = |index: usize| starts.iter().copied().rfind(|&s| s <= index).unwrap_or(0);
+    let draws = |index: usize| {
+        shaped_text[index..]
+            .chars()
+            .next()
+            .is_some_and(|c| !is_silent(c))
+    };
+    let mut glyphs: Vec<(usize, f32)> = list
+        .runs
+        .iter()
+        .flat_map(|run| run.glyphs.iter())
+        .map(|glyph| (glyph.index, f32::from(glyph.position.x)))
+        .collect();
+    glyphs.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let mut at = 0;
+    while at < glyphs.len() {
+        let place = glyphs[at].1;
+        let end = glyphs[at..]
+            .iter()
+            .position(|glyph| glyph.1 > place + 0.01)
+            .map_or(glyphs.len(), |offset| at + offset);
+        let group = &glyphs[at..end];
+        for (first, &(index, _)) in group.iter().enumerate() {
+            if start_of(index) != index || !draws(index) {
+                continue;
+            }
+            if group[first + 1..]
+                .iter()
+                .any(|&(mark, _)| start_of(mark) != mark && start_of(mark) != index && draws(mark))
+            {
+                return true;
+            }
+        }
+        at = end;
+    }
+    false
+}
+
 /// The rows of `line` against a line laid out by hand in a paragraph that runs
 /// right to left, in both the lists the text systems give, with the width of
 /// each character from `pushes` (rounded to a sixty-fourth of a pixel, so that
@@ -549,6 +593,16 @@ fn check_laid_out_by_hand(
         return;
     }
     let laid = model_with(&borrowed, true, &width);
+    // The same where a mark of another grapheme is listed after a glyph that
+    // draws, at its place: the room up to the next place is the glyph's or
+    // the mark's, and the positions do not say.
+    if laid
+        .lists
+        .iter()
+        .any(|(_, list)| mark_listed_after_a_glyph_at_its_place(list, &shaped_text))
+    {
+        return;
+    }
     // Struck text starts and ends between graphemes, as the writer's marks do.
     let boundary = |from: usize| {
         graphemes
