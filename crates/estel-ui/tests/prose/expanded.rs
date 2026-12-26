@@ -2241,11 +2241,17 @@ fn a_note_on_the_left_does_not_enter_the_head_of_the_pin_before_it_at_any_scale(
                 would_enter += usize::from(a.whole_span.0 < b.head_span.1 - 0.001);
             }
         }
-        assert!(against >= 7, "scale {scale}: {against} left notes with a pin before");
+        assert!(
+            against >= 7,
+            "scale {scale}: {against} left notes with a pin before"
+        );
         // At these scales the head is drawn on pixels that put it past the
         // room, so the cut has something to do.
         if scale == 1.25 || scale == 1.75 {
-            assert!(would_enter >= 2, "scale {scale}: {would_enter} boxes reach into a head");
+            assert!(
+                would_enter >= 2,
+                "scale {scale}: {would_enter} boxes reach into a head"
+            );
         }
     }
 }
