@@ -133,8 +133,8 @@
 //! The run prints how many documents used each of the entries 6 to 11.
 //!
 //! A document that once failed is kept by the state it prints, in
-//! `FIXED_STATES`, `FIXED_WIDE_STATES` or `FIXED_TYPED_STATES`, and runs again
-//! with every run of the tests.
+//! `FIXED_STATES`, `FIXED_WIDE_STATES`, `FIXED_TYPED_STATES` or
+//! `FIXED_MARKER_STATES`, and runs again with every run of the tests.
 //!
 //! The generator is deterministic; a failure prints the seed and the document
 //! so it can be repeated.
@@ -276,7 +276,7 @@ const MORE_FRAGMENTS: [&str; 8] = [
 /// of block that hold them, escaped ones, a marker beside a definition of its
 /// label (the reader matches the case-folded label), the odd twin that the
 /// reader does not match, and a marker next to a link of another form.
-const MARKER_FRAGMENTS: [&str; 16] = [
+const MARKER_FRAGMENTS: [&str; 17] = [
     "A [TODO] in a paragraph",
     "Words [Retcon: a new name] and more",
     "# A heading [todo: fix]",
@@ -293,10 +293,11 @@ const MARKER_FRAGMENTS: [&str; 16] = [
     "A [TODO] and [TODO][ref] mixed",
     "[QUERY] and [REDACTED] and [b] stay prose",
     "**bold [TODO] bold** and ~~[Retcon: n]~~",
+    "![TODO] and !![Todo: note] after a bang",
 ];
 
 /// Text typed one character at a time that makes, breaks and escapes markers.
-const MARKER_TYPED: [&str; 16] = [
+const MARKER_TYPED: [&str; 17] = [
     "[TODO]",
     "[Retcon: a note]",
     "\\[TODO]",
@@ -313,6 +314,7 @@ const MARKER_TYPED: [&str; 16] = [
     "*a [TODO] b*",
     "[TODO ]",
     "\\x[TODO]",
+    "![TODO]",
 ];
 
 /// Plain text with markers that a writer pastes.
@@ -3770,6 +3772,27 @@ fn typed_documents_that_failed_before_stay_fixed() {
         [THE_ONE_THAT_STOPPED],
         "the fixed documents where the writer stopped searching"
     );
+}
+
+/// States of the generator with markers that once failed.
+const FIXED_MARKER_STATES: [u64; 4] = [
+    15_144_669_403_639_999_766,
+    6_854_542_231_919_924_222,
+    5_691_588_306_486_901_511,
+    1_657_244_584_499_561_248,
+];
+
+#[test]
+fn marker_documents_that_failed_before_stay_fixed() {
+    let failures: Vec<String> = FIXED_MARKER_STATES
+        .iter()
+        .filter_map(|&state| {
+            run_markers(&mut Rng(state))
+                .err()
+                .map(|why| format!("state {state}: {why}"))
+        })
+        .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 /// Definitions standing together read as one block of source text, but only

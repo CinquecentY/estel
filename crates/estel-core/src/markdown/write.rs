@@ -121,7 +121,8 @@ fn labels_defined_by(source: &str) -> Vec<String> {
 }
 
 /// Puts a backslash in front of each `[` of `written` that opens a bracketed
-/// word a definition makes a link. The word is looked at as it is written,
+/// word a definition makes a link, or in front of the `!` before a marker's
+/// `[` where the reader would take the two for an image. The word is looked at as it is written,
 /// with the delimiters of its marks and the backslashes in it.
 fn escape_defined_labels(written: String, labels: &Labels) -> String {
     if labels.source.is_empty() || !written.contains('[') {
@@ -129,7 +130,11 @@ fn escape_defined_labels(written: String, labels: &Labels) -> String {
     }
     let mut out = String::with_capacity(written.len() + 2);
     let mut chars = written.char_indices();
+    // Where in `out` an unescaped `!` stands that ends right before the
+    // character at hand, if one does.
+    let mut bang = None;
     while let Some((at, ch)) = chars.next() {
+        let after_bang = bang.take();
         match ch {
             '\\' => {
                 out.push(ch);
@@ -137,12 +142,22 @@ fn escape_defined_labels(written: String, labels: &Labels) -> String {
                     out.push(next);
                 }
             }
+            '!' => {
+                bang = Some(out.len());
+                out.push(ch);
+            }
             '[' => {
                 if let Some(word) = bracketed_word(&written[at + 1..])
-                    && !crate::marker::plain_source(&written[at..at + word.len() + 2])
                     && labels.make_a_link(word)
                 {
-                    out.push('\\');
+                    if !crate::marker::plain_source(&written[at..at + word.len() + 2]) {
+                        out.push('\\');
+                    } else if let Some(bang) = after_bang {
+                        // A marker stays the marker its brackets make, and
+                        // beside an image mark a definition would make an
+                        // image of it; the image mark is what gives way.
+                        out.insert(bang, '\\');
+                    }
                 }
                 out.push(ch);
             }

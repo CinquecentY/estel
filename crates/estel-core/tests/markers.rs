@@ -376,3 +376,82 @@ fn a_format_key_never_marks_marker_bytes() {
     assert_eq!(escaped[0].marks().len(), 1);
     assert_eq!(escaped[0].marks()[0].range, 0..12);
 }
+
+/// The blocks of a file with the text of the first block replaced as a typed
+/// text is, so the writer has to write it.
+fn typed_into_first(file: &str, text: &str) -> Vec<Block> {
+    let mut blocks = read(file);
+    blocks[0].set_text(text.to_owned(), Vec::new());
+    blocks
+}
+
+#[test]
+fn a_typed_bang_before_a_marker_beside_its_definition_is_written_so_the_reader_takes_no_image() {
+    for (prefix, _) in SHELLS {
+        for (typed, defined, written) in [
+            ("![TODO]", "[todo]: /u", "\\![TODO]"),
+            ("a ![TODO] b", "[todo]: /u", "a \\![TODO] b"),
+            ("![TODO: note]", "[todo: note]: /u", "\\![TODO: note]"),
+            ("!![TODO]", "[todo]: /u", "!\\![TODO]"),
+            (
+                "![Retcon: new name]",
+                "[retcon: new name]: /r",
+                "\\![Retcon: new name]",
+            ),
+        ] {
+            let file = format!("{prefix}start\n\n{defined}\n");
+            let blocks = typed_into_first(&file, typed);
+            let saved = write(blocks);
+            assert!(
+                saved.starts_with(&format!("{prefix}{written}\n")),
+                "{typed:?} after {file:?} is written {saved:?}"
+            );
+            let back = read(&saved);
+            assert_ne!(back[0].kind(), BlockKind::RawPassthrough, "{saved:?}");
+            assert_eq!(back[0].text(), typed, "{saved:?}");
+            assert_eq!(sources(&back[0]).len(), 1, "{saved:?}");
+            assert_eq!(write(back), saved, "a second save: {saved:?}");
+        }
+    }
+}
+
+#[test]
+fn a_bang_before_a_marker_is_left_alone_when_no_definition_makes_an_image() {
+    for (prefix, _) in SHELLS {
+        let file = format!("{prefix}start\n\n[other]: /u\n");
+        let saved = write(typed_into_first(&file, "a ![TODO] b"));
+        assert!(
+            saved.starts_with(&format!("{prefix}a ![TODO] b\n")),
+            "{saved:?}"
+        );
+        let back = read(&saved);
+        assert_ne!(back[0].kind(), BlockKind::RawPassthrough, "{saved:?}");
+    }
+}
+
+#[test]
+fn a_loaded_escaped_bang_before_a_marker_stays_a_literal_bang_and_a_pin_after_an_edit_elsewhere() {
+    for (prefix, _) in SHELLS {
+        let file = format!("{prefix}\\![TODO] b\n\n[todo]: /u\n");
+        let (blocks, saved) = round(&file);
+        assert_eq!(saved, file);
+        assert_eq!(blocks[0].text(), "![TODO] b");
+        assert_eq!(sources(&blocks[0]), [("[TODO]".to_owned(), false)]);
+        let saved = write(edited(&blocks));
+        assert!(
+            saved.starts_with(&format!("{prefix}x\\![TODO] b\n")),
+            "{saved:?}"
+        );
+        let back = read(&saved);
+        assert_eq!(back[0].text(), "x![TODO] b");
+        assert_eq!(write(back), saved);
+    }
+}
+
+#[test]
+fn an_unedited_block_the_reader_takes_as_an_image_stays_source_text_with_its_bytes() {
+    let file = "![TODO] b\n\n[todo]: /u\n";
+    let (blocks, saved) = round(file);
+    assert_eq!(blocks[0].kind(), BlockKind::RawPassthrough);
+    assert_eq!(saved, file);
+}
