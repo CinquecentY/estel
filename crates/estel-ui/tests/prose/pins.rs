@@ -1241,6 +1241,7 @@ fn both_edges_of_the_hit_area_of_a_pin_hit_and_a_hair_beyond_them_misses() {
     let mut page = with_text("a [TODO] b\n");
     // The area is 6 pixels to each side of the drawn bar's centre and 20 up
     // from the drawn foot of the bar.
+    at_scale(&mut page, 1.0);
     let (middle, foot) = drawn_pin(&mut page, 1.0);
     let y = foot - 7.0;
     assert!(pin_at(&page, (middle, y)).is_some());
