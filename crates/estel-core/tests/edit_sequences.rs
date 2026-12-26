@@ -14,7 +14,7 @@
 //! 4. source text that was edited is written as typed; where it now reads as
 //!    more than one block, a blank line is put between those blocks; no
 //!    character is changed or lost, and it reads back as the blocks the file
-//!    makes of it;
+//!    makes of it (the test looks for one source text in up to 40 blocks);
 //! 5. a mark on a blank character;
 //! 6. a mark on punctuation at the edge of a marked run where Markdown cannot
 //!    open or close it;
@@ -104,6 +104,12 @@ fn used(entry: usize) {
         used.set(all);
     });
 }
+
+/// The most blocks one source text is looked for in, after the file reads it
+/// as more than one (a long list with text between, read as items and
+/// paragraphs, is some fifteen). A source text that reads as more is not found
+/// and fails the run.
+const MOST_BLOCKS_OF_A_SOURCE: usize = 40;
 
 const SEEDS: [u64; 6] = [1, 2, 3, 5, 8, 13];
 const DOCUMENTS_PER_SEED: usize = 120;
@@ -1496,7 +1502,7 @@ fn align(
             ),
         },
         Item::Source { text, closes } => {
-            for count in 1..=got.len().min(12) {
+            for count in 1..=got.len().min(MOST_BLOCKS_OF_A_SOURCE) {
                 if is_source(text, *closes, &got[..count])
                     && let Some(more) =
                         align(rest, &got[count..], &shapes[count..], after(count), far)
@@ -1554,7 +1560,7 @@ fn align(
                     let ends: Vec<usize> = if rest.is_empty() {
                         vec![lead + 1]
                     } else {
-                        (lead + 2..=got.len().min(12))
+                        (lead + 2..=got.len().min(MOST_BLOCKS_OF_A_SOURCE))
                             .filter(|&end| is_source(&rest, closes, &got[lead + 1..end]))
                             .collect()
                     };
@@ -1600,7 +1606,7 @@ fn align(
             }
             // The source text may go on in blocks of its own after the first
             // one (an open fence that the merged list leaves as it was).
-            for count in 1..=got.len().min(12) {
+            for count in 1..=got.len().min(MOST_BLOCKS_OF_A_SOURCE) {
                 if only_list_marks_added(&items[..length], &got[..count])
                     && let Some(more) = align(
                         &items[length..],
@@ -2661,7 +2667,13 @@ fn wide_documents_that_failed_before_stay_fixed() {
 }
 
 /// States of the generator with the keys that type and paste that once failed.
-const FIXED_TYPED_STATES: [u64; 2] = [12_521_987_249_085_323_589, 682_119_306_940_301_380];
+const FIXED_TYPED_STATES: [u64; 5] = [
+    12_521_987_249_085_323_589,
+    682_119_306_940_301_380,
+    590_178_107_814_918_593,
+    8_185_237_724_005_203_864,
+    2_076_954_334_236_805_596,
+];
 
 #[test]
 fn typed_documents_that_failed_before_stay_fixed() {
