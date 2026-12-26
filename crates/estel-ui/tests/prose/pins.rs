@@ -1143,7 +1143,7 @@ fn the_state_of_a_just_typed_closing_bracket_stays_open_until_a_key_or_a_move_en
             assert!(editing(&page).is_some(), "{note} {moved}");
             key(&mut page, moved);
             let closed = editing(&page).is_none();
-            assert_eq!(closed, true, "{note}: {moved} closes the marker");
+            assert!(closed, "{note}: {moved} closes the marker");
             assert_eq!(
                 blocks(&page, 0),
                 [format!("p:{normalised}")],
