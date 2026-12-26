@@ -46,8 +46,17 @@ const FORMATTING: [&str; 14] = [
 
 /// Elements whose content is text up to their end tag, which the scan for
 /// tags must not look into.
-const RAW_TEXT: [&str; 9] = [
-    "script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes", "noscript",
+const RAW_TEXT: [&str; 10] = [
+    "script",
+    "style",
+    "textarea",
+    "title",
+    "xmp",
+    "iframe",
+    "noembed",
+    "noframes",
+    "noscript",
+    "plaintext",
 ];
 
 /// Elements with no end tag, and elements whose end tag may be left out; the
@@ -93,57 +102,123 @@ pub(super) fn items(html: &str) -> Vec<Item> {
     // `dom` is dropped here; the tree takes its nodes apart without recursion.
 }
 
-/// The value of the `style` attribute in the text between the name of a tag
-/// and its `>` (the first one, as the parser takes it).
-fn style_value(attributes: &str) -> Option<&str> {
-    let bytes = attributes.as_bytes();
+/// A start or end tag as the tokenizer of the parser reads it.
+struct Tag<'a> {
+    /// Where the tag ends, after its `>`.
+    end: usize,
+    /// Whether it ends in `/>`.
+    self_closing: bool,
+    /// The value of the first `style` attribute.
+    style: Option<&'a str>,
+}
+
+/// Reads the attributes of a tag from `at`, just after its name, to its `>`,
+/// by the rules of the parser: a quote opens a value only straight after the
+/// `=` (white space may stand between), an unquoted value ends at white space
+/// or `>` and may hold quotes, `<` and `=`, and a `>` inside a quoted value
+/// ends nothing. `None` when the page ends inside the tag, where the parser
+/// drops the tag.
+fn scan_tag(html: &str, mut at: usize) -> Option<Tag<'_>> {
+    let bytes = html.as_bytes();
     let space = |b: u8| b.is_ascii_whitespace();
-    let mut at = 0;
-    while at < bytes.len() {
-        while at < bytes.len() && (space(bytes[at]) || bytes[at] == b'/') {
+    let mut style = None;
+    loop {
+        while bytes.get(at).copied().is_some_and(space) {
             at += 1;
         }
+        match *bytes.get(at)? {
+            b'>' => {
+                return Some(Tag {
+                    end: at + 1,
+                    self_closing: false,
+                    style,
+                });
+            }
+            b'/' => {
+                at += 1;
+                if bytes.get(at) == Some(&b'>') {
+                    return Some(Tag {
+                        end: at + 1,
+                        self_closing: true,
+                        style,
+                    });
+                }
+                continue;
+            }
+            _ => {}
+        }
+        // A name: a first `=` belongs to it.
         let name_start = at;
-        while at < bytes.len() && !space(bytes[at]) && !matches!(bytes[at], b'=' | b'/') {
+        at += 1;
+        while bytes
+            .get(at)
+            .is_some_and(|&b| !space(b) && !matches!(b, b'/' | b'>' | b'='))
+        {
             at += 1;
         }
-        let name = &attributes[name_start..at];
-        while at < bytes.len() && space(bytes[at]) {
+        let name = &html[name_start..at];
+        while bytes.get(at).copied().is_some_and(space) {
             at += 1;
         }
         let mut value = "";
         if bytes.get(at) == Some(&b'=') {
             at += 1;
-            while at < bytes.len() && space(bytes[at]) {
+            while bytes.get(at).copied().is_some_and(space) {
                 at += 1;
             }
-            match bytes.get(at) {
-                Some(&quote @ (b'"' | b'\'')) => {
+            match *bytes.get(at)? {
+                quote @ (b'"' | b'\'') => {
                     let from = at + 1;
-                    let to = attributes[from..]
-                        .find(quote as char)
-                        .map_or(attributes.len(), |end| from + end);
-                    value = &attributes[from..to];
-                    at = (to + 1).min(attributes.len());
+                    let to = from + html[from..].find(quote as char)?;
+                    value = &html[from..to];
+                    at = to + 1;
                 }
+                // No value: the tag ends here.
+                b'>' => {}
                 _ => {
                     let from = at;
-                    while at < bytes.len() && !space(bytes[at]) {
+                    while bytes.get(at).is_some_and(|&b| !space(b) && b != b'>') {
                         at += 1;
                     }
-                    value = &attributes[from..at];
+                    value = &html[from..at];
                 }
             }
         }
-        if name.eq_ignore_ascii_case("style") {
-            return Some(value);
+        if style.is_none() && name.eq_ignore_ascii_case("style") {
+            style = Some(value);
         }
     }
-    None
+}
+
+/// Where the comment whose text starts at `from` ends: after `-->` or `--!>`,
+/// and at once for `<!-->` and `<!--->`.
+fn end_of_comment(html: &str, from: usize) -> usize {
+    let bytes = html.as_bytes();
+    if bytes.get(from) == Some(&b'>') {
+        return from + 1;
+    }
+    if bytes[from..].starts_with(b"->") {
+        return from + 2;
+    }
+    let mut at = from;
+    while let Some(found) = html[at..].find("--") {
+        let dashes = at + found;
+        match bytes.get(dashes + 2) {
+            Some(b'>') => return dashes + 3,
+            Some(b'!') if bytes.get(dashes + 3) == Some(&b'>') => return dashes + 4,
+            // `--->` ends it too: look again one dash on.
+            _ => at = dashes + 1,
+        }
+    }
+    html.len()
 }
 
 /// The start of the end tag of `name` that closes a text element, from `from`.
 fn end_of_raw_text(html: &str, from: usize, name: &str) -> usize {
+    // Nothing ends the text of `plaintext`.
+    if name.eq_ignore_ascii_case("plaintext") {
+        return html.len();
+    }
     let bytes = html.as_bytes();
     let mut at = from;
     while let Some(found) = html[at..].find("</") {
@@ -151,6 +226,9 @@ fn end_of_raw_text(html: &str, from: usize, name: &str) -> usize {
         let candidate = &bytes[start + 2..];
         if candidate.len() >= name.len()
             && candidate[..name.len()].eq_ignore_ascii_case(name.as_bytes())
+            && candidate
+                .get(name.len())
+                .is_none_or(|&b| b.is_ascii_whitespace() || matches!(b, b'/' | b'>'))
         {
             return start;
         }
@@ -185,41 +263,33 @@ fn prepare(html: &str) -> Cow<'_, str> {
             break;
         };
         if html[after..].starts_with("!--") {
-            at = html[after + 3..]
-                .find("-->")
-                .map_or(html.len(), |end| after + 3 + end + 3);
+            at = end_of_comment(html, after + 3);
             continue;
         }
         let closing = next == b'/';
         let name_start = if closing { after + 1 } else { after };
         if !bytes.get(name_start).is_some_and(u8::is_ascii_alphabetic) {
-            at = after;
+            // A doctype, a processing instruction or an end tag with no name
+            // is a comment of its own up to the next `>`; nothing in it is a
+            // tag. A `<` that starts nothing is text.
+            at = if matches!(next, b'!' | b'?') || (closing && bytes.len() > name_start) {
+                html[after..]
+                    .find('>')
+                    .map_or(html.len(), |end| after + end + 1)
+            } else {
+                after
+            };
             continue;
         }
         let name_end = html[name_start..]
-            .find(|c: char| c.is_whitespace() || c == '/' || c == '>')
+            .find(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>')
             .map_or(html.len(), |end| name_start + end);
         let name = &html[name_start..name_end];
-        // The end of the tag, past quoted values.
-        let mut end = name_end;
-        let mut quote = 0u8;
-        let mut closed = false;
-        while end < bytes.len() {
-            let byte = bytes[end];
-            end += 1;
-            match (quote, byte) {
-                (0, b'"' | b'\'') => quote = byte,
-                (0, b'>') => {
-                    closed = true;
-                    break;
-                }
-                (q, b) if q != 0 && b == q => quote = 0,
-                _ => {}
-            }
-        }
-        if !closed {
+        // The end of the tag, as the parser reads its attributes.
+        let Some(tag) = scan_tag(html, name_end) else {
             break;
-        }
+        };
+        let end = tag.end;
         at = end;
         if closing {
             if let Some(&last) = over.last()
@@ -239,8 +309,7 @@ fn prepare(html: &str) -> Cow<'_, str> {
             }
             continue;
         }
-        let attributes = &html[name_end..end - 1];
-        let self_closing = attributes.trim_end().ends_with('/');
+        let self_closing = tag.self_closing;
         let counted = !self_closing && !NO_DEPTH.iter().any(|skip| skip.eq_ignore_ascii_case(name));
         let too_deep = counted && open.len() >= MAX_PARSED_DEPTH;
         let too_many = counted && is_formatting(name) && formatting >= MAX_OPEN_FORMATTING;
@@ -254,19 +323,19 @@ fn prepare(html: &str) -> Cow<'_, str> {
             formatting += usize::from(is_formatting(name));
         }
         // Only `style` stays of the attributes.
-        if !attributes.trim().is_empty() {
-            let mut tag = format!("<{name}");
-            if let Some(style) = style_value(attributes) {
-                tag.push_str(" style=\"");
-                tag.push_str(&style.replace('"', "&quot;"));
-                tag.push('"');
+        if !html[name_end..end - 1].trim().is_empty() {
+            let mut made = format!("<{name}");
+            if let Some(style) = tag.style {
+                made.push_str(" style=\"");
+                made.push_str(&style.replace('"', "&quot;"));
+                made.push('"');
             }
             if self_closing {
-                tag.push('/');
+                made.push('/');
             }
-            tag.push('>');
-            if tag != html[start..end] {
-                changes.push((start, end, Some(tag)));
+            made.push('>');
+            if made != html[start..end] {
+                changes.push((start, end, Some(made)));
             }
         }
         // The text of a text element is not looked into for tags.
@@ -985,7 +1054,8 @@ mod tests {
             "<p style=\"font-weight:700\">t</p>"
         );
         assert_eq!(prepare("<b x=0 y>t</b>"), "<b>t</b>");
-        assert_eq!(prepare("<br class=a/>"), "<br/>");
+        assert_eq!(prepare("<br class=a/>"), "<br>");
+        assert_eq!(prepare("<br class=a />"), "<br/>");
         assert_eq!(
             prepare("<span style=\"a&quot;b\">"),
             "<span style=\"a&quot;b\">"
@@ -999,8 +1069,11 @@ mod tests {
             prepare(text),
             "<textarea><b class=c>words</b></textarea><b>x</b>"
         );
-        assert_eq!(style_value("a=1 b style = \"x;y\" c"), Some("x;y"));
-        assert_eq!(style_value("a=1 b"), None);
+        fn style(tag: &str) -> Option<&str> {
+            scan_tag(tag, 1).and_then(|t| t.style)
+        }
+        assert_eq!(style("a a=1 b style = \"x;y\" c>"), Some("x;y"));
+        assert_eq!(style("a a=1 b>"), None);
     }
 
     #[test]

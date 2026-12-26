@@ -1023,3 +1023,163 @@ fn the_slow_pages_timed_at_full_size() {
         );
     }
 }
+
+/// The tags that carry attributes in the tests below, which the sanitiser
+/// must find the end of as the parser does.
+#[test]
+fn an_attribute_never_swallows_the_words_after_it() {
+    let cases: [(&str, &[&str]); 14] = [
+        // An apostrophe inside an unquoted value is no quote.
+        (
+            "<p><a href=it's>x</a> y 'z</p><p title='k'>after</p>",
+            &["p:x y 'z", "p:after"],
+        ),
+        // So is a double quote.
+        (
+            "<p><a href=a\"b>x</a> y \"z</p><p>after</p>",
+            &["p:x y \"z", "p:after"],
+        ),
+        // A quote opens a value only after `=`, white space allowed.
+        ("<p><a href = 'a>b'>x</a> y</p>", &["p:x y"]),
+        // A `>` inside a quoted value ends nothing.
+        (
+            "<p><a title=\"a>b\">x</a></p><p>after</p>",
+            &["p:x", "p:after"],
+        ),
+        (
+            "<p><a title='a>b'>x</a></p><p>after</p>",
+            &["p:x", "p:after"],
+        ),
+        // An `=` with no value.
+        ("<p><a href=>x</a> y</p><p>after</p>", &["p:x y", "p:after"]),
+        (
+            "<p><a href= >x</a> y</p><p>after</p>",
+            &["p:x y", "p:after"],
+        ),
+        // A `<` in text that starts no tag.
+        (
+            "<p>a < b <3 c</p><p>after</p>",
+            &["p:a < b <3 c", "p:after"],
+        ),
+        // A comment opener inside an attribute value, quoted or not.
+        (
+            "<p><a t=\"<!--\">x</a> y</p><p>after</p>",
+            &["p:x y", "p:after"],
+        ),
+        (
+            "<p><a t=<!--c>x</a> y</p><p>after</p>",
+            &["p:x y", "p:after"],
+        ),
+        // An apostrophe in the text between tags.
+        (
+            "<p>it's</p><p>'q' and \"r\"</p>",
+            &["p:it's", "p:'q' and \"r\""],
+        ),
+        // A comment that ends in `--!>`.
+        ("<p>a<!-- c --!>b</p><p>after</p>", &["p:ab", "p:after"]),
+        // A doctype.
+        ("<!DOCTYPE html><p>a</p>", &["p:a"]),
+        // The page ends inside a tag: the tag goes, what came before stays.
+        ("<p>a</p><p>b</p><b c='", &["p:a", "p:b"]),
+    ];
+    for (source, want) in cases {
+        assert_eq!(html(source), want, "{source:?}");
+    }
+    // `plaintext` holds text to the end of the page, tags and all.
+    assert_eq!(
+        html("<plaintext><b class=c>words</b>"),
+        ["p:<b class=c>words</b>"]
+    );
+    // A text element ends at its own end tag only.
+    assert_eq!(
+        html("<textarea><b class=c>w</b></textareas>x</textarea><p>y</p>"),
+        ["p:<b class=c>w</b></textareas>x", "p:y"]
+    );
+}
+
+/// The words of a fragment come out whatever attributes the tags around them
+/// carry, alone and in a page far past the size the pre-pass works on.
+#[test]
+fn tags_with_awkward_attributes_around_known_words_lose_none() {
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    let mut next = move |n: usize| {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((state >> 33) as usize) % n
+    };
+    // Attributes the parser reads whole, each in its own odd way.
+    let attributes = [
+        "href=it's",
+        "href=a\"b",
+        "x=<!--",
+        "x=a=b",
+        "x=`q`",
+        "title='k'",
+        "title=\"k\"",
+        "title='a>b'",
+        "title=\"a>b\"",
+        "t=\"<!--\"",
+        "t='<!-- <b>'",
+        "t = 'q'",
+        "t =  \"q\"",
+        "t=",
+        "t",
+        "=x",
+        "q=\"x\"y='z'",
+        "style=\"color: red\"",
+        "style='font-weight: bold'",
+        "t=a/b",
+        "\"odd",
+        "'odd",
+        "<odd",
+    ];
+    let tags = ["a", "span", "b", "i", "font", "div", "p", "em", "s"];
+    let words = [
+        "alpha", "it's", "'q'", "\"r\"", "a<b", "<3", ">x", "x&amp;y",
+    ];
+    for case in 0..3000 {
+        let mut fragment = String::new();
+        let mut plain = String::new();
+        for piece in 0..1 + next(4) {
+            let tag = tags[next(tags.len())];
+            let mut with = String::new();
+            for _ in 0..next(4) {
+                // A value left empty takes the next attribute for its value
+                // when that opens with a quote: it stays the last.
+                if with.ends_with('=') {
+                    break;
+                }
+                with.push(' ');
+                with.push_str(attributes[next(attributes.len())]);
+            }
+            let word = words[next(words.len())];
+            let end = if next(2) == 0 { " " } else { "" };
+            fragment.push_str(&format!("<{tag}{with}{end}>w{piece}{word} </{tag}>"));
+            plain.push_str(&format!("<{tag}>w{piece}{word} </{tag}>"));
+        }
+        // What the same tags give with no attributes at all.
+        let want = html(&plain);
+        // `style` is read, and moves marks: only compare what has none.
+        if fragment.contains("style=") {
+            let words: Vec<String> = html(&fragment);
+            for piece in 0..8 {
+                let w = format!("w{piece}");
+                assert_eq!(
+                    words.join("\n").contains(&w),
+                    plain.contains(&w),
+                    "{case}: {fragment:?}"
+                );
+            }
+            continue;
+        }
+        assert_eq!(html(&fragment), want, "{case}: {fragment:?}");
+        // The same, many times over, in a page of some hundred kilobytes.
+        if case % 25 != 0 {
+            continue;
+        }
+        let page = fragment.repeat(400);
+        let want = html(&plain.repeat(400));
+        assert_eq!(html(&page), want, "{case}: {fragment:?} x 400");
+    }
+}
