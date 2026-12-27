@@ -374,17 +374,25 @@ fn a_list_of_the_other_kind_straight_after_a_list_is_read_as_items() {
 }
 
 #[test]
-fn lists_of_the_same_kind_and_lists_in_other_styles_stay_source_text() {
-    for file in [
-        "- a\n\n- b\n",
-        "- a\n\n* b\n",
-        "1. a\n\n1) b\n",
-        "- a\n\n1) b\n",
-        "* a\n\n1. b\n",
-    ] {
+fn lists_of_the_same_kind_stay_source_text() {
+    for file in ["- a\n\n- b\n", "- a\n\n* b\n", "1. a\n\n1) b\n"] {
         let blocks = SceneDoc::parse(file).unwrap().blocks;
         assert!(
             blocks.iter().any(|b| b.kind() == BlockKind::RawPassthrough),
+            "{file:?} gives {blocks:?}"
+        );
+        assert_eq!(save(blocks), file);
+    }
+}
+
+#[test]
+fn a_list_of_the_other_kind_in_another_style_is_a_list_of_its_own() {
+    for file in ["- a\n\n1) b\n", "* a\n\n1. b\n", "+ a\n\n1) b\n"] {
+        let blocks = SceneDoc::parse(file).unwrap().blocks;
+        assert!(
+            blocks
+                .iter()
+                .all(|b| matches!(b.kind(), BlockKind::ListItem { .. })),
             "{file:?} gives {blocks:?}"
         );
         assert_eq!(save(blocks), file);
@@ -947,27 +955,30 @@ fn kinds_read(file: &str) -> Vec<String> {
 
 #[test]
 fn a_list_straight_after_a_list_that_was_source_text_is_source_text_too() {
-    // The first list is not written the way the writer writes lists (a star),
-    // so it stays source text; the one after it is written the writer's way
-    // but follows a list straight, and the writer would run the two together
-    // if it turned this one into items.
-    assert_eq!(kinds_read("* a\n* b\n\n- c\n- d\n"), ["source", "source"]);
+    // The first list has blank lines between its items, which the writer
+    // does not write, so it stays source text; the one after it is written
+    // the writer's way but follows a list straight, and the writer would run
+    // the two together if it turned this one into items.
+    assert_eq!(kinds_read("* a\n\n* b\n\n- c\n- d\n"), ["source", "source"]);
     assert_eq!(
-        kinds_read("1) a\n2) b\n\n1. c\n2. d\n"),
+        kinds_read("1) a\n\n2) b\n\n1. c\n2. d\n"),
         ["source", "source"]
     );
 }
 
 #[test]
 fn a_list_straight_after_a_list_of_the_same_kind_is_source_text() {
-    assert_eq!(
-        kinds_read("- a\n- b\n\n+ c\n+ d\n"),
-        ["bullet", "bullet", "source"]
-    );
-    assert_eq!(
-        kinds_read("1. a\n2. b\n\n1) c\n2) d\n"),
-        ["numbered", "numbered", "source"]
-    );
+    for (file, kinds) in [
+        ("- a\n- b\n\n+ c\n+ d\n", ["bullet", "bullet", "source"]),
+        (
+            "1. a\n2. b\n\n1) c\n2) d\n",
+            ["numbered", "numbered", "source"],
+        ),
+        ("* a\n* b\n\n- c\n- d\n", ["bullet", "bullet", "source"]),
+    ] {
+        assert_eq!(kinds_read(file), kinds);
+        assert_eq!(save(SceneDoc::parse(file).unwrap().blocks), file);
+    }
 }
 
 #[test]
@@ -1109,7 +1120,7 @@ fn a_numbered_list_typed_after_bullets_keeps_its_numbers() {
 }
 
 #[test]
-fn source_text_with_a_closing_bracket_marker_stays_between_two_items() {
+fn source_text_of_a_list_numbered_with_a_parenthesis_between_two_items_reads_as_a_list() {
     let file = save(vec![
         bullet(0, 0, 0, "a"),
         block(1, BlockKind::RawPassthrough, "1) x\n2) y"),
@@ -1117,10 +1128,16 @@ fn source_text_with_a_closing_bracket_marker_stays_between_two_items() {
     ]);
     assert_eq!(file, "- a\n\n1) x\n2) y\n\n- b\n");
     assert_eq!((count(&file, ')'), count(&file, '-')), (2, 2));
+    // The source text is a list of the other kind, and reads as one; the
+    // items around it stay items.
+    assert_eq!(
+        kinds_read(&file),
+        ["bullet", "numbered", "numbered", "bullet"]
+    );
     let back = SceneDoc::parse(&file).unwrap();
-    let source: Vec<&str> = back.blocks.iter().map(Block::text).collect();
-    // The item after the source text reads as source text, with its marker.
-    assert_eq!(source, ["a", "1) x\n2) y", "- b"]);
+    let texts: Vec<&str> = back.blocks.iter().map(Block::text).collect();
+    assert_eq!(texts, ["a", "x", "y", "b"]);
+    assert_eq!(save(back.blocks), file);
 }
 
 #[test]
@@ -1507,4 +1524,235 @@ fn a_mark_that_only_a_later_lines_delimiters_could_carry_is_lost_on_its_run() {
     assert_eq!(got, kept);
     // Saved again from what the file reads as, the bytes do not move.
     assert_eq!(save(again.blocks), file);
+}
+
+// Lists written with a star, a plus or a number and a parenthesis.
+
+/// Each block read from `file` as its kind, depth and text.
+fn items_read(file: &str) -> Vec<String> {
+    SceneDoc::parse(file)
+        .unwrap()
+        .blocks
+        .iter()
+        .map(|b| match b.kind() {
+            BlockKind::ListItem {
+                ordered: true,
+                depth,
+                ..
+            } => format!("numbered {depth} {}", b.text()),
+            BlockKind::ListItem { depth, .. } => format!("bullet {depth} {}", b.text()),
+            BlockKind::RawPassthrough => format!("source {}", b.text()),
+            other => format!("{other:?} {}", b.text()),
+        })
+        .collect()
+}
+
+/// `blocks` with the edit applied.
+fn edited(mut blocks: Vec<Block>, edit: Option<estel_core::edit::Edit>) -> Vec<Block> {
+    edit.expect("an edit")
+        .change
+        .apply(&mut blocks)
+        .expect("the edit applies");
+    blocks
+}
+
+fn caret(index: usize, byte: usize) -> estel_core::edit::Selection {
+    estel_core::edit::Selection::caret(estel_core::edit::Point { index, byte })
+}
+
+/// Writes `blocks`, reads the file and writes it again: both files must be
+/// the same bytes.
+fn save_twice(blocks: Vec<Block>) -> String {
+    let file = save(blocks);
+    let again = save(SceneDoc::parse(&file).unwrap().blocks);
+    assert_eq!(again, file, "save, reload, save");
+    file
+}
+
+#[test]
+fn lists_written_with_a_star_a_plus_or_a_parenthesis_load_as_lists() {
+    for (file, read) in [
+        ("* a\n* b\n", vec!["bullet 0 a", "bullet 0 b"]),
+        ("+ a\n+ b\n", vec!["bullet 0 a", "bullet 0 b"]),
+        ("1) a\n2) b\n", vec!["numbered 0 a", "numbered 0 b"]),
+        (
+            "* a\n  + b\n    * c\n* d\n",
+            vec!["bullet 0 a", "bullet 1 b", "bullet 2 c", "bullet 0 d"],
+        ),
+        (
+            "1) a\n   * b\n2) c\n",
+            vec!["numbered 0 a", "bullet 1 b", "numbered 0 c"],
+        ),
+        ("- a\n  * b\n", vec!["bullet 0 a", "bullet 1 b"]),
+        (
+            "Before.\n\n* a **bold** word\n* b\n\nAfter.\n",
+            vec![
+                "Paragraph Before.",
+                "bullet 0 a bold word",
+                "bullet 0 b",
+                "Paragraph After.",
+            ],
+        ),
+    ] {
+        assert_eq!(items_read(file), read, "{file:?}");
+        // Unedited, the list is written back byte for byte.
+        assert_eq!(save(SceneDoc::parse(file).unwrap().blocks), file);
+    }
+}
+
+#[test]
+fn a_list_of_the_same_kind_with_another_sign_after_a_list_stays_source_text() {
+    for (file, read) in [
+        ("* a\n\n+ b\n", vec!["bullet 0 a", "source + b"]),
+        ("* a\n+ b\n", vec!["bullet 0 a", "source + b"]),
+        ("1) a\n\n1. b\n", vec!["numbered 0 a", "source 1. b"]),
+        (
+            "* a\n* b\n\n1) c\n2) d\n",
+            vec!["bullet 0 a", "bullet 0 b", "numbered 0 c", "numbered 0 d"],
+        ),
+    ] {
+        assert_eq!(items_read(file), read, "{file:?}");
+        let blocks = SceneDoc::parse(file).unwrap().blocks;
+        // Written again, no character goes, and the bytes settle.
+        let written = save_twice(blocks);
+        assert_eq!(written.replace("\n\n", "\n"), file.replace("\n\n", "\n"));
+    }
+}
+
+#[test]
+fn an_edited_list_keeps_its_own_sign() {
+    let file = "Intro.\n\n* a\n* b\n\nEnd.\n";
+    let blocks = SceneDoc::parse(file).unwrap().blocks;
+    // Words typed at the end of the second item, then a new item after it.
+    let blocks = edited(
+        blocks.clone(),
+        estel_core::edit::splice(&blocks, caret(2, 1), "ee", None),
+    );
+    assert_eq!(save_twice(blocks.clone()), "Intro.\n\n* a\n* bee\n\nEnd.\n");
+    let blocks = edited(
+        blocks.clone(),
+        estel_core::edit::enter(&blocks, caret(2, 3)),
+    );
+    let blocks = edited(
+        blocks.clone(),
+        estel_core::edit::splice(&blocks, caret(3, 0), "c", None),
+    );
+    assert_eq!(
+        save_twice(blocks.clone()),
+        "Intro.\n\n* a\n* bee\n* c\n\nEnd.\n"
+    );
+    // Nested one level down, the new item takes the sign of the list it
+    // joins at its depth.
+    let blocks = edited(
+        blocks.clone(),
+        estel_core::edit::indent(&blocks, caret(3, 0)),
+    );
+    assert_eq!(save_twice(blocks), "Intro.\n\n* a\n* bee\n  * c\n\nEnd.\n");
+
+    let file = "1) one\n2) two\n";
+    let blocks = SceneDoc::parse(file).unwrap().blocks;
+    let blocks = edited(
+        blocks.clone(),
+        estel_core::edit::enter(&blocks, caret(1, 3)),
+    );
+    let blocks = edited(
+        blocks.clone(),
+        estel_core::edit::splice(&blocks, caret(2, 0), "three", None),
+    );
+    assert_eq!(save_twice(blocks), "1) one\n2) two\n3) three\n");
+
+    let file = "+ plus\n";
+    let blocks = SceneDoc::parse(file).unwrap().blocks;
+    let blocks = edited(
+        blocks.clone(),
+        estel_core::edit::splice(&blocks, caret(0, 0), "a ", None),
+    );
+    assert_eq!(save_twice(blocks), "+ a plus\n");
+}
+
+#[test]
+fn a_new_list_typed_in_estel_uses_a_hyphen_and_a_full_stop() {
+    let mut blocks = SceneDoc::parse("* a\n\nwords\n").unwrap().blocks;
+    blocks.push(bullet(10, 0, 0, "new"));
+    blocks.push(block(11, BlockKind::Paragraph, "more"));
+    blocks.push(item(12, 1, 0, "first"));
+    assert_eq!(
+        save_twice(blocks),
+        "* a\n\nwords\n\n- new\n\nmore\n\n1. first\n"
+    );
+}
+
+#[test]
+fn lists_with_an_emptied_block_between_are_one_list_with_the_first_sign() {
+    let file = "* a\n\nmid\n\n+ b\n";
+    let blocks = SceneDoc::parse(file).unwrap().blocks;
+    let blocks = edited(
+        blocks.clone(),
+        estel_core::edit::splice(
+            &blocks,
+            estel_core::edit::Selection {
+                anchor: estel_core::edit::Point { index: 1, byte: 0 },
+                head: estel_core::edit::Point { index: 1, byte: 3 },
+            },
+            "",
+            None,
+        ),
+    );
+    // They are one list now, as two lists of Estel's are, and the list is
+    // written with the sign of its first item.
+    assert_eq!(save_twice(blocks), "* a\n* b\n");
+    // With the same sign too.
+    let file = "* a\n\nmid\n\n* b\n";
+    let blocks = SceneDoc::parse(file).unwrap().blocks;
+    let blocks = edited(
+        blocks.clone(),
+        estel_core::edit::splice(
+            &blocks,
+            estel_core::edit::Selection {
+                anchor: estel_core::edit::Point { index: 1, byte: 0 },
+                head: estel_core::edit::Point { index: 1, byte: 3 },
+            },
+            "",
+            None,
+        ),
+    );
+    assert_eq!(save_twice(blocks), "* a\n* b\n");
+}
+
+#[test]
+fn a_list_with_blank_lines_between_its_items_stays_source_text() {
+    for file in ["* a\n\n* b\n", "- a\n\n- b\n", "1) a\n\n2) b\n"] {
+        assert!(
+            items_read(file)
+                .iter()
+                .all(|read| read.starts_with("source")),
+            "{file:?}"
+        );
+        assert_eq!(save(SceneDoc::parse(file).unwrap().blocks), file);
+    }
+}
+
+#[test]
+fn an_item_that_leaves_its_list_forgets_the_sign() {
+    let bullet_kind = BlockKind::ListItem {
+        ordered: false,
+        index: 0,
+        depth: 0,
+    };
+    let mut block = SceneDoc::parse("* a\n").unwrap().blocks.remove(0);
+    assert_eq!(block.list_sign(), Some('*'));
+    block.set_kind(BlockKind::ListItem {
+        ordered: false,
+        index: 0,
+        depth: 1,
+    });
+    assert_eq!(
+        block.list_sign(),
+        Some('*'),
+        "indented, it is still an item"
+    );
+    block.set_kind(BlockKind::Paragraph);
+    block.set_kind(bullet_kind);
+    assert_eq!(block.list_sign(), None);
+    assert_eq!(save(vec![block]), "- a\n");
 }

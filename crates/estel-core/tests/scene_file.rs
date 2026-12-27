@@ -848,13 +848,14 @@ fn what_follows_a_list_keeps_its_own_indentation() {
 
 #[test]
 fn a_list_that_is_not_in_the_canonical_style_is_raw_and_what_follows_is_not() {
-    let doc = parse("* a\n\n c\n");
+    // Two spaces after the star: the writer puts one.
+    let doc = parse("*  a\n\n c\n");
     assert_eq!(
         kinds(&doc),
         [BlockKind::RawPassthrough, BlockKind::Paragraph]
     );
-    assert_eq!(doc.blocks[0].text(), "* a");
-    saved_as("* a\n\n c\n", "* a\n\n c\n");
+    assert_eq!(doc.blocks[0].text(), "*  a");
+    saved_as("*  a\n\n c\n", "*  a\n\n c\n");
     // Spaces at the end of an item's last line keep the list as it was written.
     let doc = parse("- a  \n\n c\n");
     assert_eq!(

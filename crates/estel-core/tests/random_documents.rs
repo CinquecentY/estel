@@ -385,11 +385,43 @@ fn list(rng: &mut Rng) -> Fragment {
             list_offset: Some(if ordered { 3 } else { 2 }),
         };
     }
-    // Other styles: the loader keeps the whole list as it was written. A
-    // `1.` list needs a second item to differ from the canonical numbering.
+    // Another sign, written the way the writer writes a list with that sign:
+    // the loader reads it as items, and they keep the sign.
+    if rng.chance(50) {
+        let marker = rng.pick(&["*", "+", ")"]);
+        let ordered = marker == ")";
+        let mut lines = Vec::new();
+        let mut kinds = Vec::new();
+        for at in 0..items {
+            let sign = if ordered {
+                format!("{}) ", at + 1)
+            } else {
+                format!("{marker} ")
+            };
+            lines.push(format!("{sign}{}", words(rng, false)));
+            kinds.push(BlockKind::ListItem {
+                ordered,
+                index: if ordered { at as u64 + 1 } else { at as u64 },
+                depth: 0,
+            });
+        }
+        return Fragment {
+            text: lines.join("\n"),
+            kinds,
+            indent: 0,
+            list_offset: Some(if ordered { 3 } else { 2 }),
+        };
+    }
+    // Written another way: the loader keeps the whole list as it was written.
+    // An indented list is not how the writer writes one, and a `1.` list
+    // needs a second item to differ from the canonical numbering.
     let marker = rng.pick(&["* ", "+ ", "1) ", "1. "]);
     let items = if marker == "1. " { items.max(2) } else { items };
-    let lead = rng.below(4);
+    let lead = if marker == "1. " {
+        rng.below(4)
+    } else {
+        1 + rng.below(3)
+    };
     let mut lines = Vec::new();
     for _ in 0..items {
         let end = rng.pick(&ENDINGS);

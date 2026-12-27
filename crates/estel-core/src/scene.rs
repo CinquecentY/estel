@@ -129,6 +129,10 @@ pub struct Block {
     /// what the block was when it was read, and the writer uses it only
     /// while the block still is that.
     verbatim: Option<Verbatim>,
+    /// For a list item read from a file, the sign it was written with there:
+    /// `-`, `*` or `+` for a bullet, `.` or `)` after a number. A list keeps
+    /// its sign when it is edited.
+    sign: Option<char>,
 }
 
 /// A block's source text and the block as it was when that text was read.
@@ -186,6 +190,26 @@ impl Block {
             marks,
             escaped: Vec::new(),
             verbatim: None,
+            sign: None,
+        }
+    }
+
+    /// The block with `sign` as the sign its list is written with (see
+    /// [`Self::list_sign`]).
+    pub fn with_list_sign(mut self, sign: Option<char>) -> Self {
+        self.sign = sign;
+        self
+    }
+
+    /// The sign this item was written with in the file it was read from:
+    /// `-`, `*` or `+` for a bullet, `.` or `)` after a number. It counts
+    /// only while the block is an item of that kind. An item an edit makes
+    /// has none and is written with the sign of its list.
+    pub fn list_sign(&self) -> Option<char> {
+        match (self.kind, self.sign) {
+            (BlockKind::ListItem { ordered: false, .. }, Some(sign @ ('-' | '*' | '+')))
+            | (BlockKind::ListItem { ordered: true, .. }, Some(sign @ ('.' | ')'))) => Some(sign),
+            _ => None,
         }
     }
 
@@ -370,9 +394,13 @@ impl Block {
     }
 
     /// Changes what the block is. Takes a new revision unless it is that already.
+    /// A block that stops being a list item forgets the sign of its list.
     pub fn set_kind(&mut self, kind: BlockKind) {
         if self.kind != kind {
             self.kind = kind;
+            if !matches!(kind, BlockKind::ListItem { .. }) {
+                self.sign = None;
+            }
             let kept = std::mem::take(&mut self.escaped);
             self.escaped = self.valid_escapes(kept);
             self.rev = fresh_revision();

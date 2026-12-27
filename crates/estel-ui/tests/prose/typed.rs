@@ -391,3 +391,23 @@ fn quotes_after_a_dash_close_when_one_is_open_and_undo_gives_the_straight_quote_
         "p:\u{2018}I don\u{2019}t\u{2014}\u{2019} He stopped. \u{2018}I can\u{2019}t\u{2014}'"
     );
 }
+
+#[test]
+fn a_list_written_with_stars_or_parentheses_is_a_list_and_keeps_its_sign_when_edited() {
+    for (file, written) in [
+        ("* one\n* two\n", "* one\n* two!\n* three\n"),
+        ("1) one\n2) two\n", "1) one\n2) two!\n3) three\n"),
+    ] {
+        let mut page = with_text(file);
+        let read = blocks(&page, 0);
+        assert!(
+            read.iter().all(|block| block.starts_with("li0:")),
+            "{read:?}"
+        );
+        key(&mut page, "ctrl-end");
+        typed(&mut page, "!");
+        key(&mut page, "enter");
+        typed(&mut page, "three");
+        assert_eq!(saved(&mut page), written);
+    }
+}
