@@ -1,0 +1,550 @@
+//! The open scenes: one shared document per file.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use estel_core::{SceneDoc, SceneError};
+use estel_io::fs::{FileError, read_text, write_atomic};
+use estel_io::text::is_blank;
+use thiserror::Error;
+
+/// Names one open document for the length of a session. It is never written
+/// to a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct DocId(pub(crate) u64);
+
+/// A document could not be opened or saved. Every case names the file.
+#[derive(Debug, Error)]
+pub enum StoreError {
+    #[error(transparent)]
+    File(#[from] FileError),
+    #[error("{} has damaged frontmatter and is left as it is: {source}", path.display())]
+    Damaged { path: PathBuf, source: SceneError },
+    #[error("{} could not be turned into text: {source}", path.display())]
+    Unwritable { path: PathBuf, source: SceneError },
+    #[error("no document is open under {0:?}")]
+    NotOpen(DocId),
+}
+
+/// One open scene.
+#[derive(Debug)]
+pub struct OpenDoc {
+    pub path: PathBuf,
+    pub doc: SceneDoc,
+    /// Rises every time the blocks change: an edit, an undo, a redo or the
+    /// rewrite of a composition.
+    pub version: u64,
+    /// The version that was last written to the file.
+    pub saved_version: u64,
+}
+
+impl OpenDoc {
+    /// Whether the scene was changed since it was opened or saved. A scene
+    /// edited and then undone back to its saved text still counts as changed:
+    /// saving it writes the same bytes.
+    pub fn is_dirty(&self) -> bool {
+        self.version != self.saved_version
+    }
+
+    /// The name the scene goes by on the page: the `title` of its
+    /// frontmatter, or, when the file has none or the title is empty or
+    /// blank (only spaces, tabs and line breaks), the file's name without its
+    /// `.md`. A line break or a tab inside a title counts as a space, so the
+    /// name always fits on one line.
+    pub fn title(&self) -> String {
+        let from_file = self.doc.frontmatter.as_ref().and_then(|frontmatter| {
+            let title = frontmatter.meta.title.as_deref()?;
+            (!is_blank(title)).then(|| title.replace("\r\n", " ").replace(['\r', '\n', '\t'], " "))
+        });
+        from_file.unwrap_or_else(|| {
+            self.path
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        })
+    }
+}
+
+/// A file of a folder that was not opened, and why.
+#[derive(Debug)]
+pub struct SkippedFile {
+    pub path: PathBuf,
+    pub reason: StoreError,
+}
+
+/// The result of opening a folder.
+#[derive(Debug, Default)]
+pub struct FolderOpen {
+    /// The documents of the folder's `.md` files, in name order.
+    pub opened: Vec<DocId>,
+    pub skipped: Vec<SkippedFile>,
+}
+
+/// How a document was written to its file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Saved {
+    pub path: PathBuf,
+    /// How many times more than once the text was written to get the text a
+    /// second save writes.
+    pub rounds: usize,
+    /// Whether the text got there. When it did not, the file holds the text of
+    /// the last round: nothing is lost, but a second save may write other
+    /// blank lines.
+    pub settled: bool,
+}
+
+impl Saved {
+    /// What to tell about the save, when there is something to tell.
+    pub fn note(&self) -> Option<String> {
+        (!self.settled).then(|| {
+            format!(
+                "estel: the text of {} did not settle after {} rounds of writing; saved as the last round wrote it",
+                self.path.display(),
+                self.rounds
+            )
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct DocumentStore {
+    docs: HashMap<DocId, OpenDoc>,
+    by_file: HashMap<PathBuf, DocId>,
+    /// The order the documents were opened in.
+    order: Vec<DocId>,
+    next_id: u64,
+    /// How many rounds of writing a save goes through at most.
+    most_rounds: usize,
+}
+
+impl Default for DocumentStore {
+    fn default() -> Self {
+        Self {
+            docs: HashMap::new(),
+            by_file: HashMap::new(),
+            order: Vec::new(),
+            next_id: 0,
+            most_rounds: SceneDoc::MOST_ROUNDS,
+        }
+    }
+}
+
+impl DocumentStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Opens a scene file, or returns the document that already holds it.
+    pub fn open(&mut self, path: &Path) -> Result<DocId, StoreError> {
+        let file = std::fs::canonicalize(path).map_err(|source| FileError::Read {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        if let Some(id) = self.by_file.get(&file) {
+            return Ok(*id);
+        }
+        let doc = SceneDoc::parse(&read_text(path)?).map_err(|source| StoreError::Damaged {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        let id = DocId(self.next_id);
+        self.next_id += 1;
+        self.docs.insert(
+            id,
+            OpenDoc {
+                path: path.to_path_buf(),
+                doc,
+                version: 0,
+                saved_version: 0,
+            },
+        );
+        self.by_file.insert(file, id);
+        self.order.push(id);
+        Ok(id)
+    }
+
+    /// Opens the `.md` files of one folder (not the folders inside it, and
+    /// nothing else) in plain name order. A file that cannot be opened is
+    /// skipped, named in the result and left as it is.
+    pub fn open_folder(&mut self, folder: &Path) -> Result<FolderOpen, StoreError> {
+        let read_error = |source| FileError::Read {
+            path: folder.to_path_buf(),
+            source,
+        };
+        let mut files: Vec<PathBuf> = Vec::new();
+        for entry in std::fs::read_dir(folder).map_err(read_error)? {
+            let entry = entry.map_err(read_error)?;
+            let is_file = entry.file_type().map_err(read_error)?.is_file();
+            let path = entry.path();
+            let is_markdown = path
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("md"));
+            if is_file && is_markdown {
+                files.push(path);
+            }
+        }
+        files.sort_by_cached_key(|path| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            (name.to_lowercase(), name.into_owned())
+        });
+
+        let mut result = FolderOpen::default();
+        for path in files {
+            match self.open(&path) {
+                Ok(id) => result.opened.push(id),
+                Err(reason) => result.skipped.push(SkippedFile { path, reason }),
+            }
+        }
+        Ok(result)
+    }
+
+    pub fn get(&self, id: DocId) -> Option<&OpenDoc> {
+        self.docs.get(&id)
+    }
+
+    pub(crate) fn get_mut(&mut self, id: DocId) -> Option<&mut OpenDoc> {
+        self.docs.get_mut(&id)
+    }
+
+    /// The documents in the order they were opened.
+    pub fn ids(&self) -> &[DocId] {
+        &self.order
+    }
+
+    /// Writes one document to its file in one atomic step.
+    /// The scene counts as saved only after the write succeeded.
+    pub fn save(&mut self, id: DocId) -> Result<Saved, StoreError> {
+        let open = self.docs.get_mut(&id).ok_or(StoreError::NotOpen(id))?;
+        let written = open
+            .doc
+            .to_markdown_report_within(self.most_rounds)
+            .map_err(|source| StoreError::Unwritable {
+                path: open.path.clone(),
+                source,
+            })?;
+        write_atomic(&open.path, &written.text)?;
+        open.saved_version = open.version;
+        Ok(Saved {
+            path: open.path.clone(),
+            rounds: written.rounds,
+            settled: written.settled,
+        })
+    }
+
+    /// Says on standard error what a save has to tell.
+    fn tell(saved: &Saved) {
+        if let Some(note) = saved.note() {
+            eprintln!("{note}");
+        }
+    }
+
+    /// Saves every document and returns the ones that failed, each with its
+    /// error. An empty list means all were written.
+    pub fn save_all(&mut self) -> Vec<(DocId, StoreError)> {
+        let ids = self.order.clone();
+        ids.into_iter()
+            .filter_map(|id| self.save_and_tell(id))
+            .collect()
+    }
+
+    fn save_and_tell(&mut self, id: DocId) -> Option<(DocId, StoreError)> {
+        match self.save(id) {
+            Ok(saved) => {
+                Self::tell(&saved);
+                None
+            }
+            Err(error) => Some((id, error)),
+        }
+    }
+
+    /// Saves the documents that changed since they were last written, and only
+    /// those. A document that failed stays changed and is tried again by the
+    /// next call; nothing else is touched.
+    pub fn save_dirty(&mut self) -> Vec<(DocId, StoreError)> {
+        let dirty: Vec<DocId> = self
+            .order
+            .iter()
+            .copied()
+            .filter(|id| self.docs.get(id).is_some_and(OpenDoc::is_dirty))
+            .collect();
+        dirty
+            .into_iter()
+            .filter_map(|id| self.save_and_tell(id))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DocumentStore, StoreError};
+
+    fn scene(folder: &std::path::Path, name: &str, text: &str) -> std::path::PathBuf {
+        let path = folder.join(name);
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    fn title_of(name: &str, text: &str) -> String {
+        let folder = tempfile::tempdir().unwrap();
+        let path = scene(folder.path(), name, text);
+        let mut store = DocumentStore::new();
+        let id = store.open(&path).unwrap();
+        store.get(id).unwrap().title()
+    }
+
+    #[test]
+    fn a_scene_goes_by_its_frontmatter_title() {
+        assert_eq!(
+            title_of("a.md", "---\ntitle: The Gate\n---\nText.\n"),
+            "The Gate"
+        );
+    }
+
+    #[test]
+    fn a_line_break_or_tab_in_a_title_is_shown_as_a_space() {
+        assert_eq!(
+            title_of(
+                "a.md",
+                "---\ntitle: \"One\\ntwo\\tthree\\r\\nfour\"\n---\nText.\n"
+            ),
+            "One two three four"
+        );
+    }
+
+    #[test]
+    fn a_missing_empty_or_blank_title_falls_back_to_the_file_name() {
+        assert_eq!(title_of("chapter-one.md", "Text.\n"), "chapter-one");
+        assert_eq!(title_of("b.md", "---\nid: b\n---\nText.\n"), "b");
+        assert_eq!(title_of("c.md", "---\ntitle: \"\"\n---\nText.\n"), "c");
+        assert_eq!(
+            title_of("d.md", "---\ntitle: \" \\t\\n \"\n---\nText.\n"),
+            "d"
+        );
+    }
+
+    #[test]
+    fn only_the_final_extension_is_dropped_from_a_file_name() {
+        assert_eq!(title_of("Chapter.one.md", "Text.\n"), "Chapter.one");
+        assert_eq!(title_of("Shout.MD", "Text.\n"), "Shout");
+    }
+
+    #[test]
+    fn a_title_of_other_blank_looking_characters_is_still_a_title() {
+        // Only space, tab, CR and LF are blank; a no-break space is text.
+        assert_eq!(
+            title_of("e.md", "---\ntitle: \"\\u00a0\"\n---\nText.\n"),
+            "\u{a0}"
+        );
+    }
+
+    #[test]
+    fn opening_the_same_file_twice_gives_the_same_document() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = scene(folder.path(), "a.md", "Text.\n");
+        let mut store = DocumentStore::new();
+        let first = store.open(&path).unwrap();
+        let second = store.open(&folder.path().join(".").join("a.md")).unwrap();
+        assert_eq!(first, second);
+        assert_eq!(store.ids().len(), 1);
+    }
+
+    #[test]
+    fn a_folder_opens_its_markdown_files_in_name_order() {
+        let folder = tempfile::tempdir().unwrap();
+        for name in ["b.md", "10.md", "A.MD", "2.md", "notes.txt", "image.png"] {
+            scene(folder.path(), name, "Text.\n");
+        }
+        std::fs::create_dir(folder.path().join("inner.md")).unwrap();
+        scene(&folder.path().join("inner.md"), "deep.md", "Text.\n");
+        let mut store = DocumentStore::new();
+        let opened = store.open_folder(folder.path()).unwrap();
+        let names: Vec<String> = opened
+            .opened
+            .iter()
+            .map(|id| {
+                let file = store.get(*id).unwrap().path.file_name().unwrap();
+                file.to_string_lossy().into_owned()
+            })
+            .collect();
+        assert_eq!(names, ["10.md", "2.md", "A.MD", "b.md"]);
+        assert!(opened.skipped.is_empty());
+    }
+
+    #[test]
+    fn a_damaged_file_is_skipped_named_and_left_untouched() {
+        let folder = tempfile::tempdir().unwrap();
+        scene(folder.path(), "good.md", "Fine.\n");
+        let bad = scene(folder.path(), "bad.md", "---\nid: x\nno closing fence\n");
+        let not_text = folder.path().join("odd.md");
+        std::fs::write(&not_text, [0x61, 0xff]).unwrap();
+        let mut store = DocumentStore::new();
+        let opened = store.open_folder(folder.path()).unwrap();
+        assert_eq!(opened.opened.len(), 1);
+        let skipped: Vec<_> = opened
+            .skipped
+            .iter()
+            .map(|file| {
+                file.path
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        assert_eq!(skipped, ["bad.md", "odd.md"]);
+        assert!(matches!(
+            opened.skipped[0].reason,
+            StoreError::Damaged { .. }
+        ));
+        assert!(opened.skipped[0].reason.to_string().contains("bad.md"));
+        assert!(store.save_all().is_empty());
+        assert_eq!(
+            std::fs::read_to_string(&bad).unwrap(),
+            "---\nid: x\nno closing fence\n"
+        );
+        assert_eq!(std::fs::read(&not_text).unwrap(), [0x61, 0xff]);
+    }
+
+    #[test]
+    fn saving_writes_the_document_back_to_its_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = scene(folder.path(), "a.md", "---\nid: a\n---\nText.\n");
+        let mut store = DocumentStore::new();
+        let id = store.open(&path).unwrap();
+        store.save(id).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "---\nid: a\n---\n\nText.\n"
+        );
+    }
+
+    #[test]
+    fn a_save_that_did_not_settle_says_so_with_the_file() {
+        use estel_core::{Block, BlockId, BlockKind};
+        let folder = tempfile::tempdir().unwrap();
+        let path = scene(folder.path(), "a.md", "Text.\n");
+        let mut store = DocumentStore::new();
+        let id = store.open(&path).unwrap();
+        // Source text that is read as other blocks than the ones written, and
+        // so needs two rounds of writing.
+        store.docs.get_mut(&id).unwrap().doc.blocks = vec![Block::created(
+            BlockId(1),
+            BlockKind::RawPassthrough,
+            "[r]: http://x\n    code\na".to_owned(),
+            Vec::new(),
+        )];
+        let settled = store.save(id).unwrap();
+        assert!(settled.settled);
+        assert_eq!(settled.rounds, 2);
+        assert!(settled.note().is_none());
+        let written = std::fs::read_to_string(&path).unwrap();
+
+        store.most_rounds = 1;
+        let unsettled = store.save(id).unwrap();
+        assert!(!unsettled.settled);
+        assert_eq!(unsettled.rounds, 1);
+        let note = unsettled
+            .note()
+            .expect("a save that did not settle says so");
+        assert!(note.contains("a.md"), "{note}");
+        assert!(note.contains("did not settle"), "{note}");
+        // The text of the last round is saved all the same, and no character
+        // of it is gone.
+        let kept = std::fs::read_to_string(&path).unwrap();
+        assert_ne!(kept, written);
+        assert_eq!(
+            kept.split_whitespace().collect::<Vec<_>>(),
+            written.split_whitespace().collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_failed_save_is_reported_with_its_document_and_leaves_the_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = scene(folder.path(), "a.md", "Text.\n");
+        let mut store = DocumentStore::new();
+        let id = store.open(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let failed = store.save_all();
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0].0, id);
+        assert!(path.is_dir());
+    }
+
+    #[test]
+    fn a_missing_file_is_an_error_that_names_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let error = DocumentStore::new()
+            .open(&folder.path().join("none.md"))
+            .unwrap_err();
+        assert!(error.to_string().contains("none.md"));
+    }
+
+    fn names(folder: &std::path::Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn changed_scene(text: &str) -> (tempfile::TempDir, DocumentStore, super::DocId) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.md"), text).unwrap();
+        let mut store = DocumentStore::new();
+        let id = store.open(&dir.path().join("a.md")).unwrap();
+        store.get_mut(id).unwrap().version += 1;
+        (dir, store, id)
+    }
+
+    #[test]
+    fn a_directory_in_the_place_of_the_file_fails_and_keeps_the_scene_changed() {
+        let (dir, mut store, id) = changed_scene("Text.\n");
+        let path = dir.path().join("a.md");
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let before = names(dir.path());
+        let failed = store.save_dirty();
+        assert_eq!(failed.len(), 1);
+        assert!(failed[0].1.to_string().contains("a.md"));
+        assert!(store.get(id).unwrap().is_dirty());
+        assert!(path.is_dir());
+        assert_eq!(names(dir.path()), before, "no temporary file is left");
+        // The next save tries again, and succeeds once the way is clear.
+        assert_eq!(store.save_dirty().len(), 1);
+        std::fs::remove_dir(&path).unwrap();
+        assert!(store.save_dirty().is_empty());
+        assert!(!store.get(id).unwrap().is_dirty());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "Text.\n");
+    }
+
+    #[test]
+    fn a_read_only_file_fails_leaves_its_bytes_and_no_temporary_file() {
+        let (dir, mut store, id) = changed_scene("Text.\n");
+        let path = dir.path().join("a.md");
+        let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&path, permissions).unwrap();
+        let before = names(dir.path());
+        let failed = store.save_dirty();
+        // Where the system lets a read-only file be replaced there is nothing to
+        // fail; where it does not, the scene must stay changed.
+        if failed.is_empty() {
+            eprintln!("this system replaces a read-only file; nothing to check");
+            return;
+        }
+        assert!(failed[0].1.to_string().contains("a.md"));
+        assert!(store.get(id).unwrap().is_dirty());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "Text.\n");
+        assert_eq!(names(dir.path()), before);
+        let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(&path, permissions).unwrap();
+        assert!(store.save_dirty().is_empty());
+        assert!(!store.get(id).unwrap().is_dirty());
+    }
+}

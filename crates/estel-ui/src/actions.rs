@@ -1,0 +1,54 @@
+//! Things the program can be told to do. The caret actions have keys the
+//! program binds; the others have no key and no button. Tests send any of
+//! them to a window, and a driver build also binds keys for the others.
+
+use crate::prose::nav::Step;
+use crate::prose::typography::ParagraphStyle;
+use crate::theme::ThemeName;
+
+/// Shows another theme. Nothing is saved.
+#[derive(Clone, PartialEq, Debug, gpui_kit::Action)]
+#[action(namespace = estel, no_json)]
+pub struct SetTheme(pub ThemeName);
+
+/// Shows the paragraphs in another style. Nothing is saved.
+#[derive(Clone, PartialEq, Debug, gpui_kit::Action)]
+#[action(namespace = estel, no_json)]
+pub struct SetParagraphStyle(pub ParagraphStyle);
+
+/// Moves the caret, or with `extend` the end of the selection that is not
+/// anchored, by one step.
+#[derive(Clone, PartialEq, Debug, gpui_kit::Action)]
+#[action(namespace = estel, no_json)]
+pub struct MoveCaret {
+    pub step: Step,
+    pub extend: bool,
+}
+
+gpui_kit::actions!(
+    estel,
+    [
+        SaveAll,
+        SelectAll,
+        CopySelection,
+        CutSelection,
+        Paste,
+        PasteAsPlainText,
+        InsertNewline,
+        InsertSoftBreak,
+        DeleteBackward,
+        DeleteForward,
+        DeleteWordBackward,
+        DeleteWordForward,
+        IndentItem,
+        OutdentItem,
+        ToggleBold,
+        ToggleItalic,
+        ToggleStrike,
+        Undo,
+        Redo,
+        CollapseMarker,
+        ToggleMarkerNotes,
+        StartChord,
+    ]
+);

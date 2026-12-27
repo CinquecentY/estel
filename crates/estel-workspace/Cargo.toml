@@ -1,0 +1,17 @@
+[package]
+name = "estel-workspace"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+estel-assets = { path = "../estel-assets" }
+estel-core = { path = "../estel-core" }
+estel-io = { path = "../estel-io" }
+gpui-kit = { workspace = true }
+thiserror = "2"
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+tempfile = "3"

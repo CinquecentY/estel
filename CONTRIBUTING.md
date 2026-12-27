@@ -4,7 +4,7 @@ Thank you for your interest in contributing to Estel.
 
 ## Development Environment
 
-- **Rust:** latest stable toolchain via `rustup` (Edition 2024), with `rustfmt` and `clippy` installed.
+- **Rust:** the stable toolchain pinned in `rust-toolchain.toml` (Edition 2024); `rustup` installs it with `rustfmt` and `clippy`.
 - **Windows 11 (x64):** Visual Studio Build Tools with the C++ desktop workload (MSVC and Windows 11 SDK).
 - **Linux:** development headers for Vulkan, Wayland, X11, XCB, XKB, Fontconfig, and FreeType.
 

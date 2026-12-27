@@ -1,0 +1,21 @@
+//! State that belongs to one opened story: the open scenes and the page they
+//! make together. It draws nothing.
+
+mod document_store;
+mod height_map;
+mod history;
+mod multibuffer;
+mod workspace_session;
+
+pub use document_store::{
+    DocId, DocumentStore, FolderOpen, OpenDoc, Saved, SkippedFile, StoreError,
+};
+pub use height_map::HeightMap;
+pub use history::{
+    DocSelection, EditHistory, EditTransaction, GROUP_WINDOW, HistoryLimits, Intent, Status, Step,
+    typed_space_after_word,
+};
+pub use multibuffer::{MultibufferState, OVERSCAN_PX, SceneSlot};
+pub use workspace_session::{
+    ChangeKind, EditError, SessionEvent, Stamp, WorkspaceSession, estimate_scene_height,
+};
