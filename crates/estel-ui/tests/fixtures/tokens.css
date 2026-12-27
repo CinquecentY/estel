@@ -93,10 +93,10 @@
   --swatch-rose: #B0447E;
   --swatch-neutral: #6B6358;
   /* Markers and signals */
-  --marker-todo: #9E6810;
+  --marker-todo: #9B6610;
   --marker-retcon: #B83838;
-  --milestone: #9E6810;
-  --diag-error: #C93B42;
+  --milestone: #9B6610;
+  --diag-error: #BB343A;
   --diag-error-bg: rgba(201, 59, 66, 0.09);
   --diag-warn: #B57414;
   --diag-warn-bg: rgba(181, 116, 20, 0.09);

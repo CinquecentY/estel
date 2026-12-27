@@ -127,10 +127,10 @@ tokens! {
     SwatchTeal, "--swatch-teal", hex(0x58B8C2), hex(0x1E7E8A), hex(0x6FB5B0);
     SwatchRose, "--swatch-rose", hex(0xD676A8), hex(0xB0447E), hex(0xD4859F);
     SwatchNeutral, "--swatch-neutral", hex(0x8B95A7), hex(0x6B6358), hex(0x9A8C7E);
-    MarkerTodo, "--marker-todo", hex(0xD9A24B), hex(0x9E6810), hex(0xE5844F);
+    MarkerTodo, "--marker-todo", hex(0xD9A24B), hex(0x9B6610), hex(0xE5844F);
     MarkerRetcon, "--marker-retcon", hex(0xE07070), hex(0xB83838), hex(0xE07070);
-    Milestone, "--milestone", hex(0xD9A24B), hex(0x9E6810), hex(0xD9A24B);
-    DiagError, "--diag-error", hex(0xE56B6F), hex(0xC93B42), hex(0xE56B6F);
+    Milestone, "--milestone", hex(0xD9A24B), hex(0x9B6610), hex(0xD9A24B);
+    DiagError, "--diag-error", hex(0xE56B6F), hex(0xBB343A), hex(0xE56B6F);
     DiagErrorBg, "--diag-error-bg", rgba(229, 107, 111, 0.10), rgba(201, 59, 66, 0.09), rgba(229, 107, 111, 0.10);
     DiagWarn, "--diag-warn", hex(0xE0A44E), hex(0xB57414), hex(0xE5844F);
     DiagWarnBg, "--diag-warn-bg", rgba(224, 164, 78, 0.10), rgba(181, 116, 20, 0.09), rgba(229, 132, 79, 0.10);
