@@ -12,9 +12,11 @@
 //!
 //! | | opening | closing |
 //! | --- | --- | --- |
-//! | row | lifted at the press | drops in one step when the last note is back |
-//! | bar and head | 14 px up to 4 px past the corner in 150 ms, back to it by 360 ms | stay as they are until the drop, then down to 10 px in 140 ms and up to 14 px by 310 ms after the drop |
+//! | row | lifted at the press | closes with the dip, from when the last note is back |
+//! | bar and head | 14 px up to 4 px past the corner in 150 ms, back to it by 360 ms | stay as they are until the drop, then down to 10 px in 95 ms and up to 14 px by 210 ms after the drop |
 //! | note | unrolls over 240 ms from 60 ms | rolls back in 100 ms |
+//!
+//! A whole note is back at 100 ms, so a close is over 310 ms after the press.
 //!
 //! The row drops once for the whole page, when the last note of the pins
 //! that close is back, and every closing pin starts its dip then, on one
@@ -43,10 +45,11 @@ pub const NOTE_DELAY: Duration = Duration::from_millis(60);
 pub const NOTE_UNROLL: Duration = Duration::from_millis(240);
 /// A whole note rolls back in this long; a partly unrolled one in a share of it.
 pub const NOTE_ROLL_BACK: Duration = Duration::from_millis(100);
-/// A closing pin goes down to the floor in this long after the drop.
-pub const DIP_DOWN: Duration = Duration::from_millis(140);
+/// A closing pin goes down to the floor in this long after the drop, and the
+/// lifted rows close over the same time.
+pub const DIP_DOWN: Duration = Duration::from_millis(95);
 /// And up to rest in this long after that.
-pub const DIP_UP: Duration = Duration::from_millis(170);
+pub const DIP_UP: Duration = Duration::from_millis(115);
 /// When the bar and head of a closing pin start to move, from the moment the
 /// row drops. The design has them start there; this is the one place to
 /// change it.
@@ -556,12 +559,15 @@ mod tests {
             assert_eq!(pose(ms).bar, CORNER);
             assert!(pose(ms).head_at_corner);
         }
-        // 140 ms after the drop it is at the floor; 310 ms after, at rest.
-        assert!(near(pose(240).bar, DIP_FLOOR), "{:?}", pose(240));
-        assert!(near(pose(410).bar, REST_BAR));
+        // 95 ms after the drop it is at the floor; 210 ms after, at rest:
+        // 310 ms from the press.
+        assert!(near(pose(195).bar, DIP_FLOOR), "{:?}", pose(195));
+        assert!(pose(150).bar > DIP_FLOOR && pose(150).bar < CORNER);
+        assert!(pose(250).bar > DIP_FLOOR && pose(250).bar < REST_BAR);
+        assert!(near(pose(310).bar, REST_BAR));
         assert!(!pose(100).head_at_corner);
-        assert!(!motion.finished(at(start, 409)));
-        assert!(motion.finished(at(start, 410)));
+        assert!(!motion.finished(at(start, 309)));
+        assert!(motion.finished(at(start, 310)));
     }
 
     #[test]
@@ -576,8 +582,9 @@ mod tests {
         assert_eq!(motion.drop_at(), Some(at(start, 50)));
         assert_eq!(motion.pose(at(start, 50)).reveal, 0.0);
         assert!(motion.pose(at(start, 20)).reveal < 0.5);
-        assert!(near(motion.pose(at(start, 360)).bar, REST_BAR));
-        assert!(motion.finished(at(start, 360)));
+        assert!(near(motion.pose(at(start, 145)).bar, DIP_FLOOR));
+        assert!(near(motion.pose(at(start, 260)).bar, REST_BAR));
+        assert!(motion.finished(at(start, 260)));
     }
 
     #[test]
@@ -647,7 +654,7 @@ mod tests {
             assert_eq!(motion.drop_at(), Some(last));
             assert_eq!(motion.pose(at(start, 99)).bar, CORNER);
             assert_eq!(motion.pose(at(start, 99)).reveal.min(0.0), 0.0);
-            assert!(near(motion.pose(at(start, 240)).bar, DIP_FLOOR));
+            assert!(near(motion.pose(at(start, 195)).bar, DIP_FLOOR));
         }
         // The one whose note was back at 50 ms waited at the corner.
         let early = motions.get(&key(1)).expect("a motion");
@@ -678,16 +685,16 @@ mod tests {
     fn opening_after_the_drop_rises_from_the_height_it_has() {
         let start = Instant::now();
         let closing = PinMotion::closing(Pose::open(CORNER), start, CORNER);
-        let low = closing.pose(at(start, 240));
+        let low = closing.pose(at(start, 195));
         assert!(near(low.bar, DIP_FLOOR));
-        let reopening = PinMotion::opening(low, at(start, 240), CORNER);
-        assert!(near(reopening.pose(at(start, 240)).bar, DIP_FLOOR));
-        assert_eq!(reopening.pose(at(start, 240)).reveal, 0.0);
+        let reopening = PinMotion::opening(low, at(start, 195), CORNER);
+        assert!(near(reopening.pose(at(start, 195)).bar, DIP_FLOOR));
+        assert_eq!(reopening.pose(at(start, 195)).reveal, 0.0);
         assert!(near(
-            reopening.pose(at(start, 240 + 150)).bar,
+            reopening.pose(at(start, 195 + 150)).bar,
             CORNER + OVERSHOOT
         ));
-        assert!(near(reopening.pose(at(start, 240 + 360)).bar, CORNER));
+        assert!(near(reopening.pose(at(start, 195 + 360)).bar, CORNER));
     }
 
     #[test]

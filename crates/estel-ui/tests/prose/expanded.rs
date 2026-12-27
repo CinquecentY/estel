@@ -506,16 +506,20 @@ fn closing_rolls_the_note_back_then_drops_the_row_then_dips_the_bar() {
     );
     assert_eq!(reveal(&page), 0.0);
     near(bar(&page), corner());
-    wait(&mut page, 140);
-    assert_eq!(lift(&page), 0.0, "and is gone with the dip");
+    wait(&mut page, 50);
+    let lines = lift(&page);
+    assert!(lines > 0.0 && lines < 14.0, "the lines close with the dip");
+    assert!(bar(&page) > 10.0 && bar(&page) < corner());
+    wait(&mut page, 45);
+    assert_eq!(lift(&page), 0.0, "and are gone with the dip");
     near(bar(&page), 10.0);
-    wait(&mut page, 169);
+    wait(&mut page, 114);
     near(bar(&page), 14.0);
     assert!(animating(&page));
     wait(&mut page, 1);
     assert!(
         pins(&page)[0].state == PinState::Collapsed,
-        "closed again at 410 ms"
+        "closed again at 310 ms"
     );
     assert!(!animating(&page));
 }
@@ -581,10 +585,10 @@ fn a_press_while_opening_keeps_the_height_it_has_until_the_note_is_back_then_dip
     assert!(lift(&page) < 14.0, "the lift shrinks");
     assert_eq!(reveal(&page), 0.0);
     assert!(bar(&page) <= corner() + 4.0, "it dips from where it was");
-    wait(&mut page, 140);
+    wait(&mut page, 95);
     assert_eq!(lift(&page), 0.0);
     near(bar(&page), 10.0);
-    wait(&mut page, 169);
+    wait(&mut page, 114);
     near(bar(&page), 14.0);
     wait(&mut page, 1);
     assert_eq!(pins(&page)[0].state, PinState::Collapsed);
@@ -603,10 +607,10 @@ fn a_press_before_the_note_began_drops_the_row_at_the_press_and_dips_from_the_he
     // The row has nothing to wait for: it shrinks from the press.
     wait(&mut page, 1);
     assert!(lift(&page) < 14.0);
-    wait(&mut page, 139);
+    wait(&mut page, 94);
     assert_eq!(lift(&page), 0.0);
     near(bar(&page), 10.0);
-    wait(&mut page, 170);
+    wait(&mut page, 115);
     assert_eq!(pins(&page)[0].state, PinState::Collapsed);
     assert!(!animating(&page));
 }
@@ -1582,12 +1586,12 @@ fn two_pins_with_different_notes_back_at_different_times_dip_on_one_clock() {
         lifted,
         "the lift starts to shrink with the dip"
     );
-    wait(&mut page, 140);
+    wait(&mut page, 95);
     assert_eq!(lift(&page), 0.0);
     for pin in pins(&page) {
         near(pin.bar_height, 10.0);
     }
-    wait(&mut page, 170);
+    wait(&mut page, 115);
     for pin in pins(&page) {
         assert_eq!(pin.state, PinState::Collapsed);
     }
