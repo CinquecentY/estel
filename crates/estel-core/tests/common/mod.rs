@@ -179,3 +179,42 @@ pub fn show(block: &Block) -> String {
         .collect();
     format!("{head}:{}{marks}", block.text())
 }
+
+/// Fiction dialogue with dashes, interruptions, nested single quotes and
+/// contractions: each paragraph as it is typed with straight quotes, and as
+/// it reads once Smart Typography has made it curly.
+pub const DIALOGUE: [(&str, &str); 9] = [
+    (
+        "\"Wait--\" Mara caught his sleeve. \"You can't just leave.\"",
+        "\u{201C}Wait\u{2014}\u{201D} Mara caught his sleeve. \u{201C}You can\u{2019}t just leave.\u{201D}",
+    ),
+    (
+        "He didn't turn. \"Watch me.\"",
+        "He didn\u{2019}t turn. \u{201C}Watch me.\u{201D}",
+    ),
+    (
+        "\"If you go now--\" She stopped, swallowed. \"If you go now, don't come back.\"",
+        "\u{201C}If you go now\u{2014}\u{201D} She stopped, swallowed. \u{201C}If you go now, don\u{2019}t come back.\u{201D}",
+    ),
+    (
+        "She said--\"never\"--and meant it.",
+        "She said\u{2014}\u{201C}never\u{201D}\u{2014}and meant it.",
+    ),
+    (
+        "\"Tom told me, 'I'll be there by nine--' and then he wasn't.\"",
+        "\u{201C}Tom told me, \u{2018}I\u{2019}ll be there by nine\u{2014}\u{2019} and then he wasn\u{2019}t.\u{201D}",
+    ),
+    (
+        "\"Mother always said--\" he paused at the door \"--that the sea keeps what it takes.\"",
+        "\u{201C}Mother always said\u{2014}\u{201D} he paused at the door \u{201C}\u{2014}that the sea keeps what it takes.\u{201D}",
+    ),
+    (
+        "'Don't,' she whispered. 'Not--' Her voice broke. 'Not yet.'",
+        "\u{2018}Don\u{2019}t,\u{2019} she whispered. \u{2018}Not\u{2014}\u{2019} Her voice broke. \u{2018}Not yet.\u{2019}",
+    ),
+    ("\"I walked for days--", "\u{201C}I walked for days\u{2014}"),
+    (
+        "\"and nights--\" he said, \"and I'd do it again--every step.\"",
+        "\u{201C}and nights\u{2014}\u{201D} he said, \u{201C}and I\u{2019}d do it again\u{2014}every step.\u{201D}",
+    ),
+];

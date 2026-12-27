@@ -2,7 +2,8 @@
 //! breaks.
 
 use super::text::replace_range;
-use super::{Draft, Edit, Point, Selection, floor, marks};
+use super::{Draft, Edit, OpenQuotes, Point, Selection, floor, marks};
+use crate::paste::Tidy;
 use crate::scene::{Block, BlockId, BlockKind, Mark};
 
 /// The character right before `at`, when its block is a text block.
@@ -16,6 +17,23 @@ pub fn char_before(blocks: &[Block], at: Point) -> Option<char> {
     }
     let byte = floor(block.text(), at.byte.min(block.text().len()));
     block.text()[..byte].chars().next_back()
+}
+
+/// What tidying a paste at `at` starts from: the character before it and the
+/// quotes its paragraph has open there.
+pub fn tidy_at(blocks: &[Block], at: Point) -> Tidy {
+    let open = blocks
+        .get(at.index)
+        .filter(|block| is_text(block.kind()))
+        .map(|block| {
+            let text = block.text();
+            OpenQuotes::after(&text[..floor(text, at.byte.min(text.len()))])
+        })
+        .unwrap_or_default();
+    Tidy::On {
+        before: char_before(blocks, at),
+        open,
+    }
 }
 
 fn is_text(kind: BlockKind) -> bool {

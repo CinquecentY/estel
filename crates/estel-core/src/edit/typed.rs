@@ -284,14 +284,15 @@ fn plan(block: &Block, caret: usize, c: char, typing: &Typing) -> Option<Plan> {
             // A quote straight after a run of `*`, `_` or `~` is read by
             // what stands before that run.
             let before = before.trim_end_matches(['*', '_', '~']);
-            let opening = opens_quote(before);
+            let previous = before.chars().next_back();
+            let opening = quote_opens(c, previous, OpenQuotes::after(before));
             let (with, conversion) = match (c, opening) {
                 ('"', true) => ("\u{201C}", Conversion::OpeningQuote),
                 ('"', false) => ("\u{201D}", Conversion::ClosingQuote),
                 (_, true) => ("\u{2018}", Conversion::OpeningQuote),
                 (_, false) => (
                     "\u{2019}",
-                    if before.chars().next_back().is_some() {
+                    if previous.is_some_and(|p| !is_dash(p)) {
                         Conversion::Apostrophe
                     } else {
                         Conversion::ClosingQuote
@@ -370,18 +371,67 @@ fn plan(block: &Block, caret: usize, c: char, typing: &Typing) -> Option<Plan> {
     }
 }
 
-/// Whether a quote typed after `before` opens: at the start of the block,
-/// after white space, an opening bracket, an opening quote or a dash.
-pub(crate) fn opens_quote(before: &str) -> bool {
-    match before.chars().next_back() {
+/// The quotes that stand open at a place of a paragraph.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OpenQuotes {
+    pub double: bool,
+    pub single: bool,
+}
+
+impl OpenQuotes {
+    /// The quotes `text`, a paragraph up to a place, leaves open.
+    pub fn after(text: &str) -> Self {
+        let mut open = Self::default();
+        let mut previous = None;
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            open.pass(previous, c, chars.peek().copied());
+            previous = Some(c);
+        }
+        open
+    }
+
+    /// Takes in `c`, which stands between `previous` and `next`. A curly
+    /// quote opens or closes by its shape and a straight one by where it
+    /// stands; an apostrophe inside a word does neither, and any other
+    /// character changes nothing.
+    pub fn pass(&mut self, previous: Option<char>, c: char, next: Option<char>) {
+        let inside_word =
+            previous.is_some_and(char::is_alphanumeric) && next.is_some_and(char::is_alphanumeric);
+        match c {
+            '\u{201C}' => self.double = true,
+            '\u{201D}' => self.double = false,
+            '\u{2018}' => self.single = true,
+            '\u{2019}' if !inside_word => self.single = false,
+            '"' => self.double = quote_opens(c, previous, *self),
+            '\'' if !inside_word => self.single = quote_opens(c, previous, *self),
+            _ => {}
+        }
+    }
+
+    fn of(self, quote: char) -> bool {
+        if quote == '"' {
+            self.double
+        } else {
+            self.single
+        }
+    }
+}
+
+/// Whether the straight quote `quote` typed after `previous` opens: at the
+/// start of the block, after white space, an opening bracket or an opening
+/// quote. After a dash it closes when a quote of its kind is open in the
+/// paragraph (`open`), and opens when none is.
+pub(crate) fn quote_opens(quote: char, previous: Option<char>, open: OpenQuotes) -> bool {
+    match previous {
         None => true,
+        Some(c) if is_dash(c) => !open.of(quote),
         Some(c) => c.is_whitespace() || opens_after(c),
     }
 }
 
-/// The characters of the categories open punctuation (Ps), initial quote (Pi)
-/// and dash punctuation (Pd) that are in use; the whole of each category is
-/// not listed.
+/// The characters of the categories open punctuation (Ps) and initial quote
+/// (Pi) that are in use; the whole of each category is not listed.
 fn opens_after(c: char) -> bool {
     matches!(
         c,
@@ -402,9 +452,14 @@ fn opens_after(c: char) -> bool {
             // Initial quotes.
             | '\u{00AB}' | '\u{2018}' | '\u{201B}' | '\u{201C}' | '\u{201F}' | '\u{2039}'
             | '\u{2E02}' | '\u{2E04}' | '\u{2E09}' | '\u{2E0C}' | '\u{2E1C}' | '\u{2E20}'
-            // Dashes.
-            | '-' | '\u{058A}' | '\u{05BE}' | '\u{1400}' | '\u{1806}'
-            | '\u{2010}'
+    )
+}
+
+/// The characters of the category dash punctuation (Pd) that are in use.
+fn is_dash(c: char) -> bool {
+    matches!(
+        c,
+        '-' | '\u{058A}' | '\u{05BE}' | '\u{1400}' | '\u{1806}' | '\u{2010}'
             ..='\u{2015}'
                 | '\u{2E17}'
                 | '\u{2E1A}'

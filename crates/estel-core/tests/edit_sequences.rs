@@ -724,9 +724,7 @@ impl Writer {
 
     fn paste_source(&mut self, text: &str, tidy: bool, rich: bool) -> Result<(), String> {
         let tidy = if tidy {
-            Tidy::On {
-                before: edit::char_before(&self.blocks, self.selection.start()),
-            }
+            edit::tidy_at(&self.blocks, self.selection.start())
         } else {
             Tidy::Off
         };

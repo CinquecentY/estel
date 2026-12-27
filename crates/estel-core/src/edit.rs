@@ -19,14 +19,14 @@ use crate::scene::{Block, BlockId, BlockKind};
 
 pub use map::map_cursor;
 pub use markers::collapse_edit;
-pub use paste::{char_before, make_scene_breaks, paste};
+pub use paste::{char_before, make_scene_breaks, paste, tidy_at};
 pub use structure::{
     backspace, delete_forward, delete_word_back, delete_word_forward, enter, indent, outdent,
     soft_break, toggle_mark,
 };
 pub use text::{sanitize, splice};
-pub(crate) use typed::opens_quote;
-pub use typed::{Conversion, DashFact, Typed, Typing, type_char};
+pub(crate) use typed::quote_opens;
+pub use typed::{Conversion, DashFact, OpenQuotes, Typed, Typing, type_char};
 
 /// The marks that text typed at `byte` of `block` carries: those of the
 /// character before it, none at the start. A raw block and a scene break have

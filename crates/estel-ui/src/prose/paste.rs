@@ -47,15 +47,13 @@ impl ProseView {
         self.run_edit(Intent::Atomic, cx, |blocks, selection| {
             let start = selection.start();
             let tidy = if tidied {
-                Tidy::On {
-                    before: edit::char_before(
-                        blocks,
-                        Point {
-                            index: start.index,
-                            byte: start.byte,
-                        },
-                    ),
-                }
+                edit::tidy_at(
+                    blocks,
+                    Point {
+                        index: start.index,
+                        byte: start.byte,
+                    },
+                )
             } else {
                 Tidy::Off
             };

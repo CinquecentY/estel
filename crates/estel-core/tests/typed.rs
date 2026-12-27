@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{Page, at, show};
+use common::{DIALOGUE, Page, at, show};
 use estel_core::edit::{Conversion, Selection, Typing, type_char};
 use estel_core::{Block, BlockId, BlockKind, MarkFlags, SceneDoc};
 
@@ -51,6 +51,100 @@ fn nested_quotes_and_a_word_that_starts_with_an_apostrophe_follow_the_rule() {
     // A known limit of the rule: an apostrophe at the start of a word opens.
     assert_eq!(typed("'tis"), "\u{2018}tis");
     assert_eq!(typed("the '90s"), "the \u{2018}90s");
+}
+
+#[test]
+fn a_quote_after_a_dash_closes_when_one_is_open_in_the_paragraph_and_opens_otherwise() {
+    assert_eq!(typed("\"Wait--\""), "\u{201C}Wait\u{2014}\u{201D}");
+    assert_eq!(
+        typed("She said--\"never\""),
+        "She said\u{2014}\u{201C}never\u{201D}"
+    );
+    assert_eq!(typed("'Wait--'"), "\u{2018}Wait\u{2014}\u{2019}");
+    assert_eq!(
+        typed("She said--'never'"),
+        "She said\u{2014}\u{2018}never\u{2019}"
+    );
+    // A single hyphen is a dash too.
+    assert_eq!(typed("\"Wait-\""), "\u{201C}Wait-\u{201D}");
+    // A quote that was opened and closed again is not open.
+    assert_eq!(
+        typed("\"Go\"--\"now\""),
+        "\u{201C}Go\u{201D}\u{2014}\u{201C}now\u{201D}"
+    );
+    // Nested: the single quote closes inside the double one.
+    assert_eq!(
+        typed("\"He said 'stop--'\""),
+        "\u{201C}He said \u{2018}stop\u{2014}\u{2019}\u{201D}"
+    );
+    assert_eq!(
+        typed("\"He said--'stop'\""),
+        "\u{201C}He said\u{2014}\u{2018}stop\u{2019}\u{201D}"
+    );
+}
+
+#[test]
+fn an_apostrophe_inside_a_word_neither_opens_nor_closes_a_quote() {
+    assert_eq!(
+        typed("I don't--'no'"),
+        "I don\u{2019}t\u{2014}\u{2018}no\u{2019}"
+    );
+    assert_eq!(
+        typed("'I don't--'"),
+        "\u{2018}I don\u{2019}t\u{2014}\u{2019}"
+    );
+    assert_eq!(
+        typed("\"I can't--\""),
+        "\u{201C}I can\u{2019}t\u{2014}\u{201D}"
+    );
+}
+
+#[test]
+fn a_quote_open_in_an_earlier_paragraph_does_not_count() {
+    let mut page = Page::paragraphs(&["\u{201C}I walked for days\u{2014}", ""]);
+    page.type_str("and--\"");
+    assert_eq!(
+        page.texts(),
+        ["\u{201C}I walked for days\u{2014}", "and\u{2014}\u{201C}"]
+    );
+}
+
+#[test]
+fn dialogue_typed_paragraph_by_paragraph_reads_as_curly_quotes() {
+    let mut written: Vec<String> = Vec::new();
+    for (source, _) in DIALOGUE {
+        let mut texts: Vec<&str> = written.iter().map(String::as_str).collect();
+        texts.push("");
+        let mut page = Page::paragraphs(&texts);
+        page.type_str(source);
+        written = page.texts();
+    }
+    let expected: Vec<&str> = DIALOGUE.iter().map(|(_, curly)| *curly).collect();
+    assert_eq!(written, expected);
+}
+
+#[test]
+fn undo_right_after_a_quote_that_closes_after_a_dash_gives_the_straight_quote_back() {
+    let mut page = Page::empty();
+    page.type_str("\"Wait--");
+    page.key('"');
+    let typed = page.last.take().expect("typed");
+    assert_eq!(typed.kinds, vec![Conversion::ClosingQuote]);
+    assert_eq!(page.text(), "\u{201C}Wait\u{2014}\u{201D}");
+    page.undo();
+    assert_eq!(page.text(), "\u{201C}Wait\u{2014}\"");
+    page.undo();
+    assert_eq!(page.text(), "\u{201C}Wait\u{2014}");
+
+    let mut page = Page::empty();
+    page.type_str("'Not--");
+    page.key('\'');
+    assert_eq!(
+        page.last.take().expect("typed").kinds,
+        vec![Conversion::ClosingQuote]
+    );
+    page.undo();
+    assert_eq!(page.text(), "\u{2018}Not\u{2014}'");
 }
 
 #[test]
