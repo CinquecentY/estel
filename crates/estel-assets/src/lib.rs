@@ -1,7 +1,8 @@
-//! Files compiled into the program: the static fonts, the icons and the
+//! Files compiled into the program: the static fonts, the icons, the mark and the
 //! sample scenes.
 
 pub mod icons;
+pub mod mark;
 
 /// One bundled static font file.
 pub struct BundledFont {
