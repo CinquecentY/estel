@@ -11,7 +11,7 @@ use estel_workspace::{DocId, DocSelection, Intent, SessionEvent, Stamp};
 use gpui_kit::{App, Context};
 
 use super::caret::Pending;
-use super::marker_edit::{Settle, stopped_word_back, stopped_word_forward};
+use super::marker_edit::{stopped_word_back, stopped_word_forward};
 use super::nav::Page;
 use super::place::{Affinity, Place, Selection};
 use super::view::ProseView;
@@ -117,7 +117,7 @@ impl ProseView {
             anchor: place_of(at.doc, at.anchor),
             head: place_of(at.doc, at.head),
         });
-        self.settle_marker(Settle::Edited, cx);
+        self.settle_marker(cx);
         self.caret.goal_x = None;
         self.show_head(cx);
         self.touch_caret(cx);

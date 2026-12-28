@@ -1054,7 +1054,7 @@ fn a_marker_with_a_note_closes_at_the_start_edge_with_no_step() {
 }
 
 #[test]
-fn a_caret_that_moves_to_the_place_after_the_closing_bracket_closes_the_marker() {
+fn a_caret_that_moves_past_the_place_after_the_closing_bracket_closes_the_marker() {
     for (text, note) in [("a [TODO: n] b\n", true), ("a [TODO:] b\n", false)] {
         // Right from before the closing bracket.
         let mut page = with_text(text);
@@ -1071,29 +1071,35 @@ fn a_caret_that_moves_to_the_place_after_the_closing_bracket_closes_the_marker()
         );
         let steps = history(&page);
         key(&mut page, "right");
+        assert_eq!(
+            editing(&page),
+            Some(opened.clone()),
+            "right after the bracket is still in it"
+        );
+        assert_eq!(head(&page).2, end, "{text:?}");
+        key(&mut page, "right");
         assert_eq!(editing(&page), None, "{text:?}");
-        assert_eq!(head(&page).2, if note { end } else { end - 1 }, "{text:?}");
+        assert_eq!(head(&page).2, if note { end + 1 } else { end }, "{text:?}");
         assert_eq!(history(&page), steps + usize::from(!note), "{text:?}");
         // From a pin, Left from after opens it again in one step.
-        key(&mut page, "left");
+        key(&mut page, "left left");
         assert!(editing(&page).is_some(), "{text:?}");
     }
-    // End, with the marker last in its line.
-    for (text, note) in [("a [TODO: n]\n", true), ("a [TODO:]\n", false)] {
+    // End, with the marker last in its line: the caret is right after the
+    // bracket, and the marker stays open.
+    for text in ["a [TODO: n]\n", "a [TODO:]\n"] {
         let mut page = with_text(text);
         key(&mut page, "right right right");
-        assert!(editing(&page).is_some());
+        let opened = editing(&page).expect("open");
         key(&mut page, "end");
-        assert_eq!(editing(&page), None, "{text:?}");
-        assert_eq!(
-            blocks(&page, 0),
-            [if note { "p:a [TODO: n]" } else { "p:a [TODO]" }]
-        );
+        assert_eq!(editing(&page), Some(opened.clone()), "{text:?}");
+        assert_eq!(head(&page).2, opened.end, "{text:?}");
+        assert_eq!(blocks(&page, 0), [format!("p:{}", text.trim_end())]);
     }
 }
 
 #[test]
-fn whatever_key_moves_the_caret_an_open_marker_has_it_strictly_inside() {
+fn whatever_key_moves_the_caret_an_open_marker_has_it_inside_or_right_after_it() {
     for text in [
         "a [TODO: n] b\n",
         "a [TODO:] b\n",
@@ -1116,7 +1122,7 @@ fn whatever_key_moves_the_caret_an_open_marker_has_it_strictly_inside() {
                 if let Some(range) = editing(&page) {
                     let at = head(&page).2;
                     assert!(
-                        range.start < at && at < range.end,
+                        range.start < at && at <= range.end,
                         "{text:?} {keys}: caret {at} in {range:?}"
                     );
                 }
@@ -1143,19 +1149,20 @@ fn the_state_of_a_just_typed_closing_bracket_stays_open_until_a_key_or_a_move_en
         assert_eq!(editing(&page), None);
         assert_eq!(blocks(&page, 0), [format!("p:{normalised}")]);
         assert_eq!(head(&page), (0, 0, normalised.len()));
-        // A move: End, Home, an arrow to the left and one to the right.
-        for moved in ["end", "home", "right", "ctrl-right"] {
+        // A move away: Home.
+        let mut page = with_text("");
+        type_text(&mut page, note);
+        assert!(editing(&page).is_some(), "{note}");
+        key(&mut page, "home");
+        assert!(editing(&page).is_none(), "{note}: home closes the marker");
+        assert_eq!(blocks(&page, 0), [format!("p:{normalised}")], "{note}");
+        // A key that leaves the caret right after the bracket keeps it open.
+        for stays in ["end", "right", "ctrl-right"] {
             let mut page = with_text("");
             type_text(&mut page, note);
-            assert!(editing(&page).is_some(), "{note} {moved}");
-            key(&mut page, moved);
-            let closed = editing(&page).is_none();
-            assert!(closed, "{note}: {moved} closes the marker");
-            assert_eq!(
-                blocks(&page, 0),
-                [format!("p:{normalised}")],
-                "{note} {moved}"
-            );
+            key(&mut page, stays);
+            assert_eq!(editing(&page), Some(0..note.len()), "{note} {stays}");
+            assert_eq!(blocks(&page, 0), [format!("p:{note}")], "{note} {stays}");
         }
         // Left stays inside it.
         let mut page = with_text("");

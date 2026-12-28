@@ -11,7 +11,6 @@ use gpui_kit::{Bounds, Context, Pixels, Window, point, px, size};
 use super::flow::SceneLayout;
 use super::geometry::RowPoints;
 use super::layout::RowKind;
-use super::marker_edit::Settle;
 use super::nav::{self, Pos, is_upstream};
 use super::place::{Granularity, Selection};
 use super::view::ProseView;
@@ -216,7 +215,7 @@ impl ProseView {
                 self.caret.dragging = true;
                 self.caret.goal_x = None;
                 self.caret_moved(cx);
-                self.settle_marker(Settle::Moved, cx);
+                self.settle_marker(cx);
             }
         }
         cx.notify();
@@ -250,7 +249,7 @@ impl ProseView {
             self.caret.selection = Some(selection);
             self.caret.goal_x = None;
             self.caret_moved(cx);
-            self.settle_marker(Settle::Moved, cx);
+            self.settle_marker(cx);
         }
     }
 
