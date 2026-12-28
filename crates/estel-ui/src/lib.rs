@@ -433,6 +433,10 @@ impl MainWindow {
             self.overlays.toast_return = current.map(|at| regions[at].1.clone());
         }
         let pane = self.panes.workspace.panes().len();
+        if regions[next].1 == self.dock_focus {
+            // Reached by the keyboard: the tree's focus row shows its ring.
+            self.tree_by_keyboard();
+        }
         window.focus(&regions[next].1, cx);
         // The pane the focus went into is the active pane.
         if let Some(pane) = (0..pane).find(|&p| self.pane_has_focus(p, window, cx))

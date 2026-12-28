@@ -94,6 +94,8 @@ impl MainWindow {
             &self.session,
             |this: &mut MainWindow, _, event: &SessionEvent, cx| {
                 this.keep_tab_of_edit(event);
+                let SessionEvent::Changed { doc, .. } = event;
+                this.tree_scene_changed(*doc, cx);
                 this.scene_changed(cx);
             },
         );

@@ -355,13 +355,190 @@ async fn a_double_click_on_the_row_or_the_tab_or_typing_makes_the_tab_stay(
         window.double_click(("tab", id.0 as usize), cx)
     });
     assert!(tabs(cx, &win).contains(&(scene("s3"), false)));
-    // Typing in a preview.
+    // Typing right after a single click goes nowhere: the focus is in the
+    // tree, and no scene changes.
     click(cx, &win, row(&scene("t1")));
     assert!(tabs(cx, &win).contains(&(scene("t1"), true)));
-    let page = win.view.read_with(cx, |main, _| main.prose().clone());
-    page.update(cx, |page, cx| page.type_text("x", cx));
+    let before = text_of(cx, &win, "t1");
+    with(cx, &win, |window, cx| window.input("x", cx));
+    assert_eq!(text_of(cx, &win, "t1"), before);
+    assert!(tabs(cx, &win).contains(&(scene("t1"), true)));
+    // A click into the page, then typing: the preview stays.
+    click(cx, &win, "prose-editor");
+    with(cx, &win, |window, cx| window.input("x", cx));
     cx.run_until_parked();
+    assert_ne!(text_of(cx, &win, "t1"), before);
     assert!(tabs(cx, &win).contains(&(scene("t1"), false)));
+    // Enter on a row, then typing, does the same.
+    focus_tree(cx, &win);
+    press(cx, &win, "down enter");
+    let opened = active_scope(cx, &win).unwrap();
+    with(cx, &win, |window, cx| window.input("y", cx));
+    cx.run_until_parked();
+    assert!(tabs(cx, &win).contains(&(opened, false)));
+}
+
+/// The text of a scene's first block.
+fn text_of(cx: &mut TestAppContext, win: &Win, scene_id: &str) -> String {
+    win.view.read_with(cx, |main, cx| {
+        let session = main.session().read(cx);
+        let doc = session.docs_of(&scene(scene_id))[0];
+        session.store().get(doc).unwrap().doc.blocks[0]
+            .text()
+            .to_owned()
+    })
+}
+
+#[gpui_kit::test]
+async fn typing_in_the_page_keeps_the_built_rows_and_a_fold_a_filter_or_a_new_scene_changes_what_it_must(
+    cx: &mut TestAppContext,
+) {
+    let win = open(cx).await;
+    double_click(cx, &win, row(&Scope::Container("ch_2".into())));
+    let kept = win.view.read_with(cx, |main, _| main.tree.built_rows());
+    with(cx, &win, |window, cx| window.input("Some words.", cx));
+    cx.run_until_parked();
+    draw(cx, &win);
+    let after = win.view.read_with(cx, |main, _| main.tree.built_rows());
+    assert!(
+        std::rc::Rc::ptr_eq(&kept, &after),
+        "typing rebuilt the rows"
+    );
+    // The caret moving into the next scene changes the active row, not the
+    // rows.
+    let active_before = rect_of(cx, &win, row(&scene("s2"))).unwrap();
+    // The first press goes to the end of the scene, the second to the page's.
+    press(cx, &win, "ctrl-end ctrl-end");
+    let after = win.view.read_with(cx, |main, _| main.tree.built_rows());
+    assert!(std::rc::Rc::ptr_eq(&kept, &after));
+    let active = colour(ThemeName::SlateDark, Token::BgActive);
+    let shape = |rect: Rect| Rect::new(rect.x + 6.0, rect.y, rect.width - 12.0, 26.0);
+    let s3 = rect_of(cx, &win, row(&scene("s3"))).unwrap();
+    assert!(painted_at(cx, &win, shape(s3), active));
+    assert!(!painted_at(cx, &win, shape(active_before), active));
+    // A fold rebuilds them.
+    click(cx, &win, caret_id("arc_1"));
+    let folded = win.view.read_with(cx, |main, _| main.tree.built_rows());
+    assert!(!std::rc::Rc::ptr_eq(&kept, &folded));
+    assert!(!rows(cx, &win).contains(&"    01. Before the Road".to_owned()));
+    // So does each keystroke in the filter.
+    focus_tree(cx, &win);
+    press(cx, &win, "/");
+    with(cx, &win, |window, cx| window.input("a", cx));
+    let one = win.view.read_with(cx, |main, _| main.tree.built_rows());
+    with(cx, &win, |window, cx| window.input("s", cx));
+    let two = win.view.read_with(cx, |main, _| main.tree.built_rows());
+    assert!(!std::rc::Rc::ptr_eq(&one, &two));
+    assert!(rows(cx, &win).iter().any(|row| row.ends_with("Ash 1")));
+}
+
+#[gpui_kit::test]
+async fn a_restored_tab_deep_in_a_long_tree_brings_its_row_into_view(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut manifest = String::from("title: Long\nmanuscript:\n");
+    for c in 0..120 {
+        manifest.push_str(&format!(
+            "  - id: c{c}\n    label: Chapter\n    folder: manuscript/C{c}\n    children:\n"
+        ));
+        for s in 0..3 {
+            let path = format!("manuscript/C{c}/s{s}.md");
+            manifest.push_str(&format!("      - {{ id: s{c}_{s}, path: {path} }}\n"));
+            write(
+                root,
+                &path,
+                &format!("---\nid: s{c}_{s}\ntitle: S{s}\n---\n\nText.\n"),
+            );
+        }
+    }
+    write(root, ".story/manifest.yaml", &manifest);
+    write(
+        root,
+        ".story/workspace.json",
+        r#"{ "panes": [ { "tabs": [ { "kind": "scene", "id": "s110_1", "preview": false } ] } ] }"#,
+    );
+    let win = open_folder(cx, dir).await;
+    draw(cx, &win);
+    let found = rect_of(cx, &win, row(&scene("s110_1"))).expect("the row is built, so on screen");
+    let body = rect_of(cx, &win, "dock-body").unwrap();
+    assert!(found.y >= body.y && found.y + found.height <= body.y + body.height + 0.5);
+}
+
+#[gpui_kit::test]
+async fn esc_in_the_filter_puts_the_focus_row_back_where_it_was(cx: &mut TestAppContext) {
+    let win = open(cx).await;
+    focus_tree(cx, &win);
+    press(cx, &win, "down down down");
+    let before = focus_row(cx, &win);
+    assert_eq!(before, Some(scene("s1")));
+    press(cx, &win, "/");
+    with(cx, &win, |window, cx| window.input("ash", cx));
+    press(cx, &win, "escape");
+    assert!(tree_focused(cx, &win));
+    assert_eq!(focus_row(cx, &win), before);
+}
+
+#[gpui_kit::test]
+async fn the_focus_ring_shows_after_keys_and_not_after_a_click(cx: &mut TestAppContext) {
+    let win = open(cx).await;
+    click(cx, &win, row(&scene("s2")));
+    assert!(tree_focused(cx, &win));
+    assert_eq!(focus_row(cx, &win), Some(scene("s2")));
+    assert!(
+        rect_of(cx, &win, "tree-ring").is_none(),
+        "no ring after a click"
+    );
+    press(cx, &win, "down");
+    let ring = rect_of(cx, &win, "tree-ring").expect("a ring after a key");
+    let s3 = rect_of(cx, &win, row(&scene("s3"))).unwrap();
+    assert!(ring.y >= s3.y && ring.y < s3.y + s3.height);
+    click(cx, &win, caret_id("arc_1"));
+    assert!(rect_of(cx, &win, "tree-ring").is_none(), "a press hides it");
+    press(cx, &win, "home");
+    assert!(rect_of(cx, &win, "tree-ring").is_some());
+    // Back from the filter with Esc.
+    click(cx, &win, row(&scene("s3")));
+    press(cx, &win, "/");
+    press(cx, &win, "escape");
+    assert!(rect_of(cx, &win, "tree-ring").is_some());
+}
+
+#[gpui_kit::test]
+async fn the_filter_field_shows_the_keyboard_focus(cx: &mut TestAppContext) {
+    let win = open(cx).await;
+    focus_tree(cx, &win);
+    press(cx, &win, "/");
+    let field = rect_of(cx, &win, "tree-filter").unwrap();
+    let ring = rect_of(cx, &win, "tree-filter-ring").expect("a ring round the field");
+    let glow = rect_of(cx, &win, "tree-filter-glow").expect("a glow round the ring");
+    // The ring 1 px outside the field and 2 px wide; the glow 3 px beyond.
+    assert_eq!(
+        ring,
+        Rect::new(
+            field.x - 3.0,
+            field.y - 3.0,
+            field.width + 6.0,
+            field.height + 6.0
+        )
+    );
+    assert_eq!(
+        glow,
+        Rect::new(
+            field.x - 6.0,
+            field.y - 6.0,
+            field.width + 12.0,
+            field.height + 12.0
+        )
+    );
+    // Inside the dock, below its header.
+    let dock = rect_of(cx, &win, "left-dock").unwrap();
+    let header = rect_of(cx, &win, "dock-header").unwrap();
+    assert!(glow.x >= dock.x && glow.x + glow.width <= dock.x + dock.width);
+    assert!(glow.y >= header.y + header.height);
+    // Without the focus, neither.
+    press(cx, &win, "down");
+    assert!(rect_of(cx, &win, "tree-filter-ring").is_none());
+    assert!(rect_of(cx, &win, "tree-filter-glow").is_none());
 }
 
 #[gpui_kit::test]
