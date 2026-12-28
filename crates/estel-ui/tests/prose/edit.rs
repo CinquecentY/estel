@@ -640,7 +640,7 @@ fn a_close_writes_the_changes_and_the_refusal_is_forgotten_after_a_good_save() {
     // The close went ahead: the project is closed and nothing writes to it
     // any more, even with the way clear.
     std::fs::remove_dir(&path).unwrap();
-    close(&page);
+    assert!(close(&page), "a window whose project closed may close");
     assert!(
         !path.exists(),
         "nothing is written after the project closed"
