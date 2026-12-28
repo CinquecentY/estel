@@ -52,8 +52,10 @@ async fn a_window_without_a_project_shows_the_title_bar_and_nothing_else(cx: &mu
         for element in elements {
             let path = element.path();
             assert!(
-                path.contains(&"title-bar".into()) || path.contains(&"window-content".into()),
-                "only the bar and the empty content: {path:?}"
+                path.contains(&"title-bar".into())
+                    || path.contains(&"window-content".into())
+                    || path.contains(&"frame-counter".into()),
+                "only the bar, the empty content and, in a driver build, the frame counter: {path:?}"
             );
         }
         assert!(window.try_find("prose-editor").is_none());
