@@ -40,7 +40,12 @@ pub fn write_atomic(path: &Path, contents: &str) -> Result<(), FileError> {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
     };
-    let mut temporary = tempfile::NamedTempFile::new_in(folder).map_err(fail)?;
+    let mut temporary = tempfile::Builder::new()
+        .prefix(TEMP_PREFIX)
+        .suffix(TEMP_SUFFIX)
+        .rand_bytes(TEMP_RANDOM)
+        .tempfile_in(folder)
+        .map_err(fail)?;
     temporary
         .write_all(contents.as_bytes())
         .and_then(|()| temporary.flush())
@@ -54,6 +59,54 @@ pub fn write_atomic(path: &Path, contents: &str) -> Result<(), FileError> {
             .map_err(fail)?;
     }
     temporary.persist(path).map_err(|error| fail(error.error))?;
+    Ok(())
+}
+
+const TEMP_PREFIX: &str = ".estel-save-";
+const TEMP_SUFFIX: &str = ".tmp";
+const TEMP_RANDOM: usize = 6;
+
+/// Whether `name` is the name of a temporary file [`write_atomic`] makes:
+/// `.estel-save-`, six letters or digits, `.tmp`. A write that was stopped
+/// can leave one behind; no other name ever matches, and none ends in `.md`.
+pub fn is_leftover_temp(name: &str) -> bool {
+    name.strip_prefix(TEMP_PREFIX)
+        .and_then(|rest| rest.strip_suffix(TEMP_SUFFIX))
+        .is_some_and(|middle| {
+            middle.len() == TEMP_RANDOM && middle.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
+}
+
+/// Gives a folder the hidden attribute of Windows. Elsewhere a leading dot
+/// hides it and nothing is done.
+pub fn hide(path: &Path) -> Result<(), FileError> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use std::os::windows::fs::MetadataExt;
+        use windows::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_HIDDEN, FILE_FLAGS_AND_ATTRIBUTES, SetFileAttributesW,
+        };
+        let fail = |source| FileError::Write {
+            path: path.to_path_buf(),
+            source,
+        };
+        let attributes = std::fs::metadata(path).map_err(fail)?.file_attributes();
+        if attributes & FILE_ATTRIBUTE_HIDDEN.0 != 0 {
+            return Ok(());
+        }
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: `wide` is a NUL-terminated UTF-16 path that lives across the call.
+        unsafe {
+            SetFileAttributesW(
+                windows::core::PCWSTR(wide.as_ptr()),
+                FILE_FLAGS_AND_ATTRIBUTES(attributes | FILE_ATTRIBUTE_HIDDEN.0),
+            )
+        }
+        .map_err(|error| fail(std::io::Error::from_raw_os_error(error.code().0 & 0xFFFF)))?;
+    }
+    #[cfg(not(windows))]
+    let _ = path;
     Ok(())
 }
 
@@ -72,7 +125,7 @@ pub fn new_temp_folder(prefix: &str) -> Result<PathBuf, FileError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{FileError, new_temp_folder, read_text, write_atomic};
+    use super::{FileError, is_leftover_temp, new_temp_folder, read_text, write_atomic};
 
     fn names(folder: &std::path::Path) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(folder)
@@ -91,6 +144,48 @@ mod tests {
         write_atomic(&path, "new text\n").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new text\n");
         assert_eq!(names(folder.path()), ["scene.md"]);
+    }
+
+    #[test]
+    fn the_temporary_file_has_the_one_name_a_leftover_is_known_by() {
+        assert!(is_leftover_temp(".estel-save-a1B2c3.tmp"));
+        for name in [
+            ".estel-save-a1B2c3.tmp.md",
+            ".estel-save-a1B2c.tmp",
+            ".estel-save-a1B2c3d.tmp",
+            ".estel-save-a1-2c3.tmp",
+            "estel-save-a1B2c3.tmp",
+            ".estel-save-a1B2c3.TMP",
+            "a.md",
+            ".tmpAbc123",
+        ] {
+            assert!(!is_leftover_temp(name), "{name}");
+        }
+        // While a write is on its way, the folder holds a file of that name.
+        let folder = tempfile::tempdir().unwrap();
+        let temporary = tempfile::Builder::new()
+            .prefix(super::TEMP_PREFIX)
+            .suffix(super::TEMP_SUFFIX)
+            .rand_bytes(super::TEMP_RANDOM)
+            .tempfile_in(folder.path())
+            .unwrap();
+        let name = temporary.path().file_name().unwrap().to_str().unwrap();
+        assert!(is_leftover_temp(name), "{name}");
+    }
+
+    #[test]
+    fn hiding_a_folder_twice_is_fine() {
+        let folder = tempfile::tempdir().unwrap();
+        let story = folder.path().join(".story");
+        std::fs::create_dir(&story).unwrap();
+        super::hide(&story).unwrap();
+        super::hide(&story).unwrap();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            let attributes = std::fs::metadata(&story).unwrap().file_attributes();
+            assert_ne!(attributes & 0x2, 0, "the hidden attribute is set");
+        }
     }
 
     #[test]

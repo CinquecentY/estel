@@ -1,6 +1,13 @@
-//! Pure file work: how text gets in and out of a scene file without harm.
+//! Pure file work: how text gets in and out of a scene file without harm,
+//! and the files of a project.
 
 pub mod clipboard;
 pub mod frontmatter;
 pub mod fs;
+pub mod lock;
+pub mod manifest;
+pub mod paths;
+pub mod project;
+pub mod session_file;
+pub mod templates;
 pub mod text;
