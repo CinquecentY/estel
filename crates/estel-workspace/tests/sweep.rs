@@ -213,7 +213,7 @@ async fn generated_projects_keep_every_word_through_open_edit_save_and_reopen(
     };
     let until = Instant::now() + Duration::from_secs(seconds);
     let mut random = Lcg(0xE57E1);
-    let (mut rounds, mut stopped, mut scenes_checked) = (0, 0, 0);
+    let (mut rounds, mut stopped, mut scenes_checked, mut ids_checked) = (0, 0, 0, 0);
     while Instant::now() < until {
         rounds += 1;
         let dir = tempfile::tempdir().unwrap();
@@ -239,6 +239,43 @@ async fn generated_projects_keep_every_word_through_open_edit_save_and_reopen(
             "round {rounds}"
         );
         let docs = session.store().ids().to_vec();
+        // Each scene's file as it was after opening, its reading-order id and
+        // the id its frontmatter had.
+        let scene_ids: HashSet<String> = manifest.scenes().iter().map(|s| s.id.clone()).collect();
+        let opened: BTreeMap<DocId, (std::path::PathBuf, Vec<u8>, String, Option<String>)> = docs
+            .iter()
+            .map(|doc| {
+                let open = session.store().get(*doc).unwrap();
+                let own = open
+                    .doc
+                    .frontmatter
+                    .as_ref()
+                    .and_then(|frontmatter| frontmatter.meta.id.clone());
+                let bytes = std::fs::read(&open.path).unwrap();
+                (
+                    *doc,
+                    (
+                        open.path.clone(),
+                        bytes,
+                        open.scene_id.clone().unwrap(),
+                        own,
+                    ),
+                )
+            })
+            .collect();
+        let mut typed: HashSet<DocId> = HashSet::new();
+        let unedited_unchanged = |typed: &HashSet<DocId>, when: &str| {
+            for (doc, (path, bytes, _, _)) in &opened {
+                if !typed.contains(doc) {
+                    assert_eq!(
+                        &std::fs::read(path).unwrap(),
+                        bytes,
+                        "round {rounds}, {when}: {} was never edited",
+                        path.display()
+                    );
+                }
+            }
+        };
         let session = cx.new(|_| session);
         let autosave = cx.new(|cx| Autosave::new(session.clone(), |_| false, cx));
         for _ in 0..random.below(8) {
@@ -247,6 +284,7 @@ async fn generated_projects_keep_every_word_through_open_edit_save_and_reopen(
             }
             let doc = docs[random.below(docs.len())];
             type_somewhere(&session, doc, &mut random, cx);
+            typed.insert(doc);
             let pause = if random.chance(3) {
                 AUTOSAVE_DELAY + Duration::from_millis(10)
             } else {
@@ -254,6 +292,7 @@ async fn generated_projects_keep_every_word_through_open_edit_save_and_reopen(
             };
             cx.executor().advance_clock(pause);
             cx.run_until_parked();
+            unedited_unchanged(&typed, "after a pause");
         }
         // What each scene holds now, and what it held on disk.
         let held: BTreeMap<DocId, (std::path::PathBuf, Vec<String>, bool)> =
@@ -279,7 +318,8 @@ async fn generated_projects_keep_every_word_through_open_edit_save_and_reopen(
         });
         drop(autosave);
         drop(session);
-        for (path, new_words, dirty) in held.values() {
+        unedited_unchanged(&typed, "after the close");
+        for (doc, (path, new_words, dirty)) in &held {
             let on_disk = std::fs::read_to_string(path).unwrap();
             if stop && *dirty {
                 continue; // not saved before the stop: lost until the journal exists
@@ -291,6 +331,26 @@ async fn generated_projects_keep_every_word_through_open_edit_save_and_reopen(
                 path.display()
             );
             scenes_checked += 1;
+            // A saved file carries the reading order's id, unless it has an
+            // id of its own that no other scene uses.
+            let (_, before, listed, own) = &opened[doc];
+            if typed.contains(doc) && on_disk.as_bytes() != before.as_slice() {
+                let now = estel_core::SceneDoc::parse(&on_disk)
+                    .unwrap()
+                    .frontmatter
+                    .and_then(|frontmatter| frontmatter.meta.id);
+                let expected = match own {
+                    Some(own) if own == listed || !scene_ids.contains(own) => own,
+                    _ => listed,
+                };
+                assert_eq!(
+                    now.as_ref(),
+                    Some(expected),
+                    "round {rounds}: {}",
+                    path.display()
+                );
+                ids_checked += 1;
+            }
         }
         // Files that are not scenes are untouched, the project opens again.
         let now = tree(root);
@@ -302,6 +362,8 @@ async fn generated_projects_keep_every_word_through_open_edit_save_and_reopen(
         let (again, _) = WorkspaceSession::open_project(root).unwrap();
         assert_eq!(again.store().ids().len(), docs.len(), "round {rounds}");
     }
-    println!("{rounds} projects, {stopped} stopped, {scenes_checked} scenes checked");
+    println!(
+        "{rounds} projects, {stopped} stopped, {scenes_checked} scenes checked, {ids_checked} saved ids checked"
+    );
     assert!(rounds > 0);
 }
