@@ -353,7 +353,7 @@ fn a_second_menu_takes_the_place_of_the_first() {
 
 #[test]
 fn an_action_for_a_marker_that_changed_since_the_menu_opened_does_nothing() {
-    let mut page = with_text(SCENE);
+    let page = with_text(SCENE);
     let stale = page.view.read_with(&page.cx, |window, cx| {
         let session = window.session().read(cx);
         let doc = session.store().ids()[0];
