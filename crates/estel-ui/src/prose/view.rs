@@ -36,9 +36,9 @@ use super::typography::{ParagraphStyle, Typography};
 use crate::theme::{ActiveTheme, Theme, Token};
 use crate::{
     CollapseMarker, CopySelection, CutSelection, DeleteBackward, DeleteForward, DeleteWordBackward,
-    DeleteWordForward, IndentItem, InsertNewline, InsertSoftBreak, MoveCaret, OutdentItem, Paste,
-    PasteAsPlainText, Redo, SelectAll, StartChord, ToggleBold, ToggleItalic, ToggleMarkerNotes,
-    ToggleStrike, Undo,
+    DeleteWordForward, IndentItem, InsertNewline, InsertSoftBreak, MoveCaret, OpenContextMenu,
+    OutdentItem, Paste, PasteAsPlainText, Redo, SelectAll, StartChord, ToggleBold, ToggleItalic,
+    ToggleMarkerNotes, ToggleStrike, Undo,
 };
 
 /// How far a column or a height may move before it counts as changed, in
@@ -309,7 +309,7 @@ pub struct ProseView {
     pub(super) pane: (f32, f32),
     /// Where the page is in the window and how big: left, top, width and
     /// height. `None` fills the window.
-    area: Option<(f32, f32, f32, f32)>,
+    pub(super) area: Option<(f32, f32, f32, f32)>,
     /// The text system of the window, kept for the keys and the pointer, which
     /// lay scenes out between frames.
     pub(super) text: Option<std::rc::Rc<WindowTextSystem>>,
@@ -1213,6 +1213,11 @@ impl Render for ProseView {
             .on_action(
                 cx.listener(|this: &mut ProseView, _: &CollapseMarker, _, cx| {
                     this.collapse_marker_key(cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this: &mut ProseView, _: &OpenContextMenu, _, cx| {
+                    this.open_context_menu(cx);
                 }),
             )
             // The first stroke of the chord: it only waits for the second.

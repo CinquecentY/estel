@@ -22,6 +22,7 @@ mod layout;
 mod linux_lists;
 mod nav;
 mod orders;
+mod overlays;
 mod page;
 mod paint;
 mod paste;

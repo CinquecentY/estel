@@ -9,6 +9,7 @@ pub mod kit;
 pub mod mark;
 mod notice;
 mod options;
+pub mod overlays;
 pub mod prose;
 mod shell;
 pub mod shown_text;
@@ -36,9 +37,9 @@ use title_bar::TitleBar;
 pub use actions::{
     CollapseMarker, CopySelection, CutSelection, DeleteBackward, DeleteForward, DeleteWordBackward,
     DeleteWordForward, FocusNextRegion, FocusPreviousRegion, IndentItem, InsertNewline,
-    InsertSoftBreak, MoveCaret, OutdentItem, Paste, PasteAsPlainText, Redo, SaveAll, SelectAll,
-    SetParagraphStyle, SetTheme, StartChord, ToggleBold, ToggleItalic, ToggleLeftDock,
-    ToggleMarkerNotes, ToggleStrike, Undo,
+    InsertSoftBreak, MoveCaret, OpenContextMenu, OutdentItem, Paste, PasteAsPlainText, Redo,
+    SaveAll, SelectAll, SetParagraphStyle, SetTheme, StartChord, ToggleBold, ToggleItalic,
+    ToggleLeftDock, ToggleMarkerNotes, ToggleStrike, Undo,
 };
 pub use notice::Notice;
 pub use options::Options;
@@ -102,6 +103,16 @@ fn bind_caret_keys(cx: &mut App) {
     bindings.push(KeyBinding::new(
         "escape",
         CollapseMarker,
+        Some(EDITOR_CONTEXT),
+    ));
+    bindings.push(KeyBinding::new(
+        "shift-f10",
+        OpenContextMenu,
+        Some(EDITOR_CONTEXT),
+    ));
+    bindings.push(KeyBinding::new(
+        "menu",
+        OpenContextMenu,
         Some(EDITOR_CONTEXT),
     ));
     bindings.push(KeyBinding::new(
@@ -195,6 +206,12 @@ pub struct MainWindow {
     /// How many frames the window has drawn, for the driver.
     #[cfg(feature = "driver")]
     frames: u64,
+    /// The paragraph style the page is drawn in.
+    style: ParagraphStyle,
+    /// What floats over the window: the menu, the toast, the dialog.
+    pub overlays: overlays::Overlays,
+    /// The page's and the session's events, as the window listens to them.
+    _page_watch: Vec<gpui_kit::Subscription>,
     /// Closes the project cleanly when the program quits without closing
     /// the window first.
     _on_quit: gpui_kit::Subscription,
@@ -410,6 +427,13 @@ impl MainWindow {
         self.prose.update(cx, |prose, _| {
             prose.set_area(pane.x, pane.y, pane.width, pane.height);
         });
+        let status = self.layout.status_bar;
+        self.overlays.toast.update(cx, |toast, _| {
+            toast.set_corner(
+                width - kit::toast::RIGHT,
+                status.y - kit::toast::ABOVE_STATUS,
+            );
+        });
     }
 
     /// Opens or closes the left dock, at once. When it closes with the
@@ -435,7 +459,7 @@ impl MainWindow {
     }
 
     /// The page takes the focus, or the window when there is no page.
-    fn focus_page(&self, window: &mut Window, cx: &mut App) {
+    pub(crate) fn focus_page(&self, window: &mut Window, cx: &mut App) {
         let focus = if self.has_page(cx) {
             self.prose.read(cx).focus_handle().clone()
         } else {
@@ -457,6 +481,7 @@ impl MainWindow {
         if self.has_page(cx) {
             regions.push(self.prose.read(cx).focus_handle().clone());
         }
+        regions.extend(self.toast_stop(cx));
         regions
     }
 
@@ -501,7 +526,8 @@ impl Render for MainWindow {
         let mut root = div()
             .key_context(WINDOW_CONTEXT)
             .track_focus(&self.focus)
-            .on_action(cx.listener(|_, action: &SetTheme, _, cx| {
+            .on_action(cx.listener(|this, action: &SetTheme, _, cx| {
+                this.close_menu(cx);
                 cx.set_global(ActiveTheme(Theme::new(action.0)));
                 cx.notify();
             }))
@@ -554,13 +580,16 @@ impl Render for MainWindow {
             }
             root = root.child(self.tooltips.clone());
         } else {
-            let mut content = div().id("window-content").flex_1().min_h_0().w_full();
-            if let Some(notice) = &self.notice {
-                let theme = &cx.global::<ActiveTheme>().0;
-                content = content.child(notice.render(theme));
-            }
-            root = root.child(content);
+            root = root.child(div().id("window-content").flex_1().min_h_0().w_full());
         }
+        if let Some(menu) = &self.overlays.menu {
+            root = root.child(menu.view.clone());
+        }
+        if let Some(menu) = &self.overlays.fading {
+            root = root.child(menu.view.clone());
+        }
+        root = root.child(self.overlays.toast.clone());
+        root = root.children(self.dialog(self.layout.title_bar.height, cx));
         root = root.children(frame_counter(self, cx));
         kit::chrome::with_resize_bands(root, window)
     }
@@ -699,21 +728,8 @@ fn open_window_of(
         kit::chrome::window_options(WINDOW_TITLE, bounds),
         cx,
         move |window, cx| {
-            let restored = session.restored_page();
-            let shell = session.restored_shell();
-            let has_project = session.folder().is_some();
-            let title = session.title().map(|title| title.to_owned().into());
-            let session = cx.new(|_| session);
-            let prose = cx.new(|cx| ProseView::new(cx, session.clone(), style));
-            prose.update(cx, |prose, cx| {
-                prose.attach(window, cx);
-                prose.restore_page(restored, cx);
-            });
-            let autosave = has_project.then(|| {
-                let page = prose.clone();
-                cx.new(|cx| Autosave::new(session.clone(), move |cx| page.read(cx).composing(), cx))
-            });
             let view = cx.new(|cx| {
+                let parts = page_parts(session, style, window, cx);
                 let main = cx.entity().downgrade();
                 // The bar's own close button, where the window draws its own
                 // frame: the same steps as a close the system asks for.
@@ -725,14 +741,15 @@ fn open_window_of(
                         window.remove_window();
                     }
                 });
+                let shell = parts.shell;
                 let mut main = MainWindow {
-                    session,
-                    prose,
+                    session: parts.session,
+                    prose: parts.prose,
                     focus: cx.focus_handle(),
                     close_refused: false,
-                    notice,
-                    autosave,
-                    title_bar: cx.new(|_| TitleBar::new(title, close)),
+                    notice: None,
+                    autosave: parts.autosave,
+                    title_bar: cx.new(|_| TitleBar::new(parts.title, close)),
                     shell,
                     layout: solve_shell_layout(0.0, 0.0, &shell),
                     rail_focus: cx.focus_handle(),
@@ -745,26 +762,27 @@ fn open_window_of(
                     place: None,
                     #[cfg(feature = "driver")]
                     frames: 0,
+                    style,
+                    overlays: overlays::Overlays::new(window, cx),
+                    _page_watch: Vec::new(),
                     _on_quit: cx.on_app_quit(|this: &mut MainWindow, cx| {
                         this.quit(cx);
                         std::future::ready(())
                     }),
-                    _bounds: cx.observe_window_bounds(window, |this, window, _| {
+                    _bounds: cx.observe_window_bounds(window, |this, window, cx| {
                         this.track_place(window);
+                        // A menu belongs to the window as it was.
+                        this.close_menu(cx);
                     }),
                 };
                 main.track_place(window);
+                main.watch_page(window, cx);
+                match notice {
+                    Some(notice) => main.show_dialog(notice, window, cx),
+                    None => main.focus_page(window, cx),
+                }
                 main
             });
-            let focus = {
-                let window_view = view.read(cx);
-                if window_view.has_page(cx) {
-                    window_view.prose.read(cx).focus_handle().clone()
-                } else {
-                    window_view.focus.clone()
-                }
-            };
-            window.focus(&focus, cx);
             let closing = view.clone();
             window.on_window_should_close(cx, move |_, cx| {
                 closing.update(cx, |main: &mut MainWindow, cx| main.may_close(cx))
@@ -772,6 +790,47 @@ fn open_window_of(
             view
         },
     )
+}
+
+/// What a window needs to show a session: the session and its page, the
+/// autosave of a project, the shell the project kept and its title.
+pub(crate) struct PageParts {
+    session: Entity<WorkspaceSession>,
+    prose: Entity<ProseView>,
+    autosave: Option<Entity<Autosave>>,
+    shell: ShellState,
+    title: Option<gpui_kit::SharedString>,
+}
+
+/// Makes the page of `session` in `style`, where it was when the project
+/// closed.
+pub(crate) fn page_parts(
+    session: WorkspaceSession,
+    style: ParagraphStyle,
+    window: &mut Window,
+    cx: &mut App,
+) -> PageParts {
+    let restored = session.restored_page();
+    let shell = session.restored_shell();
+    let has_project = session.folder().is_some();
+    let title = session.title().map(|title| title.to_owned().into());
+    let session = cx.new(|_| session);
+    let prose = cx.new(|cx| ProseView::new(cx, session.clone(), style));
+    prose.update(cx, |prose, cx| {
+        prose.attach(window, cx);
+        prose.restore_page(restored, cx);
+    });
+    let autosave = has_project.then(|| {
+        let page = prose.clone();
+        cx.new(|cx| Autosave::new(session.clone(), move |cx| page.read(cx).composing(), cx))
+    });
+    PageParts {
+        session,
+        prose,
+        autosave,
+        shell,
+        title,
+    }
 }
 
 /// Makes the bundled fonts available to every window.
@@ -815,6 +874,8 @@ pub fn prepare_app(cx: &mut App) {
     install_fonts(cx);
     bind_caret_keys(cx);
     bind_edit_keys(cx);
+    kit::menu::bind_keys(cx);
+    kit::toast::bind_keys(cx);
     #[cfg(feature = "driver")]
     bind_driver_chords(cx);
 }
@@ -832,6 +893,23 @@ fn config_folder(variable: Option<std::ffi::OsString>) -> Option<PathBuf> {
     {
         let _ = variable;
         config::system_folder()
+    }
+}
+
+/// Opens the project in `folder`, or says why it does not open. Nothing in
+/// a folder that does not open is changed.
+pub(crate) fn open_project_folder(folder: &std::path::Path) -> Result<WorkspaceSession, Notice> {
+    match WorkspaceSession::open_project(folder) {
+        Ok((session, skipped)) => {
+            for file in skipped {
+                eprintln!("estel: {}", file.reason);
+            }
+            Ok(session)
+        }
+        Err(error) => {
+            eprintln!("estel: {error}");
+            Err(Notice::of(&error))
+        }
     }
 }
 

@@ -89,6 +89,8 @@ icons! {
     // Menus
     "eye-slash" => EYE_SLASH,
     "trash" => TRASH,
+    // Drawn by the design on a pin's right-click menu (Keep as Text).
+    "brackets-square" => BRACKETS_SQUARE,
     "link" => LINK,
     "list-magnifying-glass" => LIST_MAGNIFYING_GLASS,
     // Command Palette, Raw Markdown Peek
@@ -188,6 +190,7 @@ mod tests {
         "clipboard",
         "eye-slash",
         "trash",
+        "brackets-square",
         "link",
         "list-magnifying-glass",
         "terminal-window",

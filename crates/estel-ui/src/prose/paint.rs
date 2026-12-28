@@ -230,6 +230,30 @@ impl ProseCanvasElement {
         });
         window.on_mouse_event({
             let view = view.clone();
+            move |event: &MouseDownEvent, phase, window, cx| {
+                // The right button over a pin asks for its menu and is the
+                // page's; anywhere else it does nothing.
+                if phase != DispatchPhase::Bubble
+                    || event.button != MouseButton::Right
+                    || !bounds.contains(&event.position)
+                    || window.default_prevented()
+                {
+                    return;
+                }
+                let (x, y) = local(event.position);
+                let scale = window.scale_factor();
+                let taken = view.update(cx, |view, cx| {
+                    view.set_pane(origin, scale);
+                    view.right_press(x, y, cx)
+                });
+                if taken {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                }
+            }
+        });
+        window.on_mouse_event({
+            let view = view.clone();
             move |event: &MouseMoveEvent, phase, window, cx| {
                 if phase != DispatchPhase::Bubble {
                     return;

@@ -19,6 +19,7 @@ pub mod nav;
 pub mod notes;
 pub mod paint;
 mod paste;
+pub mod pin_menu;
 pub mod pins;
 pub mod place;
 pub mod pointer;

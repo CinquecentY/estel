@@ -80,6 +80,12 @@ impl TitleBar {
         }
     }
 
+    /// Shows `title` as the story's title, or none.
+    pub fn set_title(&mut self, title: Option<SharedString>, cx: &mut Context<Self>) {
+        self.title = title;
+        cx.notify();
+    }
+
     /// The empty middle. The system treats it as the caption on Windows;
     /// a window with its own frame moves itself from it.
     fn caption(&self, frame: Frame, cx: &mut Context<Self>) -> impl IntoElement {

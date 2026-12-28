@@ -1,0 +1,383 @@
+//! What floats over the main window: the pin's menu, the toast and the
+//! dialog for a folder that did not open. The window's overlay controller
+//! decides what may open; this module opens, closes and draws.
+
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Instant;
+
+use estel_core::BlockId;
+use estel_workspace::overlay::{Floating, OverlayController, Transient};
+use estel_workspace::{DocId, SessionEvent, WorkspaceSession};
+use gpui_kit::{
+    AppContext, Context, Entity, FocusHandle, IntoElement, PathPromptOptions, Subscription, Window,
+};
+
+use crate::kit::dialog::{AlertDialog, DialogFocus};
+use crate::kit::menu::{Area, MenuEntry, MenuEvent, MenuItem, MenuView};
+use crate::kit::toast::{ToastContent, ToastEvent, ToastLink, ToastSlot};
+use crate::notice::Notice;
+use crate::prose::pin_menu::{PageEvent, PinTarget};
+use crate::shown_text as shown;
+use crate::{MainWindow, open_project_folder};
+
+/// The pin menu's width, as the design draws it.
+pub const PIN_MENU_WIDTH: f32 = 200.0;
+
+/// An open menu and what its rows do.
+pub struct OpenMenu {
+    pub view: Entity<MenuView>,
+    id: u64,
+    _events: Subscription,
+}
+
+/// The window's floating things.
+pub struct Overlays {
+    pub controller: OverlayController,
+    pub menu: Option<OpenMenu>,
+    /// A menu that closed and still fades.
+    pub fading: Option<OpenMenu>,
+    pub toast: Entity<ToastSlot>,
+    /// The toast showing is the one after a paste.
+    paste_toast: bool,
+    pub dialog: DialogFocus,
+    dialog_opened: Instant,
+    reduced: bool,
+    _toast_events: Subscription,
+}
+
+impl Overlays {
+    pub fn new(window: &mut Window, cx: &mut Context<MainWindow>) -> Self {
+        let toast = cx.new(ToastSlot::new);
+        let toast_events = cx.subscribe_in(
+            &toast,
+            window,
+            |this: &mut MainWindow, _, event, window, cx| {
+                let ToastEvent::LeaveFocus = event;
+                this.focus_page(window, cx);
+            },
+        );
+        gpui_kit::base::apply_system_reduce_motion(cx);
+        Self {
+            controller: OverlayController::new(),
+            menu: None,
+            fading: None,
+            toast,
+            paste_toast: false,
+            dialog: DialogFocus::new(cx),
+            dialog_opened: Instant::now(),
+            reduced: cx.reduce_motion(),
+            _toast_events: toast_events,
+        }
+    }
+}
+
+impl MainWindow {
+    /// Listens to the page and the session of the window.
+    pub(crate) fn watch_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let page = cx.subscribe_in(
+            &self.prose,
+            window,
+            |this: &mut MainWindow, _, event: &PageEvent, window, cx| match event.clone() {
+                PageEvent::PinMenu {
+                    target,
+                    anchor,
+                    by_key,
+                } => this.open_pin_menu(target, anchor, by_key, window, cx),
+                PageEvent::Pasted { doc, words, breaks } => {
+                    this.show_paste_toast(doc, words, breaks, window, cx)
+                }
+            },
+        );
+        let session = cx.subscribe(
+            &self.session,
+            |this: &mut MainWindow, _, event: &SessionEvent, cx| {
+                let SessionEvent::Changed { .. } = event;
+                this.scene_changed(cx);
+            },
+        );
+        self._page_watch = vec![page, session];
+    }
+
+    /// A scene changed: the paste toast's links no longer speak of the last
+    /// step, and a pin menu may no longer fit its marker.
+    fn scene_changed(&mut self, cx: &mut Context<Self>) {
+        if self.overlays.paste_toast {
+            self.overlays.paste_toast = false;
+            self.overlays
+                .toast
+                .update(cx, |toast, cx| toast.dismiss(cx));
+        }
+        self.close_menu(cx);
+    }
+
+    /// Closes the open menu without a choice.
+    pub(crate) fn close_menu(&mut self, cx: &mut Context<Self>) {
+        if let Some(menu) = &self.overlays.menu {
+            menu.view.update(cx, |menu, cx| menu.close(None, cx));
+        }
+    }
+
+    fn open_pin_menu(
+        &mut self,
+        target: PinTarget,
+        anchor: Area,
+        by_key: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focused = window.focused(cx);
+        let Ok((id, replaced)) =
+            self.overlays
+                .controller
+                .open_transient(Transient::Menu, false, focused)
+        else {
+            return;
+        };
+        if replaced.is_some()
+            && let Some(old) = self.overlays.menu.take()
+        {
+            // The old menu goes at once; the new one takes its place.
+            drop(old);
+        }
+        let prose = self.prose.clone();
+        let item =
+            |icon: &'static str, label: &'static str, action: crate::kit::menu::MenuAction| {
+                MenuEntry::Item(MenuItem {
+                    icon: Some(icon),
+                    label: label.into(),
+                    shortcut: None,
+                    action,
+                })
+            };
+        let edit = {
+            let (prose, target) = (prose.clone(), target.clone());
+            Rc::new(move |window: &mut Window, cx: &mut gpui_kit::App| {
+                prose.update(cx, |page, cx| page.edit_note(&target, window, cx));
+            })
+        };
+        let keep = {
+            let (prose, target) = (prose.clone(), target.clone());
+            Rc::new(move |_: &mut Window, cx: &mut gpui_kit::App| {
+                prose.update(cx, |page, cx| page.keep_as_text(&target, cx));
+            })
+        };
+        let delete = {
+            let (prose, target) = (prose.clone(), target.clone());
+            Rc::new(move |_: &mut Window, cx: &mut gpui_kit::App| {
+                prose.update(cx, |page, cx| page.delete_marker(&target, cx));
+            })
+        };
+        let entries = vec![
+            item("pencil-simple", shown::EDIT_NOTE, edit),
+            item("brackets-square", shown::KEEP_AS_TEXT, keep),
+            MenuEntry::Separator,
+            item("trash", shown::DELETE_MARKER, delete),
+        ];
+        gpui_kit::base::apply_system_reduce_motion(cx);
+        let reduced = cx.reduce_motion();
+        let view = cx
+            .new(|cx| MenuView::new(entries, anchor, PIN_MENU_WIDTH, by_key, reduced, window, cx));
+        let events = cx.subscribe_in(&view, window, move |this, menu, event, window, cx| {
+            this.on_menu_event(id, menu.clone(), *event, window, cx);
+        });
+        view.update(cx, |menu, cx| menu.take_focus(window, cx));
+        self.overlays.menu = Some(OpenMenu {
+            view,
+            id,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    fn on_menu_event(
+        &mut self,
+        id: u64,
+        menu: Entity<MenuView>,
+        event: MenuEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            MenuEvent::Closed { chosen } => {
+                let give_back = self.overlays.controller.close_transient(id);
+                if self
+                    .overlays
+                    .menu
+                    .as_ref()
+                    .is_some_and(|open| open.id == id)
+                {
+                    self.overlays.fading = self.overlays.menu.take();
+                }
+                if let Some(focus) = give_back {
+                    window.focus(&focus, cx);
+                }
+                let action = chosen.and_then(|index| match menu.read(cx).entries().get(index) {
+                    Some(MenuEntry::Item(item)) => Some(item.action.clone()),
+                    _ => None,
+                });
+                if let Some(action) = action {
+                    action(window, cx);
+                }
+                cx.notify();
+            }
+            MenuEvent::Gone => {
+                if self
+                    .overlays
+                    .fading
+                    .as_ref()
+                    .is_some_and(|open| open.id == id)
+                {
+                    self.overlays.fading = None;
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    fn show_paste_toast(
+        &mut self,
+        doc: DocId,
+        words: usize,
+        breaks: Vec<BlockId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (line, make) = shown::paste_toast(words, breaks.len());
+        let convert = {
+            let prose = self.prose.clone();
+            Rc::new(move |_: &mut Window, cx: &mut gpui_kit::App| {
+                prose.update(cx, |page, cx| page.make_scene_breaks(doc, &breaks, cx));
+            })
+        };
+        let undo = {
+            let prose = self.prose.clone();
+            Rc::new(move |_: &mut Window, cx: &mut gpui_kit::App| {
+                prose.update(cx, |page, cx| page.undo(cx));
+            })
+        };
+        let content = ToastContent {
+            text: line.into(),
+            links: vec![
+                ToastLink {
+                    label: make.into(),
+                    action: convert,
+                },
+                ToastLink {
+                    label: shown::UNDO.into(),
+                    action: undo,
+                },
+            ],
+            offers_undo: true,
+        };
+        self.overlays
+            .toast
+            .update(cx, |toast, cx| toast.show(content, window, cx));
+        self.overlays.paste_toast = true;
+        cx.notify();
+    }
+
+    /// The toast's first link, while a toast is up: one more stop of `F6`.
+    pub(crate) fn toast_stop(&self, cx: &gpui_kit::App) -> Option<FocusHandle> {
+        self.overlays.toast.read(cx).first_link()
+    }
+
+    /// The dialog for the folder that did not open, while there is one.
+    pub(crate) fn dialog(&self, top: f32, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let notice = self.notice.clone()?;
+        let cancel = Rc::new(|window: &mut Window, _: &mut gpui_kit::App| {
+            window.remove_window();
+        });
+        let choose = {
+            let this = cx.entity().downgrade();
+            Rc::new(move |window: &mut Window, cx: &mut gpui_kit::App| {
+                let _ = this.update(cx, |main, cx| main.choose_another(window, cx));
+            })
+        };
+        Some(AlertDialog {
+            title: notice.title.into(),
+            body: notice.body.into(),
+            cancel_label: shown::CANCEL.into(),
+            primary_label: shown::CHOOSE_ANOTHER.into(),
+            focus: self.overlays.dialog.clone(),
+            top,
+            opened: self.overlays.dialog_opened,
+            reduced: self.overlays.reduced,
+            on_cancel: cancel,
+            on_primary: choose,
+        })
+    }
+
+    /// Shows `notice` as the window's dialog and gives it the focus.
+    pub(crate) fn show_dialog(
+        &mut self,
+        notice: Notice,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.overlays.controller.open_floating(Floating::Dialog);
+        self.close_menu(cx);
+        self.notice = Some(notice);
+        gpui_kit::base::apply_system_reduce_motion(cx);
+        self.overlays.reduced = cx.reduce_motion();
+        self.overlays.dialog_opened = Instant::now();
+        window.focus(&self.overlays.dialog.primary, cx);
+        cx.notify();
+    }
+
+    /// `Choose Another…`: the system's folder dialog. A chosen project opens
+    /// in this window; a chosen folder that does not open shows its own
+    /// texts; a cancelled choice leaves the dialog as it was.
+    fn choose_another(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(shown::CHOOSE_ANOTHER.into()),
+        });
+        let handle = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = chosen.await else {
+                return;
+            };
+            let Some(folder) = paths.into_iter().next() else {
+                return;
+            };
+            let _ = handle.update(cx, |_, window, cx| {
+                let _ = this.update(cx, |main, cx| main.open_chosen(folder, window, cx));
+            });
+        })
+        .detach();
+    }
+
+    fn open_chosen(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        match open_project_folder(&folder) {
+            Ok(session) => {
+                self.overlays.controller.close_floating();
+                self.notice = None;
+                self.install(session, window, cx);
+            }
+            Err(notice) => self.show_dialog(notice, window, cx),
+        }
+    }
+
+    /// The session of the window is replaced by `session`, as when the
+    /// window opened with it.
+    pub(crate) fn install(
+        &mut self,
+        session: WorkspaceSession,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let parts = crate::page_parts(session, self.style, window, cx);
+        self.session = parts.session;
+        self.prose = parts.prose;
+        self.autosave = parts.autosave;
+        self.shell = parts.shell;
+        self.title_bar
+            .update(cx, |bar, cx| bar.set_title(parts.title, cx));
+        self.watch_page(window, cx);
+        self.focus_page(window, cx);
+        cx.notify();
+    }
+}

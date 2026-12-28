@@ -263,7 +263,7 @@ impl ProseView {
 
     /// The pins of the laid-out rows, with the pane's place of each pin's hit
     /// area.
-    fn pins_in_pane(&self) -> Vec<(Hovered, f32, f32, f32, f32)> {
+    pub(super) fn pins_in_pane(&self) -> Vec<(Hovered, f32, f32, f32, f32)> {
         pins_among(
             &self.laid,
             &self.page,
@@ -669,10 +669,12 @@ impl ProseView {
     }
 
     /// `Esc`: the marker being edited goes back to a pin and the caret is
-    /// after it. Nothing happens when no marker is being edited.
+    /// after it. With no marker being edited a selection collapses to its
+    /// head.
     pub fn collapse_marker_key(&mut self, cx: &mut Context<Self>) {
         self.begin_action(cx);
         let Some((editing, range)) = self.editing(cx) else {
+            self.collapse_selection(cx);
             return;
         };
         self.caret.selection = Some(Selection::caret(place(

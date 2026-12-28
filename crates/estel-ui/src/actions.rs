@@ -48,6 +48,7 @@ gpui_kit::actions!(
         Undo,
         Redo,
         CollapseMarker,
+        OpenContextMenu,
         ToggleMarkerNotes,
         StartChord,
         ToggleLeftDock,

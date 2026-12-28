@@ -1,18 +1,11 @@
-//! What the window says when a folder could not be opened: two plain lines,
-//! no buttons. Nothing in the folder was changed.
+//! What the window says when a folder could not be opened: a heading and one
+//! sentence, shown in a dialog. Nothing in the folder was changed.
 
 use std::path::Path;
 
 use estel_io::project::OpenError;
-use gpui_kit::{FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, div, px};
 
 use crate::shown_text as shown;
-use crate::theme::{Theme, Token};
-
-/// The sizes of the two lines and the space between them, in pixels.
-const TITLE_SIZE: f32 = 15.0;
-const BODY_SIZE: f32 = 13.0;
-const GAP: f32 = 8.0;
 
 /// A heading and one sentence.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,32 +37,6 @@ impl Notice {
             title: title.to_owned(),
             body,
         }
-    }
-
-    /// The two lines, in the middle of the window.
-    pub fn render(&self, theme: &Theme) -> impl IntoElement {
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(GAP))
-            .child(
-                div()
-                    .id("notice-title")
-                    .text_size(px(TITLE_SIZE))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.color(Token::TextPrimary).rgba())
-                    .child(self.title.clone()),
-            )
-            .child(
-                div()
-                    .id("notice-body")
-                    .text_size(px(BODY_SIZE))
-                    .text_color(theme.color(Token::TextSecondary).rgba())
-                    .child(self.body.clone()),
-            )
     }
 }
 
