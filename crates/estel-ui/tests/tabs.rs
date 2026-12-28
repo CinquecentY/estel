@@ -1411,3 +1411,35 @@ async fn the_tab_keys_and_f6_leave_the_focus_in_a_dialog(cx: &mut TestAppContext
         assert!(kept, "{key} moved the focus out of the dialog");
     }
 }
+
+#[gpui_kit::test]
+async fn muted_menu_rows_are_skipped_by_keys_and_the_pointer_and_told_as_disabled(
+    cx: &mut TestAppContext,
+) {
+    let win = open(cx, Some(&scene_tabs(&["s1"]))).await;
+    focus_pane_page(cx, &win, 0);
+    // The rail, then the strip on its tab (the dock is closed).
+    press(cx, &win, "f6 f6");
+    press(cx, &win, "shift-f10");
+    let lit = |cx: &mut TestAppContext| {
+        win.view.read_with(cx, |m, cx| m.overlays.menu.as_ref().unwrap().view.read(cx).highlighted())
+    };
+    let rows = menu_rows(cx, &win);
+    assert_eq!(rows[4], "Close Others (muted)");
+    assert_eq!(rows[5], "Close to the Right (muted)");
+    // The rows: Open in Other Pane 0, Move to Other Pane 1, separator 2,
+    // Close 3, then the two muted ones.
+    press(cx, &win, "end");
+    assert_eq!(lit(cx), Some(3), "End stops at the last row that can be chosen");
+    press(cx, &win, "down");
+    assert_eq!(lit(cx), Some(0), "Down goes round past the muted rows");
+    press(cx, &win, "up");
+    assert_eq!(lit(cx), Some(3));
+    with(cx, &win, |window, cx| window.hover(("menu-row", 4usize), cx));
+    assert_eq!(lit(cx), Some(3), "the pointer does not light a muted row");
+    with(cx, &win, |window, _| {
+        assert_eq!(window.find(("menu-row", 4usize)).disabled(), Some(true));
+        assert_eq!(window.find(("menu-row", 5usize)).disabled(), Some(true));
+        assert_ne!(window.find(("menu-row", 3usize)).disabled(), Some(true));
+    });
+}

@@ -17,7 +17,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use estel_assets::icons::{self, Weight};
-use gpui_kit::base::Positioner;
+use gpui_kit::base::{A11yDisabledExt, Positioner};
 use gpui_kit::{
     Anchor, App, BoxShadow, Context, EventEmitter, FocusHandle, InteractiveElement, IntoElement,
     KeyBinding, KeyDownEvent, MouseButton, ParentElement, Render, Role, SharedString,
@@ -230,7 +230,7 @@ pub fn step(entries: &[MenuEntry], from: Option<usize>, back: bool) -> Option<us
     let rows: Vec<usize> = entries
         .iter()
         .enumerate()
-        .filter(|(_, entry)| matches!(entry, MenuEntry::Item(_)))
+        .filter(|(_, entry)| matches!(entry, MenuEntry::Item(item) if !item.muted))
         .map(|(index, _)| index)
         .collect();
     if rows.is_empty() {
@@ -255,7 +255,7 @@ pub fn row_by_letter(entries: &[MenuEntry], from: Option<usize>, letter: char) -
     (0..count)
         .map(|offset| (start + offset) % count)
         .find(|&index| match &entries[index] {
-            MenuEntry::Item(item) => item.label.to_lowercase().starts_with(&wanted),
+            MenuEntry::Item(item) => !item.muted && item.label.to_lowercase().starts_with(&wanted),
             MenuEntry::Separator => false,
         })
 }
@@ -488,7 +488,8 @@ impl MenuView {
                     .child(keys)
             }))
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                if *hovered {
+                let muted = matches!(this.entries.get(index), Some(MenuEntry::Item(item)) if item.muted);
+                if *hovered && !muted {
                     this.highlight(Some(index), cx);
                 }
             }))
@@ -497,6 +498,7 @@ impl MenuView {
                 cx.stop_propagation();
             })
             .on_click(cx.listener(move |this, _, _, cx| this.choose(index, cx)))
+            .a11y_disabled(item.muted)
             .test_support()
             .into_any_element()
     }
