@@ -395,51 +395,6 @@ fn file_names_follow_the_safe_name_rules() {
 }
 
 #[test]
-fn safe_names_drop_what_a_file_name_cannot_hold() {
-    assert_eq!(safe_name("Who Is Sera?"), "Who Is Sera");
-    assert_eq!(safe_name("Ash: Before Dawn"), "Ash Before Dawn");
-    assert_eq!(safe_name("Either/Or"), "EitherOr");
-    assert_eq!(safe_name("And Then..."), "And Then");
-    assert_eq!(safe_name("  Spaces Around  "), "Spaces Around");
-    assert_eq!(safe_name("???"), "Untitled");
-    assert_eq!(safe_name("CON"), "CON_");
-    assert_eq!(safe_name("aux"), "aux_");
-    assert_eq!(safe_name("com7.notes"), "com7_.notes");
-    assert_eq!(safe_name("CON.txt"), "CON_.txt");
-    assert_eq!(safe_name("lpt1.a.b"), "lpt1_.a.b");
-    assert_eq!(safe_name("Console"), "Console");
-    assert_eq!(safe_name("“Run,” She Said"), "“Run,” She Said");
-    let long = safe_name(&"é".repeat(100));
-    assert_eq!(long.len(), 120);
-}
-
-#[test]
-fn clashing_names_get_a_number_without_regard_to_case() {
-    let mut siblings = Siblings::default();
-    assert_eq!(siblings.claim("Chapter"), "Chapter");
-    assert_eq!(siblings.claim("Chapter"), "Chapter (2)");
-    assert_eq!(siblings.claim("chapter"), "chapter (3)");
-    assert_eq!(siblings.claim("The Lamp"), "The Lamp");
-}
-
-#[test]
-fn yaml_scalars_read_back_as_the_text_they_hold() {
-    let samples = AWKWARD_TITLES.iter().copied().chain([
-        "Day 3 — Dusk",
-        "Mara’s Lamp",
-        "yes",
-        "1984",
-        "",
-        "Salt & Ember",
-    ]);
-    for text in samples {
-        let yaml_text = format!("key: {}\n", yaml(text));
-        let value: Value = serde_saphyr::from_str(&yaml_text).unwrap();
-        assert_eq!(value["key"], Value::String(text.to_owned()), "{yaml_text}");
-    }
-}
-
-#[test]
 fn templates_hold_the_five_starting_types() {
     let files = generate(&SMALL);
     let text = &files
@@ -458,4 +413,25 @@ fn templates_hold_the_five_starting_types() {
         folders,
         ["Characters", "Locations", "Items", "Lore", "Factions"]
     );
+}
+
+#[test]
+fn the_generated_story_opens_through_the_app_s_own_reading_of_projects() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("fixture");
+    let stats = build(&out, &SMALL).unwrap();
+    let before = read_tree(&out);
+    let opened = estel_io::project::open(&out).unwrap();
+    assert!(!opened.manifest_written, "every scene file is listed");
+    assert!(opened.unlisted.is_empty());
+    assert_eq!(opened.scenes.len(), stats.scenes);
+    assert!(opened.scenes.iter().all(|scene| !scene.missing));
+    assert_eq!(opened.manifest.title, "Salt & Ember");
+    let templates = estel_io::templates::parse(
+        &std::fs::read_to_string(out.join(".story/templates.yaml")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(templates, estel_io::templates::starter_templates());
+    drop(opened);
+    assert_eq!(read_tree(&out), before, "opening it changed nothing");
 }

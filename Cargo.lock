@@ -8302,6 +8302,7 @@ name = "xtask"
 version = "0.5.0"
 dependencies = [
  "estel-core",
+ "estel-io",
  "serde-saphyr",
  "serde_json",
  "tempfile",

@@ -6,9 +6,13 @@
 //! files in, so every run writes the same bytes on every system.
 
 use std::collections::HashSet;
-use std::fmt::Write as _;
 use std::io;
 use std::path::Path;
+
+use estel_io::frontmatter::{Frontmatter, SceneMeta};
+use estel_io::manifest::{Container, Extra, Manifest, Node, SceneEntry};
+use estel_io::paths::{Siblings, container_stem, safe_name};
+use estel_io::templates::{starter_templates, to_yaml as templates_yaml};
 
 use crate::prose;
 use crate::rng::Rng;
@@ -63,15 +67,6 @@ const AWKWARD_TITLES: &[&str] = &[
 
 const DAY_PARTS: &[&str] = &["Dawn", "Morning", "Noon", "Dusk", "Night"];
 
-/// The five starting Canon types: id, name, folder and colour token.
-const TEMPLATES: &[(&str, &str, &str, &str)] = &[
-    ("character", "Character", "Characters", "canon-character"),
-    ("location", "Location", "Locations", "canon-location"),
-    ("item", "Item", "Items", "canon-item"),
-    ("lore", "Lore", "Lore", "canon-lore"),
-    ("faction", "Faction", "Factions", "canon-faction"),
-];
-
 /// The folders a new project has, besides the manuscript's own.
 const EMPTY_FOLDERS: &[&str] = &["canon", "notes", "archive", "assets/canon"];
 
@@ -110,95 +105,6 @@ impl Ids {
     }
 }
 
-/// The folder and file names already used in one folder, compared without
-/// case as on every system.
-#[derive(Default)]
-struct Siblings(HashSet<String>);
-
-impl Siblings {
-    /// `stem` itself, or `stem (2)`, `stem (3)` and on when that is taken.
-    fn claim(&mut self, stem: &str) -> String {
-        let mut name = stem.to_owned();
-        let mut n = 1;
-        while !self.0.insert(name.to_lowercase()) {
-            n += 1;
-            name = format!("{stem} ({n})");
-        }
-        name
-    }
-}
-
-/// A title made safe for a file or folder name: no character a system
-/// forbids, no blanks around it, no dot at its end, no name Windows
-/// reserves, and at most 120 bytes.
-pub fn safe_name(title: &str) -> String {
-    let kept: String = title
-        .chars()
-        .filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
-        .filter(|c| !c.is_control())
-        .collect();
-    let mut name = trim(&kept).to_owned();
-    if name.len() > 120 {
-        let mut end = 120;
-        while !name.is_char_boundary(end) {
-            end -= 1;
-        }
-        name.truncate(end);
-        name = trim(&name).to_owned();
-    }
-    if name.is_empty() {
-        return "Untitled".to_owned();
-    }
-    // Windows reserves these names with any extension, so the mark goes
-    // before the first dot.
-    let base_end = name.find('.').unwrap_or(name.len());
-    let base = name[..base_end].to_ascii_uppercase();
-    let reserved = matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || ((base.starts_with("COM") || base.starts_with("LPT"))
-            && base.len() == 4
-            && matches!(base.as_bytes()[3], b'1'..=b'9'));
-    if reserved {
-        name.insert(base_end, '_');
-    }
-    name
-}
-
-fn trim(text: &str) -> &str {
-    text.trim().trim_end_matches(['.', ' ']).trim()
-}
-
-/// `text` as a YAML scalar: as it is when YAML reads it back unchanged,
-/// otherwise in double quotes.
-pub fn yaml(text: &str) -> String {
-    let plain = text.chars().next().is_some_and(char::is_alphabetic)
-        && !text.ends_with(' ')
-        && text
-            .chars()
-            .all(|c| c.is_alphanumeric() || " ._-/()’—'".contains(c))
-        && !matches!(
-            text.to_ascii_lowercase().as_str(),
-            "true" | "false" | "null" | "yes" | "no" | "on" | "off" | "y" | "n"
-        );
-    if plain {
-        return text.to_owned();
-    }
-    let mut quoted = String::from("\"");
-    for c in text.chars() {
-        match c {
-            '"' => quoted.push_str("\\\""),
-            '\\' => quoted.push_str("\\\\"),
-            '\t' => quoted.push_str("\\t"),
-            '\n' => quoted.push_str("\\n"),
-            c if c.is_control() => {
-                let _ = write!(quoted, "\\u{:04x}", u32::from(c));
-            }
-            c => quoted.push(c),
-        }
-    }
-    quoted.push('"');
-    quoted
-}
-
 struct Generator {
     rng: Rng,
     ids: Ids,
@@ -225,53 +131,37 @@ impl Generator {
         }
     }
 
-    fn scene(&mut self, folder: &str, siblings: &mut Siblings, files: &mut Vec<File>) -> String {
+    fn scene(&mut self, folder: &str, siblings: &mut Siblings, files: &mut Vec<File>) -> Node {
         let id = self.ids.next("scn");
         let title = self.scene_title();
         let path = format!("{folder}/{}.md", siblings.claim(&safe_name(&title)));
-        let mut text = format!("---\nid: {id}\ntitle: {}\n", yaml(&title));
+        let mut meta = SceneMeta {
+            id: Some(id.clone()),
+            title: Some(title),
+            extra: Extra::new(),
+        };
         if self.rng.chance(1, 6) {
             self.day += self.rng.between(0, 2);
             let part = DAY_PARTS[self.rng.below(DAY_PARTS.len())];
             let label = format!("Day {} — {part}", self.day);
-            let _ = writeln!(text, "chronology: {}", yaml(&label));
+            meta.extra.insert("chronology".to_owned(), label.into());
         }
-        text.push_str("---\n\n");
+        let yaml = Frontmatter::new(meta)
+            .to_yaml()
+            .expect("plain values always serialize");
+        let mut text = format!("---\n{yaml}---\n\n");
         let words = self.scene_words();
         text.push_str(&prose::body(&mut self.rng, words));
-        let entry = format!("{{ id: {id}, path: {} }}", yaml(&path));
-        files.push(File { path, text });
-        entry
+        files.push(File {
+            path: path.clone(),
+            text,
+        });
+        Node::Scene(SceneEntry {
+            id,
+            path,
+            extra: Extra::new(),
+        })
     }
-}
-
-fn container(
-    manifest: &mut String,
-    indent: usize,
-    id: &str,
-    label: &str,
-    title: &str,
-    folder: &str,
-) {
-    let pad = " ".repeat(indent);
-    let _ = write!(
-        manifest,
-        "{pad}- id: {id}\n\
-         {pad}  label: {label}\n\
-         {pad}  title: {}\n\
-         {pad}  folder: {}\n\
-         {pad}  auto_number: true\n\
-         {pad}  exclude_from_story: false\n\
-         {pad}  children:\n",
-        yaml(title),
-        yaml(folder),
-    );
-}
-
-/// The manifest's first line, which marks a folder as one this generator
-/// wrote.
-fn title_line() -> String {
-    format!("title: {}", yaml(STORY_TITLE))
 }
 
 /// Every file of the project of `size`, in a fixed order, the manifest
@@ -287,13 +177,16 @@ pub fn generate(size: &Size) -> Vec<File> {
         day: 1,
     };
     let mut files = Vec::new();
-    let mut manifest = format!("{}\nmanuscript:\n", title_line());
+    let mut manuscript = Vec::new();
     let mut arc_folders = Siblings::default();
     for (arc, &chapters) in size.chapters_per_arc.iter().enumerate() {
         let title = ARC_TITLES[arc % ARC_TITLES.len()];
-        let folder = format!("manuscript/{}", arc_folders.claim(&safe_name(title)));
+        let folder = format!(
+            "manuscript/{}",
+            arc_folders.claim(&container_stem(title, "Arc"))
+        );
         let id = generator.ids.next("con");
-        container(&mut manifest, 2, &id, "Arc", title, &folder);
+        let mut arc_node = Container::new(id, "Arc", title, folder.clone());
         let mut chapter_folders = Siblings::default();
         for _ in 0..chapters {
             let title = if generator.rng.chance(1, 2) {
@@ -301,39 +194,37 @@ pub fn generate(size: &Size) -> Vec<File> {
             } else {
                 String::new()
             };
-            let stem = if title.is_empty() {
-                "Chapter".to_owned()
-            } else {
-                safe_name(&title)
-            };
-            let chapter_folder = format!("{folder}/{}", chapter_folders.claim(&stem));
+            let chapter_folder = format!(
+                "{folder}/{}",
+                chapter_folders.claim(&container_stem(&title, "Chapter"))
+            );
             let id = generator.ids.next("con");
-            container(&mut manifest, 6, &id, "Chapter", &title, &chapter_folder);
+            let mut chapter = Container::new(id, "Chapter", &title, chapter_folder.clone());
             let mut scene_files = Siblings::default();
             for _ in 0..generator.rng.between(1, 4) {
-                let entry = generator.scene(&chapter_folder, &mut scene_files, &mut files);
-                let _ = writeln!(manifest, "          - {entry}");
+                let scene = generator.scene(&chapter_folder, &mut scene_files, &mut files);
+                chapter.children.push(scene);
             }
+            arc_node.children.push(Node::Container(chapter));
         }
+        manuscript.push(Node::Container(arc_node));
     }
-    manifest.push_str("chronology_order: []\n");
+    let manifest = Manifest {
+        title: STORY_TITLE.to_owned(),
+        manuscript,
+        chronology_order: Vec::new(),
+        extra: Extra::new(),
+    };
     files.insert(
         0,
         File {
             path: ".story/manifest.yaml".to_owned(),
-            text: manifest,
+            text: manifest.to_yaml().expect("plain values always serialize"),
         },
     );
-    let mut templates = String::new();
-    for (id, name, folder, colour) in TEMPLATES {
-        let _ = write!(
-            templates,
-            "- id: {id}\n  name: {name}\n  folder: {folder}\n  colour: {colour}\n"
-        );
-    }
     files.push(File {
         path: ".story/templates.yaml".to_owned(),
-        text: templates,
+        text: templates_yaml(&starter_templates()).expect("plain values always serialize"),
     });
     files
 }
@@ -349,9 +240,8 @@ pub fn build(out: &Path, size: &Size) -> io::Result<Stats> {
         if !is_earlier_run(out) {
             return Err(io::Error::other(format!(
                 "{} is not a story this command generated (its .story/manifest.yaml \
-                 does not start with `{}`); nothing was changed",
+                 does not name the story {STORY_TITLE:?}); nothing was changed",
                 out.display(),
-                title_line()
             )));
         }
         clear(out)?;
@@ -380,11 +270,11 @@ pub fn build(out: &Path, size: &Size) -> io::Result<Stats> {
     Ok(stats)
 }
 
-/// Whether `out` holds a manifest that starts with this generator's own
-/// title line.
+/// Whether `out` holds a manifest that names this generator's own story.
 fn is_earlier_run(out: &Path) -> bool {
-    std::fs::read_to_string(out.join(".story/manifest.yaml"))
-        .is_ok_and(|text| text.split('\n').next() == Some(title_line().as_str()))
+    std::fs::read_to_string(out.join(".story/manifest.yaml")).is_ok_and(|text| {
+        Manifest::parse(&text).is_ok_and(|manifest| manifest.title == STORY_TITLE)
+    })
 }
 
 /// Removes everything in `out` but `.story/manifest.yaml`.
