@@ -345,13 +345,53 @@ async fn a_missing_config_file_is_made_when_the_window_closes(cx: &mut TestAppCo
 }
 
 /// Where the window draws its own frame, its close button closes it the
-/// same way a close from the system does: the changes are saved first.
+/// same way a close from the system does: the changed scene and where the
+/// page was are written, and the project is let go of.
 #[cfg(target_os = "linux")]
 #[gpui_kit::test]
 async fn the_bars_own_close_button_closes_the_window_through_the_save_steps(
     cx: &mut TestAppContext,
 ) {
-    let (folder, handle) = open(cx, "Iron & Rust").await;
+    close_with_the_bars_own_button(cx).await;
+}
+
+/// Kept outside the test so it is built on every system, also where the
+/// bar's own buttons never show.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+async fn close_with_the_bars_own_button(cx: &mut TestAppContext) {
+    use estel_core::edit::{Point, Selection, splice};
+    use estel_workspace::{DocSelection, Intent, Stamp};
+
+    let (folder, handle, view) = open_with_view(cx, "Iron & Rust").await;
+    let (doc, edit) = view.read_with(cx, |main, cx| {
+        let session = main.session().read(cx);
+        let doc = session.store().ids()[0];
+        let blocks = &session.store().get(doc).expect("a scene").doc.blocks;
+        let end = Point {
+            index: 0,
+            byte: blocks[0].text().len(),
+        };
+        (
+            doc,
+            splice(blocks, Selection::caret(end), "!", None).expect("an edit"),
+        )
+    });
+    view.update(cx, |main, cx| {
+        main.session().update(cx, |session, cx| {
+            let before = DocSelection {
+                doc,
+                anchor: edit.head,
+                head: edit.head,
+            };
+            let stamp = Stamp {
+                origin: None,
+                now: std::time::Instant::now(),
+            };
+            session
+                .apply_edit(doc, edit, Intent::Atomic, before, stamp, cx)
+                .expect("the edit applies");
+        });
+    });
     cx.simulate_window_decorations_change(
         handle,
         Decorations::Client {
@@ -369,8 +409,17 @@ async fn the_bars_own_close_button_closes_the_window_through_the_save_steps(
         cx.update_window(handle, |_, _, _| ()).is_err(),
         "the window is closed"
     );
+    let scene = folder
+        .path()
+        .join("manuscript")
+        .join("Chapter")
+        .join("a.md");
+    let saved = std::fs::read_to_string(scene).expect("the scene file");
+    assert!(saved.ends_with("One.!\n"), "the change was saved: {saved}");
+    let story = folder.path().join(".story");
     assert!(
-        !folder.path().join(".story").join(".lock").exists(),
-        "the project was let go of as on a normal close"
+        story.join("workspace.json").exists(),
+        "where the page was is written"
     );
+    assert!(!story.join(".lock").exists(), "the project was let go of");
 }
