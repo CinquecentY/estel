@@ -2,6 +2,7 @@
 //! and the files of a project.
 
 pub mod clipboard;
+pub mod config;
 pub mod frontmatter;
 pub mod fs;
 pub mod lock;
