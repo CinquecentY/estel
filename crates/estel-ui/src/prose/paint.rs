@@ -211,9 +211,12 @@ impl ProseCanvasElement {
         window.on_mouse_event({
             let view = view.clone();
             move |event: &MouseDownEvent, phase, window, cx| {
+                // A control laid over the page's edge, such as the dock's
+                // grip, takes its own presses and marks them as handled.
                 if phase != DispatchPhase::Bubble
                     || event.button != MouseButton::Left
                     || !bounds.contains(&event.position)
+                    || window.default_prevented()
                 {
                     return;
                 }

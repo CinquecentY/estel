@@ -4,18 +4,18 @@
 
 use estel_assets::icons::{self, Weight};
 use estel_workspace::shell::{LEFT_DOCK, Rect, clamp_left_width};
-use gpui_kit::base::{InteractiveElementExt, Placement};
+use gpui_kit::base::Placement;
 use gpui_kit::{
     AnyElement, Context, DragMoveEvent, FontWeight, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Role, StatefulInteractiveElement, Styled, TestSupportExt, Window, div, px, svg,
 };
 
+use crate::MainWindow;
 use crate::kit::resize_grip::{self, EdgeDrag};
 use crate::kit::text::DOCK_TITLE;
 use crate::kit::tooltip::{self, TooltipText};
 use crate::shown_text as shown;
 use crate::theme::{ActiveTheme, Token};
-use crate::{MainWindow, ToggleLeftDock};
 
 /// The key context of the rail, in which Enter and Space press its icon.
 pub const RAIL_CONTEXT: &str = "ActivityRail";
@@ -42,6 +42,8 @@ const HEADER_RIGHT: f32 = 6.0;
 /// How far the edge's tooltip stands from the edge and below its middle.
 const HINT_RIGHT: f32 = 10.0;
 const HINT_DOWN: f32 = 22.0;
+/// The longest time between the two clicks of a double-click.
+const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(500);
 /// The height of a tooltip of one line: padding, line and border.
 const TOOLTIP_HEIGHT: f32 = 6.0 * 2.0 + tooltip::TEXT_SIZE * 1.45 + 2.0;
 
@@ -64,7 +66,7 @@ pub fn manuscript_target(rail: Rect) -> Rect {
     )
 }
 
-/// The edge's tooltip text, the middle dot muted as the boards draw it.
+/// The edge's tooltip text, its middle dot in the muted ink.
 fn hint() -> TooltipText {
     match shown::RESIZE_HINT.split_once('·') {
         Some((before, after)) => TooltipText::pieces(vec![
@@ -178,9 +180,6 @@ impl MainWindow {
             .aria_label(shown::ACTIVITY_RAIL)
             .key_context(RAIL_CONTEXT)
             .track_focus(&self.rail_focus)
-            .on_action(cx.listener(|this, _: &ToggleLeftDock, window, cx| {
-                this.toggle_left_dock(window, cx);
-            }))
             .bg(colour(Token::BgApp))
             .border_r_1()
             .border_color(colour(Token::BorderSubtle))
@@ -215,6 +214,8 @@ impl MainWindow {
                 DOCK_TITLE
                     .apply(div(), &theme)
                     .id("dock-title")
+                    .role(Role::Label)
+                    .aria_label(shown::MANUSCRIPT)
                     .whitespace_nowrap()
                     .overflow_hidden()
                     .text_ellipsis()
@@ -288,11 +289,10 @@ impl MainWindow {
                     // Where on the grip the pointer took hold, so that the
                     // edge does not jump when the drag starts.
                     this.edge_grab = Some(edge - f32::from(event.position.x));
+                    this.edge_dragged = false;
                 }),
             )
-            .on_double_click(cx.listener(|this, _, window, cx| {
-                this.set_left_width(LEFT_DOCK, window, cx);
-            }));
+            .on_click(cx.listener(|this, _, window, cx| this.edge_clicked(window, cx)));
         div()
             .id("dock-edge-place")
             .absolute()
@@ -304,6 +304,25 @@ impl MainWindow {
             .into_any_element()
     }
 
+    /// A click on the dock's edge. Two clicks in a row, the second within
+    /// the double-click time of the first, put the dock back to its first
+    /// width. The release that ends a drag is no click, and the count the
+    /// system gives a click is not read, so a press that started a drag
+    /// never counts towards a double-click.
+    fn edge_clicked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        if std::mem::take(&mut self.edge_dragged) {
+            self.edge_click = None;
+            return;
+        }
+        match self.edge_click.take() {
+            Some(first) if now.duration_since(first) <= DOUBLE_CLICK => {
+                self.set_left_width(LEFT_DOCK, window, cx);
+            }
+            _ => self.edge_click = Some(now),
+        }
+    }
+
     /// The pointer dragging the dock's edge is at `event`: the dock follows,
     /// inside its limits.
     pub(crate) fn drag_edge(
@@ -312,6 +331,7 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.edge_dragged = true;
         let x = f32::from(event.event.position.x);
         let grab = self.edge_grab.unwrap_or(0.0);
         let left = self.layout.rail.right();

@@ -6,13 +6,13 @@
 use gpui_kit::base::{Placement, TooltipDefaults, TooltipOverlay, TooltipRequest};
 use gpui_kit::{
     AnyView, App, AppContext, Bounds, Context, Entity, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Render, SharedString, Styled, TestSupportExt, Window, div, point, px,
-    size,
+    ParentElement, Pixels, Render, Role, SharedString, StatefulInteractiveElement, Styled,
+    TestSupportExt, Window, div, point, px, size,
 };
 
 use crate::theme::{ActiveTheme, Token};
 
-/// The look of a tooltip, from the boards.
+/// The look of a tooltip in the design: its padding, corners and type.
 const PADDING_Y: f32 = 6.0;
 const PADDING_X: f32 = 10.0;
 const RADIUS: f32 = 8.0;
@@ -46,8 +46,12 @@ impl Render for TooltipText {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<ActiveTheme>().0;
         div()
+            .id("tooltip-text")
+            .role(Role::Label)
+            .aria_label(self.text())
             .flex()
             .whitespace_nowrap()
+            .test_support()
             .children(self.0.iter().map(|(piece, muted)| {
                 let token = if *muted {
                     Token::TextMuted

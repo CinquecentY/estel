@@ -1123,3 +1123,85 @@ fn a_scroll_and_a_resize_before_the_next_frame_keep_the_row_scrolled_to() {
         expected.y
     );
 }
+
+/// Drags the left dock's edge, which is `width` from the rail, to make the
+/// dock `to` wide.
+fn drag_dock(page: &mut Page, width: f32, to: f32) {
+    let rail = estel_workspace::shell::RAIL;
+    page.with_window(|window, cx| {
+        window.drag(
+            gpui_kit::point(gpui_kit::px(rail + width), gpui_kit::px(300.0)),
+            gpui_kit::point(gpui_kit::px(rail + to), gpui_kit::px(300.0)),
+            cx,
+        );
+    });
+    page.frame();
+}
+
+#[test]
+fn dragging_the_dock_rewraps_the_page_and_keeps_the_caret_and_its_line_in_place() {
+    let mut page = open(&varied_scenes(4));
+    // A window 1000 px wide: with the dock at 380 the page is narrower than
+    // its column, with the dock at 180 it is not.
+    page.resize(960.0, 700.0);
+    page.cx
+        .dispatch_action(page.handle, estel_ui::ToggleLeftDock);
+    page.frame();
+    let anchor = scroll_to_a_row_partly_above_the_edge(&mut page);
+    let (scene, block, at) = (anchor.scene, anchor.block.unwrap(), anchor.range.start);
+    // The caret goes to the start of the first row on the screen.
+    page.with_window(|window, cx| {
+        window.click_at(
+            "prose-editor",
+            gpui_kit::point(gpui_kit::px(anchor.x + 1.0), gpui_kit::px(1.0)),
+            cx,
+        );
+    });
+    page.frame();
+    let selection = |page: &Page| {
+        page.view
+            .read_with(&page.cx, |window, cx| window.prose().read(cx).selection())
+    };
+    let caret = selection(&page).expect("a caret");
+    assert!(
+        caret.head.byte >= at && caret.head.byte <= at + 2,
+        "the caret is at the start of the row: {} against {at}",
+        caret.head.byte
+    );
+    let rows_at =
+        |page: &Page| -> Vec<String> { page.rows().into_iter().map(|row| row.3).collect() };
+    drag_dock(&mut page, 244.0, 180.0);
+    let narrow_dock = rows_at(&page);
+    let line = row_holding(&page, scene, block, at);
+    for (from, to) in [(180.0, 380.0), (380.0, 180.0)] {
+        drag_dock(&mut page, from, to);
+        let width = page.view.read_with(&page.cx, |window, _| {
+            window.layout().left_dock.unwrap().width
+        });
+        assert_eq!(width, to);
+        if to == 380.0 {
+            assert_ne!(
+                rows_at(&page),
+                narrow_dock,
+                "a wider dock wraps the page anew"
+            );
+        }
+        assert_eq!(
+            selection(&page),
+            Some(caret),
+            "the caret keeps its place in the text"
+        );
+        let now = row_holding(&page, scene, block, at);
+        assert!(
+            (now.y - line.y).abs() < 0.5,
+            "the caret's line was {} from the top and is {} with the dock at {to}",
+            line.y,
+            now.y
+        );
+    }
+    assert_eq!(
+        rows_at(&page),
+        narrow_dock,
+        "back at 180 the rows are as they were"
+    );
+}

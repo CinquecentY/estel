@@ -609,3 +609,107 @@ async fn a_tooltip_goes_when_the_pointer_leaves(cx: &mut TestAppContext) {
         assert_eq!(rect_of(cx, &shell, "tooltip"), None, "toggle {toggle}");
     }
 }
+
+fn send_click(cx: &mut TestAppContext, shell: &Shell, x: f32, y: f32, count: usize) {
+    use gpui_kit::{InputEvent, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent};
+    cx.update_window(shell.handle, |_, window, cx| {
+        let position = point(px(x), px(y));
+        window.dispatch_event(
+            MouseDownEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::default(),
+                click_count: count,
+                first_mouse: false,
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.dispatch_event(
+            MouseUpEvent {
+                button: MouseButton::Left,
+                position,
+                modifiers: Modifiers::default(),
+                click_count: count,
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.render_frame(cx);
+    })
+    .expect("the window is open");
+}
+
+#[gpui_kit::test]
+async fn a_double_click_right_after_a_drag_resets_the_dock(cx: &mut TestAppContext) {
+    let shell = open(cx).await;
+    drag_edge(cx, &shell, 360.0);
+    assert_eq!(dock_width(cx, &shell), Some(320.0));
+    cx.update_window(shell.handle, |_, window, cx| {
+        window.double_click("dock-edge", cx);
+        window.render_frame(cx);
+    })
+    .expect("the window is open");
+    assert_eq!(dock_width(cx, &shell), Some(244.0));
+    // The system counts the drag's press into the clicks that follow it:
+    // the two clicks of the double-click arrive as the second and third.
+    drag_edge(cx, &shell, 360.0);
+    let dock = layout(cx, &shell).left_dock.expect("a dock");
+    let (x, y) = (dock.right(), dock.y + dock.height / 2.0);
+    send_click(cx, &shell, x, y, 2);
+    assert_eq!(dock_width(cx, &shell), Some(320.0), "one click is no reset");
+    send_click(cx, &shell, x, y, 3);
+    assert_eq!(
+        dock_width(cx, &shell),
+        Some(244.0),
+        "the second click resets"
+    );
+    // A drag's release never counts as the first of the two clicks.
+    drag_edge(cx, &shell, 360.0);
+    send_click(cx, &shell, x + 76.0, y, 2);
+    assert_eq!(dock_width(cx, &shell), Some(320.0));
+    // Two clicks too far apart are no double-click.
+    cx.executor().advance_clock(Duration::from_millis(600));
+    send_click(cx, &shell, x + 76.0, y, 1);
+    assert_eq!(dock_width(cx, &shell), Some(320.0));
+}
+
+fn label_of(cx: &mut TestAppContext, shell: &Shell, id: &str) -> Option<String> {
+    cx.update_window(shell.handle, |_, window, cx| {
+        window.render_frame(cx);
+        window
+            .try_find(id.to_owned())
+            .and_then(|found| found.label().map(str::to_owned))
+    })
+    .expect("the window is open")
+}
+
+#[gpui_kit::test]
+async fn the_driver_can_read_the_dock_title_and_each_tooltip(cx: &mut TestAppContext) {
+    let shell = open(cx).await;
+    assert_eq!(
+        label_of(cx, &shell, "dock-title").as_deref(),
+        Some("Manuscript")
+    );
+    cx.update_window(shell.handle, |_, window, cx| {
+        window.hover("rail-manuscript", cx)
+    })
+    .expect("the window is open");
+    cx.executor().advance_clock(Duration::from_millis(550));
+    assert_eq!(
+        label_of(cx, &shell, "tooltip-text").as_deref(),
+        Some("Manuscript")
+    );
+    cx.update_window(shell.handle, |_, window, cx| {
+        window.hover("prose-editor", cx)
+    })
+    .expect("the window is open");
+    cx.executor().advance_clock(Duration::from_millis(400));
+    cx.update_window(shell.handle, |_, window, cx| window.hover("dock-edge", cx))
+        .expect("the window is open");
+    cx.executor().advance_clock(Duration::from_millis(550));
+    assert_eq!(
+        label_of(cx, &shell, "tooltip-text").as_deref(),
+        Some("Drag to resize · double-click to reset")
+    );
+}

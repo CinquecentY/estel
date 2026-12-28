@@ -184,6 +184,10 @@ pub struct MainWindow {
     /// How far right of the pointer the dock's edge was when a drag took
     /// hold of it; `None` between drags.
     edge_grab: Option<f32>,
+    /// The edge was dragged since it was last pressed.
+    edge_dragged: bool,
+    /// When the edge was last clicked, for a double-click.
+    edge_click: Option<std::time::Instant>,
     /// Where the size and place of the window are kept, when they are.
     config: Option<ConfigFile>,
     /// The window's last size and place when not minimised or full screen.
@@ -735,6 +739,8 @@ fn open_window_of(
                     dock_focus: cx.focus_handle(),
                     tooltips: kit::tooltip::layer(cx),
                     edge_grab: None,
+                    edge_dragged: false,
+                    edge_click: None,
                     config,
                     place: None,
                     #[cfg(feature = "driver")]
