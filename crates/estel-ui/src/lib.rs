@@ -475,34 +475,54 @@ impl Render for MainWindow {
                 this.toggle_left_dock(window, cx);
             }))
             .on_action(cx.listener(|this, _: &FocusNextRegion, window, cx| {
-                this.cycle_focus(false, window, cx);
+                if !this.something_floats() {
+                    this.cycle_focus(false, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &FocusPreviousRegion, window, cx| {
-                this.cycle_focus(true, window, cx);
+                if !this.something_floats() {
+                    this.cycle_focus(true, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
-                this.close_active_tab(window, cx);
+                if !this.something_floats() {
+                    this.close_active_tab(window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &NextRecentTab, window, cx| {
-                this.walk_tabs(false, window, cx);
+                if !this.something_floats() {
+                    this.walk_tabs(false, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &PreviousRecentTab, window, cx| {
-                this.walk_tabs(true, window, cx);
+                if !this.something_floats() {
+                    this.walk_tabs(true, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &NextTab, window, cx| {
-                this.step_tabs(true, window, cx);
+                if !this.something_floats() {
+                    this.step_tabs(true, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
-                this.step_tabs(false, window, cx);
+                if !this.something_floats() {
+                    this.step_tabs(false, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &FocusFirstPane, window, cx| {
-                this.focus_pane_number(0, window, cx);
+                if !this.something_floats() {
+                    this.focus_pane_number(0, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &FocusSecondPane, window, cx| {
-                this.focus_pane_number(1, window, cx);
+                if !this.something_floats() {
+                    this.focus_pane_number(1, window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &SplitPane, window, cx| {
-                this.split_pane(window, cx);
+                if !this.something_floats() {
+                    this.split_pane(window, cx);
+                }
             }))
             // A walk through the last-used tabs ends when Ctrl is let go,
             // or with any other key.

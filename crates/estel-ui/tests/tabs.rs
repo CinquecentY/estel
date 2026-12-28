@@ -1330,3 +1330,84 @@ async fn the_paste_toast_goes_with_the_tab_it_speaks_of_and_its_links_edit_nothi
     });
     assert_eq!(text_of(cx, &win, "s2"), pasted);
 }
+
+const TAB_AND_REGION_KEYS: [&str; 8] = [
+    "ctrl-w",
+    "ctrl-tab",
+    "ctrl-shift-tab",
+    "ctrl-pageup",
+    "ctrl-pagedown",
+    "ctrl-1",
+    "ctrl-2",
+    "f6",
+];
+
+#[gpui_kit::test]
+async fn the_tab_keys_and_f6_do_nothing_while_a_menu_is_open(cx: &mut TestAppContext) {
+    let folder = project(Some(&scene_tabs(&["s1", "s2", "s3"])));
+    write(
+        folder.path(),
+        "manuscript/One/a.md",
+        "---\nid: s1\ntitle: Inside the Vault\n---\n\nAlpha [TODO: check] beta.\n",
+    );
+    let win = open_folder(cx, folder).await;
+    let first = tab_id(cx, &win, 0, 0);
+    with(cx, &win, |window, cx| window.click(tab_element(first), cx));
+    with(cx, &win, |window, cx| window.click("split-pane", cx));
+    let state = |cx: &mut TestAppContext| (panes(cx, &win), win.view.read_with(cx, |m, _| m.panes.workspace.active_pane()));
+    for menu in ["pin", "tab"] {
+        for key in TAB_AND_REGION_KEYS {
+            match menu {
+                "pin" => {
+                    // The caret right before the pin, then the menu key.
+                    focus_pane_page(cx, &win, 0);
+                    press(cx, &win, "ctrl-1");
+                    set_caret(cx, &win, 0, 0, 6);
+                    keys_in(cx, &win, 0, "shift-f10");
+                }
+                _ => {
+                    let id = tab_id(cx, &win, 0, 1);
+                    with(cx, &win, |window, cx| window.right_click(tab_element(id), cx));
+                }
+            }
+            assert!(win.view.read_with(cx, |m, _| m.overlays.menu.is_some()), "{menu} menu");
+            let before = state(cx);
+            let menu_focus = win.view.read_with(cx, |m, cx| {
+                m.overlays.menu.as_ref().unwrap().view.read(cx).focus_handle().clone()
+            });
+            press(cx, &win, key);
+            assert_eq!(state(cx), before, "{key} with the {menu} menu open");
+            let still = with(cx, &win, |window, cx| {
+                menu_focus.is_focused(window) || win.view.read(cx).overlays.menu.is_none()
+            });
+            assert!(still, "{key} moved the focus out of the {menu} menu");
+            press(cx, &win, "escape");
+        }
+    }
+}
+
+#[gpui_kit::test]
+async fn the_tab_keys_and_f6_leave_the_focus_in_a_dialog(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.update(estel_ui::prepare_app);
+    let notice = estel_ui::Notice::of(&estel_io::project::OpenError::NotFound {
+        path: std::path::PathBuf::from("nowhere"),
+    });
+    let (handle, view) = cx
+        .update(|cx| estel_ui::open_notice_window(cx, ThemeName::SlateDark, notice))
+        .await
+        .expect("the window opens");
+    let win = Win {
+        folder: tempfile::tempdir().unwrap(),
+        handle,
+        view,
+    };
+    draw(cx, &win);
+    let primary = win.view.read_with(cx, |m, _| m.overlays.dialog.primary.clone());
+    with(cx, &win, |window, cx| window.focus(&primary, cx));
+    for key in TAB_AND_REGION_KEYS {
+        press(cx, &win, key);
+        let kept = with(cx, &win, |window, _| primary.is_focused(window));
+        assert!(kept, "{key} moved the focus out of the dialog");
+    }
+}

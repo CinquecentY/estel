@@ -271,6 +271,12 @@ impl MainWindow {
         cx.notify();
     }
 
+    /// Whether a menu or a dialog is open: the tab and region keys then do
+    /// nothing.
+    pub(crate) fn something_floats(&self) -> bool {
+        self.overlays.menu.is_some() || self.overlays.controller.floating().is_some()
+    }
+
     /// `Split Pane`.
     pub(crate) fn split_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.change_tabs(Then::FocusPage, window, cx, |w| w.split());
