@@ -6,23 +6,10 @@
 
 use std::path::Path;
 
-use estel_assets::mark::{Drawing, coverage, star_centres};
+use estel_assets::mark::{Drawing, coverage, drawing_for, star_centres};
 
 /// The sizes in the file, in pixels.
 pub const SIZES: [u32; 8] = [16, 20, 24, 32, 40, 48, 64, 256];
-
-/// How the stars are drawn at each size of the icon: the heavy bars at the
-/// smallest sizes, the lighter bars at 32 px, petals above.
-const DRAWINGS: [(u32, Drawing); 8] = [
-    (16, Drawing::Bars16),
-    (20, Drawing::Bars16),
-    (24, Drawing::Bars16),
-    (32, Drawing::Bars32),
-    (40, Drawing::Petals),
-    (48, Drawing::Petals),
-    (64, Drawing::Petals),
-    (256, Drawing::Petals),
-];
 
 /// The tile and the mark's colours, as the dark tile shows them.
 const TILE: [u8; 3] = [0x1E, 0x22, 0x2B];
@@ -33,12 +20,10 @@ const LOWER_STARS: [u8; 3] = [0xE4, 0xE7, 0xEE];
 /// The tile's corner radius as a share of its side.
 const CORNER: f32 = 0.25;
 
-/// The drawing of the stars on an icon `side` pixels square.
+/// The drawing of the stars on an icon `side` pixels square: the mark's own
+/// rule, by the size of the icon.
 pub fn drawing(side: u32) -> Drawing {
-    DRAWINGS
-        .iter()
-        .find(|(size, _)| *size >= side)
-        .map_or(Drawing::Petals, |(_, drawing)| *drawing)
+    drawing_for(side as f32)
 }
 
 /// How large the mark is on a tile of `side` pixels: almost the whole tile

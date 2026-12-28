@@ -18,10 +18,10 @@ pub enum Drawing {
     Petals,
 }
 
-/// The drawing for a mark `size` pixels high: bars at 32 px and below, the
-/// thicker bars up to 20 px, petals above 32 px.
+/// The drawing for a mark or icon `size` pixels high: the heavy bars up to
+/// 24 px, the lighter bars up to 32 px, petals above 32 px.
 pub fn drawing_for(size: f32) -> Drawing {
-    if size <= 20.0 {
+    if size <= 24.0 {
         Drawing::Bars16
     } else if size <= 32.0 {
         Drawing::Bars32
@@ -241,10 +241,12 @@ mod tests {
     fn small_marks_use_bars_and_large_ones_petals() {
         assert_eq!(drawing_for(16.0), Drawing::Bars16);
         assert_eq!(drawing_for(20.0), Drawing::Bars16);
-        assert_eq!(drawing_for(24.0), Drawing::Bars32);
+        assert_eq!(drawing_for(24.0), Drawing::Bars16);
+        assert_eq!(drawing_for(24.5), Drawing::Bars32);
         assert_eq!(drawing_for(32.0), Drawing::Bars32);
         assert_eq!(drawing_for(32.5), Drawing::Petals);
-        assert_eq!(drawing_for(48.0), Drawing::Petals);
+        assert_eq!(drawing_for(40.0), Drawing::Petals);
+        assert_eq!(drawing_for(256.0), Drawing::Petals);
     }
 
     #[test]
