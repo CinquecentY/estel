@@ -586,3 +586,26 @@ async fn a_new_project_opens_with_the_dock_open_at_244(cx: &mut TestAppContext) 
     );
     assert_eq!(dock_width(cx, &shell), Some(244.0));
 }
+
+#[gpui_kit::test]
+async fn a_tooltip_goes_when_the_pointer_leaves(cx: &mut TestAppContext) {
+    let shell = open(cx).await;
+    focus_page(cx, &shell);
+    for toggle in [false, true] {
+        cx.update_window(shell.handle, |_, window, cx| {
+            window.hover("rail-manuscript", cx)
+        })
+        .expect("the window is open");
+        cx.executor().advance_clock(Duration::from_millis(550));
+        assert!(rect_of(cx, &shell, "tooltip").is_some());
+        cx.update_window(shell.handle, |_, window, cx| {
+            window.hover("prose-editor", cx)
+        })
+        .expect("the window is open");
+        if toggle {
+            press(cx, &shell, "ctrl-k b");
+        }
+        cx.executor().advance_clock(Duration::from_millis(400));
+        assert_eq!(rect_of(cx, &shell, "tooltip"), None, "toggle {toggle}");
+    }
+}
