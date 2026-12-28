@@ -19,6 +19,7 @@ pub mod shown_text;
 pub mod tab_strip;
 pub mod theme;
 pub mod title_bar;
+pub mod tree;
 
 use std::borrow::Cow;
 use std::path::PathBuf;
@@ -100,7 +101,11 @@ pub struct MainWindow {
     /// Where every region was put in the last frame.
     layout: ShellLayout,
     rail_focus: FocusHandle,
+    /// The Manuscript tree's keyboard focus, and the whole dock's.
     dock_focus: FocusHandle,
+    dock_area: FocusHandle,
+    /// The Manuscript tree in the left dock.
+    pub tree: tree::TreeView,
     /// The window's tooltips.
     tooltips: Entity<gpui_kit::base::TooltipOverlay>,
     /// How far right of the pointer the dock's edge was when a drag took
@@ -326,6 +331,11 @@ impl MainWindow {
         &self.dock_focus
     }
 
+    /// The keyboard focus of the whole left dock: the tree and its filter.
+    pub fn dock_area(&self) -> &FocusHandle {
+        &self.dock_area
+    }
+
     /// Lays the shell out for a window `width` by `height` and gives the
     /// page its place.
     fn lay_out(&mut self, width: f32, height: f32, cx: &mut App) {
@@ -343,7 +353,7 @@ impl MainWindow {
             return;
         }
         let closing = self.shell.left.open;
-        if closing && self.dock_focus.contains_focused(window, cx) {
+        if closing && self.dock_area.contains_focused(window, cx) {
             self.focus_page(window, cx);
         }
         self.shell.left.open = !closing;
@@ -381,7 +391,7 @@ impl MainWindow {
         if self.has_project(cx) {
             regions.push(both(&self.rail_focus));
             if self.shell.left.open {
-                regions.push(both(&self.dock_focus));
+                regions.push((self.dock_area.clone(), self.dock_focus.clone()));
             }
             for (pane, p) in self.panes.workspace.panes().iter().enumerate() {
                 match (p.active_tab(), self.panes.shown(pane)) {
@@ -691,6 +701,7 @@ fn open_window_of(
                     }
                 });
                 let shell = parts.shell;
+                let folds = parts.session.read(cx).folds().to_vec();
                 let mut main = MainWindow {
                     session: parts.session,
                     prose: parts.prose,
@@ -704,6 +715,8 @@ fn open_window_of(
                     layout: solve_shell_layout(0.0, 0.0, &shell),
                     rail_focus: cx.focus_handle(),
                     dock_focus: cx.focus_handle(),
+                    dock_area: cx.focus_handle(),
+                    tree: tree::TreeView::new(folds),
                     tooltips: kit::tooltip::layer(cx),
                     edge_grab: None,
                     edge_dragged: false,
@@ -845,6 +858,7 @@ pub fn prepare_app(cx: &mut App) {
     kit::menu::bind_keys(cx);
     kit::toast::bind_keys(cx);
     tab_strip::bind_keys(cx, WINDOW_CONTEXT);
+    tree::bind_keys(cx);
     #[cfg(feature = "driver")]
     bind_driver_chords(cx);
 }

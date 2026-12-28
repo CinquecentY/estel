@@ -536,6 +536,11 @@ impl ProseView {
 
     /// Where the page is: the scene at the top of the view and how far below
     /// its top, and the selection when both its ends are in one scene.
+    /// The document the caret (the selection's moving end) is in.
+    pub fn caret_doc(&self) -> Option<estel_workspace::DocId> {
+        self.caret.selection.map(|selection| selection.head.doc)
+    }
+
     pub fn page_state(&self, cx: &App) -> PageState {
         let session = self.session.read(cx);
         let scroll = self

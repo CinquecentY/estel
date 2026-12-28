@@ -190,16 +190,16 @@ impl MainWindow {
             .into_any_element()
     }
 
-    /// The left dock at `dock`: its header, its empty body and its edge.
+    /// The left dock at `dock`: its header and the Manuscript tree.
     pub(crate) fn left_dock(
-        &self,
+        &mut self,
         dock: Rect,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.global::<ActiveTheme>().0;
         let colour = |token| theme.color(token).rgba();
-        let focused = self.dock_focus.is_focused(window);
+        // The header does nothing: no hover, no tooltip, no click.
         let header = div()
             .id("dock-header")
             .flex()
@@ -223,29 +223,12 @@ impl MainWindow {
                     .test_support(),
             )
             .test_support();
-        let body = div()
-            .id("dock-body")
-            .role(Role::Group)
-            .aria_label(shown::MANUSCRIPT)
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .w_full()
-            .track_focus(&self.dock_focus)
-            .children(focused.then(|| {
-                div()
-                    .id("dock-ring")
-                    .absolute()
-                    .inset_0()
-                    .border(px(RING))
-                    .border_color(colour(Token::AccentPrimary))
-                    .test_support()
-            }))
-            .test_support();
+        let body = self.tree_body(window, cx);
         at(dock)
             .id("left-dock")
             .role(Role::Group)
             .aria_label(shown::MANUSCRIPT)
+            .track_focus(&self.dock_area)
             .flex()
             .flex_col()
             .bg(colour(Token::BgSidebar))
@@ -253,7 +236,7 @@ impl MainWindow {
             .border_color(colour(Token::BorderSubtle))
             .font_weight(FontWeight::NORMAL)
             .child(header)
-            .child(body)
+            .children(body)
             .test_support()
             .into_any_element()
     }

@@ -79,6 +79,10 @@ pub const UNTITLED_SCENE: &str = estel_workspace::outline::UNTITLED_SCENE;
 pub const CHAPTER: &str = estel_workspace::outline::CHAPTER;
 pub const ARC: &str = estel_workspace::outline::ARC;
 
+// The Manuscript tree.
+pub const FILTER_MANUSCRIPT: &str = "Filter manuscript…";
+pub const NO_MATCHES: &str = "No matches";
+
 /// Every constant above.
 #[cfg(test)]
 const ALL: &[&str] = &[
@@ -121,6 +125,8 @@ const ALL: &[&str] = &[
     CLOSE_TO_THE_RIGHT,
     CLOSE_TAB_KEY,
     CLOSE_TAB_KEY_MAC,
+    FILTER_MANUSCRIPT,
+    NO_MATCHES,
     FULL_MANUSCRIPT,
     UNTITLED_SCENE,
     CHAPTER,

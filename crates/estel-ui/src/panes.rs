@@ -424,6 +424,9 @@ impl MainWindow {
 
     /// The session file of the window's tabs, each with its page's place.
     pub(crate) fn write_tabs(&mut self, cx: &mut Context<Self>) {
+        let folds = self.tree.model.folds();
+        self.session
+            .update(cx, |session, _| session.set_folds(folds));
         let pages: HashMap<TabId, PageState> = self
             .panes
             .views()

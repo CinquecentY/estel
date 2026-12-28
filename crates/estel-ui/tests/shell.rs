@@ -8,7 +8,7 @@ use estel_ui::theme::{Theme, ThemeName, Token};
 use estel_ui::{MainWindow, SetTheme, open_main_window};
 use estel_workspace::WorkspaceSession;
 use estel_workspace::shell::{Rect, ShellLayout};
-use gpui_kit::test::{TestQueryExt, TestWindowExt};
+use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     AnyWindowHandle, AppContext, Bounds, Entity, Hsla, Role, TestAppContext, VisualTestContext,
     fill, point, px, size,
@@ -297,20 +297,8 @@ async fn the_dock_header_says_manuscript_and_the_body_is_empty(cx: &mut TestAppC
             "{theme:?}"
         );
     }
-    cx.update_window(shell.handle, |_, window, cx| {
-        window.render_frame(cx);
-        for element in window.elements() {
-            let path = element.path();
-            if path.contains(&"dock-body".into()) {
-                let last = path.last().expect("an id").to_string();
-                assert!(
-                    last.contains("dock-body"),
-                    "nothing in the body yet: {path:?}"
-                );
-            }
-        }
-    })
-    .expect("the window is open");
+    // The body holds the Manuscript tree, the pinned row first.
+    assert!(rect_of(cx, &shell, "tree-row:manuscript").is_some());
 }
 
 fn drag_edge(cx: &mut TestAppContext, shell: &Shell, to_x: f32) {
@@ -508,11 +496,14 @@ async fn f6_and_shift_f6_go_round_the_regions_that_are_shown(cx: &mut TestAppCon
     press(cx, &shell, "f6");
     let ring = rect_of(cx, &shell, "rail-ring").expect("a ring round the icon");
     assert_eq!(ring, Rect::new(1.0, 41.0, 38.0, 38.0));
-    assert_eq!(rect_of(cx, &shell, "dock-ring"), None);
+    assert_eq!(rect_of(cx, &shell, "tree-ring"), None);
     press(cx, &shell, "f6");
     assert_eq!(rect_of(cx, &shell, "rail-ring"), None);
-    let body = rect_of(cx, &shell, "dock-body").expect("a body");
-    assert_eq!(rect_of(cx, &shell, "dock-ring"), Some(body));
+    // The tree's ring on its focus row, which starts on the active row.
+    let ring = rect_of(cx, &shell, "tree-ring").expect("a ring on a row");
+    let row = rect_of(cx, &shell, "tree-row:manuscript").expect("the pinned row");
+    assert!(ring.y >= row.y && ring.y + ring.height <= row.y + row.height);
+    assert_eq!(ring.height, 26.0);
     // With the dock closed, the keys skip it.
     focus_page(cx, &shell);
     press(cx, &shell, "ctrl-k b");
