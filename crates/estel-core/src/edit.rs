@@ -18,7 +18,7 @@ mod typed;
 use crate::scene::{Block, BlockId, BlockKind};
 
 pub use map::map_cursor;
-pub use markers::collapse_edit;
+pub use markers::{collapse_edit, delete_marker, keep_as_text};
 pub use paste::{char_before, make_scene_breaks, paste, tidy_at};
 pub use structure::{
     backspace, delete_forward, delete_word_back, delete_word_forward, enter, indent, outdent,

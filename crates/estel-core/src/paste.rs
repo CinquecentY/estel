@@ -94,6 +94,16 @@ pub fn text_of(blocks: &[Block]) -> String {
         .join("\n")
 }
 
+/// How many words the pasted blocks hold by the app's count: markers are
+/// left out, escaped ones count, scene breaks and break lines hold none.
+pub fn words_of(pasted: &[Block]) -> usize {
+    pasted
+        .iter()
+        .filter(|block| block.kind() != BlockKind::SceneDivider)
+        .map(|block| crate::marker::words_outside_markers(block.text(), block.escaped()))
+        .sum()
+}
+
 /// A paragraph of a paste whose text is a break line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BreakLine {

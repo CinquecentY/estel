@@ -671,3 +671,14 @@ fn a_pasted_curly_quote_counts_before_a_pasted_quote_after_a_dash() {
         ["p:\u{201C}Go\u{201D} and\u{2014}\u{201C}now\u{201D}"]
     );
 }
+
+#[test]
+fn the_words_of_a_paste_are_counted_as_the_app_counts_them() {
+    let pasted = blocks(
+        PasteSource::Plain("One two three.\n***\nFour [TODO: not counted] five.\n* * *\nSix."),
+        Tidy::Off,
+    );
+    assert_eq!(estel_core::paste::words_of(&pasted), 6);
+    assert_eq!(break_lines(&pasted).len(), 2);
+    assert_eq!(estel_core::paste::words_of(&[]), 0);
+}

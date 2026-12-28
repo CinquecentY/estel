@@ -10,6 +10,8 @@
 pub const TITLE_BAR: f32 = 36.0;
 /// The width of the activity rail.
 pub const RAIL: f32 = 40.0;
+/// The status bar's height: none until the bar is drawn.
+pub const STATUS_BAR: f32 = 0.0;
 /// The narrowest a pane may be before two of them stack.
 pub const PANE_MIN: f32 = 480.0;
 
@@ -130,6 +132,9 @@ pub struct ShellLayout {
     /// One pane, or two: left and right, or top and bottom.
     pub panes: Vec<Rect>,
     pub split: Split,
+    /// The status bar along the bottom edge. It has no height until the bar
+    /// is drawn; what stands above it (the toast) measures from its top.
+    pub status_bar: Rect,
 }
 
 /// The widths of the side docks that leave the centre at least `need`
@@ -234,5 +239,6 @@ pub fn solve_shell_layout(width: f32, height: f32, state: &ShellState) -> ShellL
             .then(|| Rect::new(centre_x, body_top + panes_height, centre_width, bottom)),
         panes,
         split,
+        status_bar: Rect::new(0.0, height, width, STATUS_BAR),
     }
 }

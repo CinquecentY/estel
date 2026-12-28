@@ -6,6 +6,7 @@ mod document_store;
 mod height_map;
 mod history;
 mod multibuffer;
+pub mod overlay;
 pub mod shell;
 mod workspace_session;
 

@@ -448,3 +448,11 @@ fn sizes_that_are_not_numbers_or_below_zero_give_a_sound_layout() {
         }
     }
 }
+
+#[test]
+fn the_status_bar_lies_along_the_bottom_edge_and_has_no_height_yet() {
+    let layout = solve_shell_layout(1440.0, 900.0, &ShellState::default());
+    assert_eq!(layout.status_bar, Rect::new(0.0, 900.0, 1440.0, 0.0));
+    let pane = layout.panes[0];
+    assert_eq!(pane.bottom(), layout.status_bar.y);
+}
