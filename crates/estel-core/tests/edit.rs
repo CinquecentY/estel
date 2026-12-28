@@ -1,7 +1,7 @@
 //! What each editing key does to blocks, on plain data.
 
 use estel_core::edit::{
-    self, Change, Cursor, Edit, Point, Selection, map_cursor, sanitize, splice,
+    self, Change, Cursor, Edit, Point, Selection, map_cursor, map_cursor_at, sanitize, splice,
 };
 use estel_core::{Block, BlockId, BlockKind, Mark, MarkFlags};
 
@@ -976,7 +976,7 @@ fn a_place_inside_deleted_text_goes_to_where_the_text_was() {
 }
 
 #[test]
-fn a_place_in_a_block_that_was_joined_goes_to_the_join_point() {
+fn a_place_in_a_block_that_was_joined_keeps_its_place_in_the_joined_text() {
     let blocks = doc(&["p:ab", "p:cd"]);
     let edit = edit::backspace(&blocks, cs(1, 0)).unwrap();
     let cursor = map_cursor(
@@ -987,7 +987,8 @@ fn a_place_in_a_block_that_was_joined_goes_to_the_join_point() {
         },
     )
     .unwrap();
-    assert_eq!((cursor.block, cursor.byte), (blocks[0].id, 2));
+    // Between "c" and "d", now in the first block.
+    assert_eq!((cursor.block, cursor.byte), (blocks[0].id, 3));
 }
 
 #[test]
@@ -1004,6 +1005,106 @@ fn a_place_in_another_block_is_not_touched() {
         byte: 0,
     };
     assert_eq!(map_cursor(&edit.change, gone).unwrap().block, blocks[0].id);
+}
+
+/// Where `(block, byte)` of `blocks` goes when another view makes `edit`
+/// from `selection`, by the edit's real place; and where it goes when the
+/// edit is taken back, by the same rule.
+fn follow(
+    blocks: &[Block],
+    selection: Selection,
+    edit: &Edit,
+    place: (usize, usize),
+) -> (Cursor, Cursor) {
+    let cursor = |p: Point| Cursor {
+        block: blocks[p.index].id,
+        byte: p.byte,
+    };
+    let points = [
+        cursor(selection.anchor),
+        cursor(selection.head),
+        edit.anchor,
+        edit.head,
+    ];
+    let at = edit.change.place_of(&points);
+    let other = cursor(Point {
+        index: place.0,
+        byte: place.1,
+    });
+    let after = map_cursor_at(&edit.change, other, at).unwrap();
+    let back = Change {
+        at: edit.change.at,
+        removed: edit.change.inserted.clone(),
+        inserted: edit.change.removed.clone(),
+    };
+    let undone = map_cursor_at(&back, after, back.place_of(&points)).unwrap();
+    (after, undone)
+}
+
+#[test]
+fn typing_a_word_before_the_same_word_moves_the_other_place_past_both() {
+    let blocks = doc(&["p:no no"]);
+    let edit = splice(&blocks, cs(0, 0), "no ", None).unwrap();
+    let (after, undone) = follow(&blocks, cs(0, 0), &edit, (0, 3));
+    assert_eq!(after.byte, 6);
+    assert_eq!(undone.byte, 3);
+    // From the texts alone the copy is taken for the other one.
+    let guessed = map_cursor(
+        &edit.change,
+        Cursor {
+            block: blocks[0].id,
+            byte: 3,
+        },
+    )
+    .unwrap();
+    assert_eq!(guessed.byte, 3);
+}
+
+#[test]
+fn deleting_the_first_of_two_equal_words_keeps_the_other_place_in_the_second() {
+    let blocks = doc(&["p:no no"]);
+    let edit = splice(&blocks, span((0, 0), (0, 3)), "", None).unwrap();
+    let (after, undone) = follow(&blocks, span((0, 0), (0, 3)), &edit, (0, 4));
+    assert_eq!(after.byte, 1, "still between the n and the o");
+    assert_eq!(undone.byte, 4);
+}
+
+#[test]
+fn a_doubled_letter_typed_beside_the_other_place_leaves_it_before_the_typing() {
+    let blocks = doc(&["p:ab"]);
+    let edit = splice(&blocks, cs(0, 1), "a", None).unwrap();
+    // The other place is where the letter goes in: it stays before it.
+    let (after, undone) = follow(&blocks, cs(0, 1), &edit, (0, 1));
+    assert_eq!(after.byte, 1);
+    assert_eq!(undone.byte, 1);
+    // One letter on, it moves with the text.
+    let (after, _) = follow(&blocks, cs(0, 1), &edit, (0, 2));
+    assert_eq!(after.byte, 3);
+    // A doubled letter typed before the other place moves it.
+    let blocks = doc(&["p:aab"]);
+    let edit = splice(&blocks, cs(0, 0), "a", None).unwrap();
+    let (after, _) = follow(&blocks, cs(0, 0), &edit, (0, 2));
+    assert_eq!(after.byte, 3);
+}
+
+#[test]
+fn a_split_and_a_join_carry_the_other_place_into_the_right_block() {
+    let blocks = doc(&["p:no no", "p:after"]);
+    let edit = edit::enter(&blocks, cs(0, 3)).unwrap();
+    // The place after the split point goes into the new second block.
+    let (after, undone) = follow(&blocks, cs(0, 3), &edit, (0, 4));
+    let second = edit.change.inserted[1].id;
+    assert_eq!((after.block, after.byte), (second, 1));
+    assert_eq!((undone.block, undone.byte), (blocks[0].id, 4));
+    // A place in a block below the change is not touched.
+    let (below, _) = follow(&blocks, cs(0, 3), &edit, (1, 2));
+    assert_eq!((below.block, below.byte), (blocks[1].id, 2));
+    // Joining two blocks of the same text.
+    let blocks = doc(&["p:no", "p:no", "p:after"]);
+    let edit = edit::backspace(&blocks, cs(1, 0)).unwrap();
+    let (after, undone) = follow(&blocks, cs(1, 0), &edit, (1, 1));
+    assert_eq!((after.block, after.byte), (blocks[0].id, 3));
+    assert_eq!((undone.block, undone.byte), (blocks[1].id, 1));
 }
 
 #[test]

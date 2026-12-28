@@ -5,7 +5,7 @@
 
 use std::time::Instant;
 
-use estel_core::edit::{self, Cursor, Edit, Point, Selection as Core, map_cursor, sanitize};
+use estel_core::edit::{self, Cursor, Edit, Point, Selection as Core, map_cursor_at, sanitize};
 use estel_core::{Block, BlockId, MarkFlags};
 use estel_workspace::{DocId, DocSelection, Intent, SessionEvent, Stamp};
 use gpui_kit::{App, Context};
@@ -404,12 +404,14 @@ impl ProseView {
 
     /// Another page of the session changed a scene: the caret and the
     /// selection of this one are carried through the change, each end on its
-    /// own. This page does not scroll.
+    /// own, by where the edit really began. This page does not scroll: it
+    /// keeps its place by its scenes and pixels, not by a place in the text.
     pub(super) fn on_session_event(&mut self, event: &SessionEvent, cx: &mut Context<Self>) {
         let SessionEvent::Changed {
             doc,
             change,
             origin,
+            place: began,
             ..
         } = event;
         // A motion belongs to the pin it was started for. The blocks a change
@@ -455,7 +457,7 @@ impl ProseView {
                             byte: 0,
                         };
                     }
-                } else if let Some(mapped) = map_cursor(change, cursor) {
+                } else if let Some(mapped) = map_cursor_at(change, cursor, *began) {
                     cursor = mapped;
                 }
                 Place {

@@ -968,47 +968,83 @@ fn bytes_of(cx: &mut TestAppContext, win: &Win, scene_id: &str) -> String {
     })
 }
 
+/// A caret as one offset into the scene's text, its blocks joined by one
+/// line break.
+fn flat(cx: &mut TestAppContext, win: &Win, pane: usize) -> usize {
+    let (block, byte) = caret_of(cx, win, pane);
+    texts(cx, win)[..block]
+        .iter()
+        .map(|text| text.len() + 1)
+        .sum::<usize>()
+        + byte
+}
+
 #[gpui_kit::test]
 async fn generated_edits_through_two_views_of_one_scene_keep_both_views_and_the_history_in_step(
     cx: &mut TestAppContext,
 ) {
-    const KEYS: [&str; 9] = [
-        "backspace",
-        "enter",
-        "left",
-        "right",
-        "ctrl-z",
-        "ctrl-y",
-        "ctrl-b",
-        "home",
-        "end",
-    ];
-    const WORDS: [&str; 6] = [
-        "tea",
-        " ",
-        "cafe\u{301}",
-        "\u{201c}No,\u{201d}",
-        "--",
-        "ok.",
-    ];
+    // Repeated words and doubled letters, which a guess from the texts puts
+    // in the wrong copy; no character that smart typography changes.
+    const WORDS: [&str; 6] = ["no", "no ", "n", "o", " ", "nn"];
+    const MOVES: [&str; 4] = ["left", "right", "home", "end"];
     for seed in [3_u64, 5, 8] {
-        let win = open(cx, Some(&scene_tabs(&["s1"]))).await;
+        let win = two_views(cx, "no no").await;
         resize(cx, &win, 1440.0, 2400.0);
-        with(cx, &win, |window, cx| window.click("split-pane", cx));
         let mut random = Lcg(seed);
-        for step in 0..120 {
+        for step in 0..150 {
             let pane = random.below(2) as usize;
+            let other = 1 - pane;
             focus_pane_page(cx, &win, pane);
-            let what = if random.below(2) == 0 {
+            let (at, there) = (flat(cx, &win, pane), flat(cx, &win, other));
+            // Where the other caret must go, from the edit's real place and
+            // lengths; `None` for a step whose place the test does not model.
+            let roll = random.below(10);
+            let (what, expected) = if roll < 4 {
                 let word = WORDS[random.below(WORDS.len() as u64) as usize];
                 type_in(cx, &win, pane, word);
-                format!("type {word:?}")
-            } else {
-                let key = KEYS[random.below(KEYS.len() as u64) as usize];
+                // Typed at the other caret's place, the text goes after it.
+                let moved = if there > at {
+                    there + word.len()
+                } else {
+                    there
+                };
+                (format!("type {word:?}"), Some(moved))
+            } else if roll < 6 {
+                press(cx, &win, "backspace");
+                let gone = usize::from(at > 0);
+                let moved = if there >= at {
+                    there - gone
+                } else if there + gone > at {
+                    at - gone
+                } else {
+                    there
+                };
+                ("backspace".to_owned(), Some(moved))
+            } else if roll < 7 {
+                press(cx, &win, "enter");
+                let moved = if there > at { there + 1 } else { there };
+                ("enter".to_owned(), Some(moved))
+            } else if roll < 9 {
+                let key = MOVES[random.below(MOVES.len() as u64) as usize];
                 press(cx, &win, key);
-                key.to_owned()
+                (key.to_owned(), Some(there))
+            } else {
+                let key = if random.below(2) == 0 {
+                    "ctrl-z"
+                } else {
+                    "ctrl-y"
+                };
+                press(cx, &win, key);
+                (key.to_owned(), None)
             };
             let context = format!("seed {seed}, step {step} ({what} in pane {})", pane + 1);
+            if let Some(expected) = expected {
+                assert_eq!(
+                    flat(cx, &win, other),
+                    expected,
+                    "{context}: the other caret"
+                );
+            }
             // Both views show the same text.
             assert_eq!(rows(cx, &win, 0), rows(cx, &win, 1), "{context}");
             // The document's saved-or-changed state is one, seen from either.
@@ -1016,12 +1052,8 @@ async fn generated_edits_through_two_views_of_one_scene_keep_both_views_and_the_
                 (0..2)
                     .map(|p| {
                         let page = main.panes.shown(p).unwrap().read(cx);
-                        let docs = page
-                            .page()
-                            .slots()
-                            .iter()
-                            .map(|slot| slot.doc)
-                            .collect::<Vec<_>>();
+                        let docs: Vec<_> =
+                            page.page().slots().iter().map(|slot| slot.doc).collect();
                         docs.iter()
                             .any(|doc| main.session().read(cx).is_dirty(*doc))
                     })
@@ -1030,21 +1062,215 @@ async fn generated_edits_through_two_views_of_one_scene_keep_both_views_and_the_
             assert_eq!(dirty[0], dirty[1], "{context}");
             // Undo then redo from the other view gives back the exact bytes.
             let before = bytes_of(cx, &win, "s1");
-            let other = 1 - pane;
-            focus_pane_page(cx, &win, other);
             let can_undo = win.view.read_with(cx, |main, cx| {
                 let docs = main.session().read(cx).docs_of(&scene("s1"));
                 main.session().read(cx).peek_undo(&docs).is_some()
             });
             if can_undo {
-                press(cx, &win, "ctrl-z ctrl-y");
+                let carets = (flat(cx, &win, 0), flat(cx, &win, 1));
+                keys_in(cx, &win, other, "ctrl-z ctrl-y");
                 assert_eq!(
                     bytes_of(cx, &win, "s1"),
                     before,
                     "{context}: undo then redo"
                 );
+                // Both carets go back to where they were for the next step.
+                set_flat(cx, &win, pane, if pane == 0 { carets.0 } else { carets.1 });
+                set_flat(
+                    cx,
+                    &win,
+                    other,
+                    if other == 0 { carets.0 } else { carets.1 },
+                );
             }
         }
         let _ = VisualTestContext::from_window(win.handle, cx).simulate_close();
     }
+}
+
+/// Puts the caret of `pane` at a flat offset.
+fn set_flat(cx: &mut TestAppContext, win: &Win, pane: usize, offset: usize) {
+    let texts = texts(cx, win);
+    let mut rest = offset;
+    for (block, text) in texts.iter().enumerate() {
+        if rest <= text.len() || block + 1 == texts.len() {
+            set_caret(cx, win, pane, block, rest.min(text.len()));
+            return;
+        }
+        rest -= text.len() + 1;
+    }
+}
+
+/// A project whose first scene holds `body` (blocks split by blank lines),
+/// shown in two panes.
+async fn two_views(cx: &mut TestAppContext, body: &str) -> Win {
+    let folder = project(Some(&scene_tabs(&["s1"])));
+    write(
+        folder.path(),
+        "manuscript/One/a.md",
+        &format!("---\nid: s1\ntitle: Inside the Vault\n---\n\n{body}\n"),
+    );
+    let win = open_folder(cx, folder).await;
+    with(cx, &win, |window, cx| window.click("split-pane", cx));
+    win
+}
+
+/// Puts the caret of the page in `pane` at `byte` of block `block`.
+fn set_caret(cx: &mut TestAppContext, win: &Win, pane: usize, block: usize, byte: usize) {
+    let page = win
+        .view
+        .read_with(cx, |main, _| main.panes.shown(pane).unwrap().clone());
+    page.update(cx, |page, cx| {
+        let session = page.page().slots()[0].doc;
+        let id = win_block(cx, win, block);
+        let place = estel_ui::prose::place::Place {
+            doc: session,
+            block: id,
+            byte,
+            affinity: estel_ui::prose::place::Affinity::Downstream,
+        };
+        page.set_selection(Some(estel_ui::prose::place::Selection {
+            anchor: place,
+            head: place,
+        }));
+    });
+    draw(cx, win);
+}
+
+fn win_block(cx: &gpui_kit::App, win: &Win, block: usize) -> estel_core::BlockId {
+    let main = win.view.read(cx);
+    let session = main.session().read(cx);
+    let doc = session.docs_of(&scene("s1"))[0];
+    session.store().get(doc).unwrap().doc.blocks[block].id
+}
+
+/// The caret of the page in `pane` as a block index and a byte.
+fn caret_of(cx: &mut TestAppContext, win: &Win, pane: usize) -> (usize, usize) {
+    win.view.read_with(cx, |main, cx| {
+        let page = main.panes.shown(pane).unwrap().read(cx);
+        let head = page.selection().unwrap().head;
+        let session = main.session().read(cx);
+        let blocks = &session.store().get(head.doc).unwrap().doc.blocks;
+        let index = blocks
+            .iter()
+            .position(|block| block.id == head.block)
+            .unwrap();
+        (index, head.byte)
+    })
+}
+
+fn texts(cx: &mut TestAppContext, win: &Win) -> Vec<String> {
+    win.view.read_with(cx, |main, cx| {
+        let session = main.session().read(cx);
+        let doc = session.docs_of(&scene("s1"))[0];
+        session
+            .store()
+            .get(doc)
+            .unwrap()
+            .doc
+            .blocks
+            .iter()
+            .map(|b| b.text().to_owned())
+            .collect()
+    })
+}
+
+/// Sends `keys` to the page in `pane`.
+fn keys_in(cx: &mut TestAppContext, win: &Win, pane: usize, keys: &str) {
+    focus_pane_page(cx, win, pane);
+    press(cx, win, keys);
+}
+
+#[gpui_kit::test]
+async fn a_word_typed_before_the_same_word_moves_the_other_views_caret_past_both(
+    cx: &mut TestAppContext,
+) {
+    let win = two_views(cx, "no no").await;
+    set_caret(cx, &win, 1, 0, 3);
+    set_caret(cx, &win, 0, 0, 0);
+    type_in(cx, &win, 0, "no ");
+    assert_eq!(texts(cx, &win), ["no no no"]);
+    assert_eq!(caret_of(cx, &win, 1), (0, 6), "still before the last word");
+    // Undo in the view that typed: the other caret goes back with the text.
+    keys_in(cx, &win, 0, "ctrl-z");
+    assert_eq!(caret_of(cx, &win, 1), (0, 3));
+    keys_in(cx, &win, 0, "ctrl-y");
+    assert_eq!(caret_of(cx, &win, 1), (0, 6));
+    // Undo in the other view: the typing view's caret follows.
+    set_caret(cx, &win, 0, 0, 8);
+    keys_in(cx, &win, 1, "ctrl-z");
+    assert_eq!(texts(cx, &win), ["no no"]);
+    assert_eq!(caret_of(cx, &win, 0), (0, 5));
+}
+
+#[gpui_kit::test]
+async fn deleting_one_of_two_equal_words_keeps_the_other_caret_in_its_word(
+    cx: &mut TestAppContext,
+) {
+    let win = two_views(cx, "no no").await;
+    set_caret(cx, &win, 1, 0, 4);
+    set_caret(cx, &win, 0, 0, 3);
+    keys_in(cx, &win, 0, "backspace backspace backspace");
+    assert_eq!(texts(cx, &win), ["no"]);
+    assert_eq!(caret_of(cx, &win, 1), (0, 1), "between the n and the o");
+    // Taken back from the other view, the words come in where the typing
+    // view's caret stands: it stays before them.
+    keys_in(cx, &win, 1, "ctrl-z");
+    assert_eq!(texts(cx, &win), ["no no"]);
+    assert_eq!(caret_of(cx, &win, 0), (0, 0));
+}
+
+#[gpui_kit::test]
+async fn a_doubled_letter_beside_the_other_caret_moves_it_only_when_typed_before_it(
+    cx: &mut TestAppContext,
+) {
+    let win = two_views(cx, "ab").await;
+    // Typed at the other caret's own place: that caret stays before it.
+    set_caret(cx, &win, 1, 0, 1);
+    set_caret(cx, &win, 0, 0, 1);
+    type_in(cx, &win, 0, "a");
+    assert_eq!(texts(cx, &win), ["aab"]);
+    assert_eq!(caret_of(cx, &win, 1), (0, 1));
+    // Typed before it: it moves on.
+    set_caret(cx, &win, 1, 0, 2);
+    set_caret(cx, &win, 0, 0, 0);
+    type_in(cx, &win, 0, "a");
+    assert_eq!(texts(cx, &win), ["aaab"]);
+    assert_eq!(caret_of(cx, &win, 1), (0, 3));
+    keys_in(cx, &win, 1, "ctrl-z");
+    assert_eq!(caret_of(cx, &win, 0), (0, 0));
+    keys_in(cx, &win, 0, "ctrl-y");
+    assert_eq!(texts(cx, &win), ["aaab"]);
+}
+
+#[gpui_kit::test]
+async fn a_split_and_a_join_above_the_other_caret_leave_it_on_its_text(cx: &mut TestAppContext) {
+    let win = two_views(cx, "no no\n\nno no").await;
+    set_caret(cx, &win, 1, 1, 4);
+    set_caret(cx, &win, 0, 0, 3);
+    keys_in(cx, &win, 0, "enter");
+    assert_eq!(texts(cx, &win), ["no ", "no", "no no"]);
+    assert_eq!(caret_of(cx, &win, 1), (2, 4));
+    // The other caret inside the split block, past the split point.
+    keys_in(cx, &win, 1, "ctrl-z");
+    assert_eq!(texts(cx, &win), ["no no", "no no"]);
+    set_caret(cx, &win, 1, 0, 4);
+    set_caret(cx, &win, 0, 0, 3);
+    keys_in(cx, &win, 0, "enter");
+    assert_eq!(caret_of(cx, &win, 1), (1, 1));
+    // Joined again with Backspace: the other caret keeps its letter.
+    keys_in(cx, &win, 0, "backspace");
+    assert_eq!(texts(cx, &win), ["no no", "no no"]);
+    assert_eq!(caret_of(cx, &win, 1), (0, 4));
+    // A join above a caret in a later block leaves it where it is.
+    set_caret(cx, &win, 1, 1, 2);
+    set_caret(cx, &win, 0, 1, 0);
+    keys_in(cx, &win, 0, "backspace");
+    assert_eq!(texts(cx, &win), ["no nono no"]);
+    assert_eq!(caret_of(cx, &win, 1), (0, 7));
+    // Split again from the other view: the caret at the join point stays
+    // before what comes in, at the end of the first block.
+    keys_in(cx, &win, 1, "ctrl-z");
+    assert_eq!(texts(cx, &win), ["no no", "no no"]);
+    assert_eq!(caret_of(cx, &win, 0), (0, 5));
 }

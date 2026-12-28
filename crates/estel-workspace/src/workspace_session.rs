@@ -48,6 +48,10 @@ pub enum SessionEvent {
         /// goes.
         origin: Option<EntityId>,
         kind: ChangeKind,
+        /// Where the edit began, as an offset into the change's text (see
+        /// `Change::place_of`), when that is known. Other views move their
+        /// places by it.
+        place: Option<usize>,
     },
 }
 
@@ -443,7 +447,10 @@ impl WorkspaceSession {
         stamp: Stamp,
         cx: &mut Context<Self>,
     ) -> Result<DocSelection, EditError> {
-        let after = self.put(doc, &edit, ChangeKind::Edited, stamp.origin, cx)?;
+        let place = edit
+            .change
+            .place_of(&[before.anchor, before.head, edit.anchor, edit.head]);
+        let after = self.put(doc, &edit, ChangeKind::Edited, stamp.origin, place, cx)?;
         let closes = intent == Intent::Typing && typed_space_after_word(&edit.change, &after);
         let live = self.store.ids().to_vec();
         self.history.record(
@@ -470,7 +477,9 @@ impl WorkspaceSession {
         origin: Option<EntityId>,
         cx: &mut Context<Self>,
     ) -> Result<DocSelection, EditError> {
-        self.put(doc, edit, ChangeKind::Rewritten, origin, cx)
+        // The text of a composition, rewritten as a whole: its place is not
+        // known here, and other views find it from the texts.
+        self.put(doc, edit, ChangeKind::Rewritten, origin, None, cx)
     }
 
     /// Puts a change in the history that is in the scene already: the commit
@@ -505,6 +514,7 @@ impl WorkspaceSession {
         edit: &Edit,
         kind: ChangeKind,
         origin: Option<EntityId>,
+        place: Option<usize>,
         cx: &mut Context<Self>,
     ) -> Result<DocSelection, EditError> {
         let open = self.store.get_mut(doc).ok_or(EditError::NotOpen)?;
@@ -522,6 +532,7 @@ impl WorkspaceSession {
             change: Rc::new(edit.change.clone()),
             origin,
             kind,
+            place,
         });
         cx.notify();
         Ok(after)
@@ -556,7 +567,8 @@ impl WorkspaceSession {
         let (seq, doc, selection) = (target.seq, target.doc, target.selection_before);
         // The newest operation comes out first.
         let operations: Vec<Change> = target.ops.iter().rev().cloned().collect();
-        if !self.run(doc, &operations, true, ChangeKind::Undone, origin, cx) {
+        let places: Vec<Option<usize>> = target.places.iter().rev().copied().collect();
+        if !self.run(doc, &operations, &places, ChangeKind::Undone, origin, cx) {
             return None;
         }
         self.history.mark_undone(seq);
@@ -573,23 +585,26 @@ impl WorkspaceSession {
         let target = self.history.redo_target(visible)?;
         let (seq, doc, selection) = (target.seq, target.doc, target.selection_after);
         let operations: Vec<Change> = target.ops.clone();
-        if !self.run(doc, &operations, false, ChangeKind::Redone, origin, cx) {
+        let places = target.places.clone();
+        if !self.run(doc, &operations, &places, ChangeKind::Redone, origin, cx) {
             return None;
         }
         self.history.mark_redone(seq);
         Some(selection)
     }
 
-    /// Applies the operations of one step, or none of them.
+    /// Applies the operations of one step, or none of them: taken back for
+    /// an undo, done again for a redo.
     fn run(
         &mut self,
         doc: DocId,
         operations: &[Change],
-        backwards: bool,
+        places: &[Option<usize>],
         kind: ChangeKind,
         origin: Option<EntityId>,
         cx: &mut Context<Self>,
     ) -> bool {
+        let backwards = kind == ChangeKind::Undone;
         let Some(open) = self.store.get_mut(doc) else {
             self.history.clear_doc(doc);
             return false;
@@ -623,7 +638,7 @@ impl WorkspaceSession {
             return false;
         }
         open.version += 1;
-        for operation in operations {
+        for (index, operation) in operations.iter().enumerate() {
             // Told as a change that was applied.
             let change = if backwards {
                 Change {
@@ -639,6 +654,7 @@ impl WorkspaceSession {
                 change: Rc::new(change),
                 origin,
                 kind,
+                place: places.get(index).copied().flatten(),
             });
         }
         cx.notify();
