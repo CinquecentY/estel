@@ -496,6 +496,21 @@ async fn the_focus_ring_shows_after_keys_and_not_after_a_click(cx: &mut TestAppC
     assert!(rect_of(cx, &win, "tree-ring").is_none(), "a press hides it");
     press(cx, &win, "home");
     assert!(rect_of(cx, &win, "tree-ring").is_some());
+    // A press on the tree's empty space below the rows hides it too.
+    let body = rect_of(cx, &win, "dock-body").unwrap();
+    with(cx, &win, |window, cx| {
+        window.drag(
+            point(px(body.x + 100.0), px(body.y + body.height - 20.0)),
+            point(px(body.x + 100.0), px(body.y + body.height - 20.0)),
+            cx,
+        )
+    });
+    assert!(
+        rect_of(cx, &win, "tree-ring").is_none(),
+        "a press on empty space"
+    );
+    press(cx, &win, "home");
+    assert!(rect_of(cx, &win, "tree-ring").is_some());
     // Back from the filter with Esc.
     click(cx, &win, row(&scene("s3")));
     press(cx, &win, "/");

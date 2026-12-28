@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use estel_assets::icons::{self, Weight};
 use estel_workspace::outline::Scope;
@@ -124,10 +125,11 @@ pub struct TreeView {
     /// The row of each scene that has one, for telling whether a change
     /// renamed it.
     scene_rows: HashMap<String, usize>,
-    /// The rows must be built again before the next frame.
-    stale: bool,
-    /// Which reading order the rows were built from.
-    outline_key: (usize, usize),
+    /// What the rows must show now, and what they were built for: a key
+    /// taken afresh whenever the session, the reading order, the folds or
+    /// the filter change, never the same twice.
+    revision: u64,
+    built: Option<u64>,
     /// The keyboard moved the focus row last, so its ring shows; a press
     /// of the pointer hides it.
     ring: bool,
@@ -152,8 +154,8 @@ impl TreeView {
             entries: Rc::default(),
             sizes: Rc::default(),
             scene_rows: HashMap::new(),
-            stale: true,
-            outline_key: (0, 0),
+            revision: next_revision(),
+            built: None,
             ring: false,
             focus_before_filter: None,
             reveal: false,
@@ -183,6 +185,12 @@ impl TreeView {
             .iter()
             .position(|entry| *entry == Entry::Row(index))
     }
+}
+
+/// A key no earlier call gave.
+fn next_revision() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 /// The element id of a row.
@@ -266,7 +274,7 @@ impl MainWindow {
         self.tree.rows = Rc::new(rows);
         self.tree.entries = Rc::new(entries);
         self.tree.sizes = Rc::new(sizes);
-        self.tree.stale = false;
+        self.tree.built = Some(self.tree.revision);
     }
 
     /// The keyboard brought the focus into the tree: its focus row shows
@@ -278,7 +286,7 @@ impl MainWindow {
     /// The rows show something that changed: they are built again before
     /// the next frame.
     pub(crate) fn tree_changed(&mut self) {
-        self.tree.stale = true;
+        self.tree.revision = next_revision();
     }
 
     /// A scene changed: when its label is no longer the one its row shows,
@@ -297,7 +305,7 @@ impl MainWindow {
         };
         let label = session.row_label(&Scope::Scene(id));
         if self.tree.rows.get(at).map(|row| &row.label) != label.as_ref() {
-            self.tree.stale = true;
+            self.tree_changed();
         }
     }
 
@@ -305,12 +313,7 @@ impl MainWindow {
     /// what they show changed, the focus row of rows that went, and the
     /// active row into view when it changed.
     fn refresh_tree(&mut self, window: &Window, cx: &App) {
-        let outline_key = {
-            let items = self.session.read(cx).outline().items();
-            (items.as_ptr() as usize, items.len())
-        };
-        if self.tree.stale || self.tree.outline_key != outline_key {
-            self.tree.outline_key = outline_key;
+        if self.tree.built != Some(self.tree.revision) {
             self.rebuild_tree(cx);
         }
         if self.dock_focus.is_focused(window) && self.tree.model.focus().is_none() {
@@ -380,6 +383,16 @@ impl MainWindow {
                 .flex_1()
                 .min_h_0()
                 .w_full()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        // A press anywhere in the tree hides the ring.
+                        if this.tree.ring {
+                            this.tree.ring = false;
+                            cx.notify();
+                        }
+                    }),
+                )
                 .on_action(cx.listener(|this, _: &TreeUp, window, cx| {
                     this.tree_key(window, cx, |tree, rows, _| tree.step(rows, -1))
                 }))
@@ -902,3 +915,6 @@ impl MainWindow {
         element.test_support().into_any_element()
     }
 }
+
+#[cfg(test)]
+mod tests;

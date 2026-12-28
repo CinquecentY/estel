@@ -430,7 +430,12 @@ impl MainWindow {
         .detach();
     }
 
-    fn open_chosen(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_chosen(
+        &mut self,
+        folder: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match open_project_folder(&folder) {
             Ok(session) => {
                 self.overlays.controller.close_floating();
@@ -450,6 +455,9 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) {
         let parts = crate::page_parts(session, self.style, window, cx);
+        // A new project gets a tree of its own, as a new window does.
+        let folds = parts.session.read(cx).folds().to_vec();
+        self.tree = crate::tree::TreeView::new(folds);
         self.session = parts.session;
         self.prose = parts.prose;
         self.panes = parts.panes;
