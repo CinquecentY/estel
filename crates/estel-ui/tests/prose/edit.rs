@@ -637,11 +637,12 @@ fn a_close_writes_the_changes_and_the_refusal_is_forgotten_after_a_good_save() {
     std::fs::create_dir(&path).unwrap();
     assert!(!close(&page), "refused again after a good save in between");
     assert!(close(&page));
-    // With the way clear the close writes the text and goes.
+    // The close went ahead: the project is closed and nothing writes to it
+    // any more, even with the way clear.
     std::fs::remove_dir(&path).unwrap();
-    assert!(close(&page), "the save in the close succeeds now");
-    assert_eq!(
-        super::page::without_stamp(std::fs::read_to_string(&path).unwrap()),
-        "More Again One.\n"
+    close(&page);
+    assert!(
+        !path.exists(),
+        "nothing is written after the project closed"
     );
 }
