@@ -47,9 +47,18 @@ pub struct ContainerEntry {
     pub scenes: Vec<String>,
 }
 
+/// One place in the reading order's shape.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Item {
+    Container { id: String, children: Vec<Item> },
+    Scene(String),
+}
+
 /// The reading order's levels and numbers.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Outline {
+    /// The reading order's shape, as the manifest lists it.
+    items: Vec<Item>,
     containers: HashMap<String, ContainerEntry>,
     /// A scene's place among the scenes directly in its container.
     scene_numbers: HashMap<String, usize>,
@@ -60,18 +69,25 @@ impl Outline {
     pub fn of(manifest: &Manifest) -> Self {
         let mut outline = Self::default();
         let mut counters: HashMap<(String, bool), usize> = HashMap::new();
-        outline.walk(&manifest.manuscript, &mut counters);
+        outline.items = outline.walk(&manifest.manuscript, &mut counters).1;
         outline
     }
 
+    /// The reading order's shape.
+    pub fn items(&self) -> &[Item] {
+        &self.items
+    }
+
     /// Numbers the scenes directly in `nodes` and every container among
-    /// them; returns every scene inside them in reading order.
+    /// them; returns every scene inside them in reading order, and their
+    /// shape.
     fn walk(
         &mut self,
         nodes: &[Node],
         counters: &mut HashMap<(String, bool), usize>,
-    ) -> Vec<String> {
+    ) -> (Vec<String>, Vec<Item>) {
         let mut all = Vec::new();
+        let mut items = Vec::new();
         let mut scene_number = 0;
         for node in nodes {
             match node {
@@ -79,6 +95,7 @@ impl Outline {
                     scene_number += 1;
                     self.scene_numbers.insert(scene.id.clone(), scene_number);
                     all.push(scene.id.clone());
+                    items.push(Item::Scene(scene.id.clone()));
                 }
                 Node::Container(container) => {
                     let roman = container
@@ -95,8 +112,12 @@ impl Outline {
                     let count = counters.entry((word.clone(), roman)).or_default();
                     *count += 1;
                     let number = *count;
-                    let scenes = self.walk(&container.children, counters);
+                    let (scenes, children) = self.walk(&container.children, counters);
                     all.extend(scenes.iter().cloned());
+                    items.push(Item::Container {
+                        id: container.id.clone(),
+                        children,
+                    });
                     self.containers.insert(
                         container.id.clone(),
                         ContainerEntry {
@@ -110,7 +131,7 @@ impl Outline {
                 }
             }
         }
-        all
+        (all, items)
     }
 
     pub fn container(&self, id: &str) -> Option<&ContainerEntry> {
@@ -131,8 +152,9 @@ impl Outline {
         }
     }
 
-    /// The label of `scope`. `scene_title` is the scene's own title, when
-    /// the scope is a scene and its file has one.
+    /// The label of `scope`. `scene_title` is the scene's title as the page
+    /// names it (the file's name when the file names none), when the scope
+    /// is a scene that is open.
     pub fn label(&self, scope: &Scope, scene_title: Option<&str>) -> String {
         match scope {
             Scope::Manuscript => FULL_MANUSCRIPT.to_owned(),

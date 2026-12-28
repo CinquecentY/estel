@@ -638,6 +638,7 @@ impl Workspace {
             panes,
             active_pane: self.active_pane,
             left_dock,
+            collapsed: Vec::new(),
         }
     }
 }

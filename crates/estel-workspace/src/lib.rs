@@ -10,6 +10,7 @@ pub mod outline;
 pub mod overlay;
 pub mod shell;
 pub mod tabs;
+pub mod tree;
 mod workspace_session;
 
 pub use autosave::{AUTOSAVE_DELAY, Autosave};

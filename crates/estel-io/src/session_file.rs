@@ -14,6 +14,10 @@ pub struct WorkspaceFile {
     /// of the file still counts.
     #[serde(deserialize_with = "lenient")]
     pub left_dock: LeftDock,
+    /// The ids of the containers folded in the Manuscript tree. A value
+    /// that cannot be read leaves every container open.
+    #[serde(deserialize_with = "lenient")]
+    pub collapsed: Vec<String>,
 }
 
 /// Whether the left dock is open and how wide the writer made it.
@@ -134,6 +138,7 @@ mod tests {
             }],
             active_pane: 0,
             left_dock,
+            collapsed: vec!["con_1".into()],
         }
     }
 
@@ -170,6 +175,22 @@ mod tests {
         assert!(text.contains("\"kind\": \"manuscript\""), "{text}");
         assert!(!text.contains("version"), "{text}");
         assert!(text.contains("\"left_dock\""), "{text}");
+        assert!(text.contains("\"collapsed\""), "{text}");
+    }
+
+    #[test]
+    fn folds_that_cannot_be_read_leave_everything_open_and_the_rest_still_counts() {
+        for folds in ["3", "\"con_1\"", "[1, 2]", "null", "{}"] {
+            let file = WorkspaceFile::parse(&format!(
+                r#"{{ "left_dock": {{ "open": false, "width": 200 }}, "collapsed": {folds} }}"#
+            ))
+            .unwrap();
+            assert!(file.collapsed.is_empty(), "{folds}");
+            assert!(!file.left_dock.open, "{folds}");
+        }
+        let file = WorkspaceFile::parse(r#"{ "collapsed": ["con_a", "con_b"] }"#).unwrap();
+        assert_eq!(file.collapsed, ["con_a", "con_b"]);
+        assert!(WorkspaceFile::parse("{}").unwrap().collapsed.is_empty());
     }
 
     #[test]

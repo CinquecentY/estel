@@ -68,8 +68,9 @@ fn each_scope_shows_its_scenes_in_reading_order_under_its_label() {
     );
     assert_eq!(label(Scope::Container("ch_2".into())), "Chapter 2");
     assert_eq!(label(Scope::Scene("s1".into())), "01. Inside the Vault");
-    // No title in the file: never its file name.
-    assert_eq!(label(Scope::Scene("s2".into())), "02. Untitled Scene");
+    // No title in the file: the file's name stands for it until the
+    // writer's first edited save writes one.
+    assert_eq!(label(Scope::Scene("s2".into())), "02. b");
     assert_eq!(label(Scope::Scene("s3".into())), "01. Gamma");
 }
 
@@ -237,4 +238,60 @@ fn a_damaged_session_file_that_cannot_be_put_aside_is_never_written_over() {
         std::fs::read(dir.path().join(".story/workspace.json")).unwrap(),
         damaged
     );
+}
+
+#[test]
+fn the_folds_are_written_with_the_session_and_come_back() {
+    let dir = two_chapters();
+    let mut session = open(dir.path());
+    assert!(session.folds().is_empty());
+    session.set_folds(vec!["ch_1".into(), "con_gone".into()]);
+    session
+        .write_workspace(
+            &Workspace::default(),
+            |_| PageState::default(),
+            &ShellState::default(),
+        )
+        .unwrap();
+    let text = std::fs::read_to_string(dir.path().join(".story/workspace.json")).unwrap();
+    // A container no longer in the reading order is not kept.
+    assert!(
+        text.contains("\"ch_1\"") && !text.contains("con_gone"),
+        "{text}"
+    );
+    session.release();
+    drop(session);
+    let session = open(dir.path());
+    assert_eq!(session.folds(), ["ch_1"]);
+}
+
+#[test]
+fn the_tree_rows_are_the_reading_order_with_an_untracked_file_last_in_its_chapter() {
+    use estel_workspace::tree::ManuscriptTree;
+    let dir = two_chapters();
+    write(dir.path(), "manuscript/One/zz new.md", "Found later.\n");
+    write(dir.path(), "manuscript/One/notes.txt", "not a scene\n");
+    write(dir.path(), "manuscript/One/cover.png", "not a scene\n");
+    let session = open(dir.path());
+    let rows =
+        ManuscriptTree::default().rows(session.outline().items(), |scope| session.row_label(scope));
+    let labels: Vec<_> = rows.iter().map(|row| row.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "Full Manuscript",
+            "Chapter 1: The Gate",
+            "01. Inside the Vault",
+            "02. b",
+            "03. zz new",
+            "Chapter 2",
+            "01. Gamma",
+        ]
+    );
+    assert!(
+        !labels
+            .iter()
+            .any(|label| label.contains(".story") || label.contains(".md"))
+    );
+    assert_eq!(rows[4].depth, 1);
 }

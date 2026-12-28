@@ -90,6 +90,9 @@ pub struct WorkspaceSession {
     /// `.story/workspace.json` could not be read and could not be put aside:
     /// it is left as it is and not written in this run.
     keep_session_file: bool,
+    /// The containers folded in the Manuscript tree, written with the
+    /// session file.
+    folds: Vec<String>,
 }
 
 /// Where a page was, in documents of this session: the scene at the top of
@@ -180,10 +183,11 @@ impl WorkspaceSession {
                 title: Some(project.manifest.title.clone()),
                 history: EditHistory::default(),
                 lock: Some(project.lock),
-                restored,
                 outline: Outline::of(&project.manifest),
                 scene_docs,
                 keep_session_file,
+                folds: restored.collapsed.clone(),
+                restored,
             },
             skipped,
         ))
@@ -265,18 +269,27 @@ impl WorkspaceSession {
         }
     }
 
-    /// The label `scope` is shown by: a scene by its number and the title
-    /// in its file.
+    /// The label `scope` is shown by: a scene by its number and its title,
+    /// which is the file's name without `.md` when the file names none.
     pub fn label_of(&self, scope: &Scope) -> String {
         let title = match scope {
             Scope::Scene(id) => self
                 .scene_docs
                 .get(id)
                 .and_then(|doc| self.store.get(*doc))
-                .and_then(|open| open.own_title()),
+                .map(|open| open.title()),
             _ => None,
         };
         self.outline.label(scope, title.as_deref())
+    }
+
+    /// The label of `scope`'s row in the Manuscript tree: none for a scene
+    /// that is not open.
+    pub fn row_label(&self, scope: &Scope) -> Option<String> {
+        match scope {
+            Scope::Scene(id) if !self.scene_docs.contains_key(id) => None,
+            _ => Some(self.label_of(scope)),
+        }
     }
 
     /// The tabs as they were when the project was last closed, with where
@@ -316,6 +329,17 @@ impl WorkspaceSession {
         shell
     }
 
+    /// The containers folded in the Manuscript tree.
+    pub fn folds(&self) -> &[String] {
+        &self.folds
+    }
+
+    /// Notes which containers are folded in the Manuscript tree; they are
+    /// written with the session file.
+    pub fn set_folds(&mut self, folds: Vec<String>) {
+        self.folds = folds;
+    }
+
     /// Writes `.story/workspace.json`: the panes and tabs of `workspace`,
     /// each tab's page as `page_of` gives it, and the left dock of `shell`.
     /// A session without a project writes nothing; one whose project was
@@ -333,7 +357,7 @@ impl WorkspaceSession {
             return Ok(());
         }
         let scene = |doc: DocId| self.store.get(doc)?.scene_id.clone();
-        let file = workspace.to_file(
+        let mut file = workspace.to_file(
             |tab| {
                 let page = page_of(tab);
                 let scroll = page.scroll.and_then(|(doc, offset)| {
@@ -356,6 +380,13 @@ impl WorkspaceSession {
                 width: f64::from(shell.left.size),
             },
         );
+        // A container no longer in the reading order is not kept.
+        file.collapsed = self
+            .folds
+            .iter()
+            .filter(|id| self.outline.holds(&Scope::Container((*id).clone())))
+            .cloned()
+            .collect();
         let path = folder
             .join(estel_io::project::STORY_DIR)
             .join("workspace.json");
