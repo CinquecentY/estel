@@ -524,8 +524,9 @@ impl Workspace {
 
     /// The panes of `file`, keeping only tabs whose scope `holds` says the
     /// project has; with each restored tab, the place and caret the file kept
-    /// for it. Lenient: a third pane is dropped, a pane left without tabs is
-    /// dropped, indexes are kept inside their pane, a second preview of a
+    /// for it. Lenient: a third pane is dropped, a second pane left without
+    /// tabs is dropped (an empty first pane beside a second with tabs stays),
+    /// indexes are kept inside their pane, a second preview of a
     /// pane is made permanent; with nothing left, the default.
     pub fn restore(
         file: &WorkspaceFile,
@@ -553,7 +554,11 @@ impl Workspace {
                 pane.tabs.push(Tab { id, scope, preview });
                 places.insert(id, (tab.scroll.clone(), tab.caret.clone()));
             }
+            if n == file.active_pane {
+                active_pane = workspace.panes.len();
+            }
             if pane.tabs.is_empty() {
+                workspace.panes.push(pane);
                 continue;
             }
             for at in &saved.recent {
@@ -573,12 +578,14 @@ impl Workspace {
             let id = pane.tabs[active].id;
             pane.recent.retain(|other| *other != id);
             pane.recent.insert(0, id);
-            if n == file.active_pane {
-                active_pane = workspace.panes.len();
-            }
             workspace.panes.push(pane);
         }
-        if workspace.panes.is_empty() {
+        // A second pane left without tabs goes; an empty first pane stays
+        // beside a second one that has tabs, as it was left.
+        if workspace.panes.len() == 2 && workspace.panes[1].is_empty() {
+            workspace.panes.pop();
+        }
+        if workspace.panes.iter().all(Pane::is_empty) {
             return (Self::default(), HashMap::new());
         }
         workspace.active_pane = active_pane.min(workspace.panes.len() - 1);

@@ -452,3 +452,20 @@ fn any_run_of_operations_keeps_the_rules() {
         }
     }
 }
+
+#[test]
+fn an_empty_first_pane_beside_a_second_with_tabs_comes_back_as_it_was() {
+    let mut workspace = with_scenes(&["a"]);
+    workspace.split();
+    workspace.close(0, 0);
+    let file = workspace.to_file(|_| (None, None), LeftDock::default());
+    let (restored, _) = Workspace::restore(&file, |_| true);
+    restored.check().unwrap();
+    assert_eq!(restored.panes().len(), 2);
+    assert!(restored.panes()[0].is_empty());
+    assert_eq!(scopes(&restored, 1), [scene("a")]);
+    assert_eq!(restored.active_pane(), workspace.active_pane());
+    // With the second pane's scene gone as well, the default.
+    let (restored, _) = Workspace::restore(&file, |_| false);
+    assert_eq!(restored, Workspace::default());
+}
