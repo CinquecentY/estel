@@ -372,6 +372,14 @@ async fn a_close_that_cannot_save_keeps_the_lock_until_the_window_really_closes(
     assert!(folder.path().join(".story/.lock").exists(), "still open");
     assert!(VisualTestContext::from_window(handle, cx).simulate_close());
     assert!(!folder.path().join(".story/.lock").exists());
+    // Once closed, nothing writes to the project any more, also when the
+    // way is clear again and the program quits.
+    std::fs::remove_dir(&path).expect("the folder");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(5));
+    cx.run_until_parked();
+    cx.quit();
+    assert!(!path.exists(), "no write after the project was closed");
 }
 
 async fn notice_for(cx: &mut TestAppContext, folder: &std::path::Path) -> Notice {

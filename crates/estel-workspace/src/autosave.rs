@@ -57,6 +57,9 @@ impl Autosave {
 
     fn fire(&mut self, cx: &mut Context<Self>) {
         self.pending = None;
+        if self.session.read(cx).is_released() {
+            return;
+        }
         if (self.busy)(cx) {
             self.restart(cx);
             return;

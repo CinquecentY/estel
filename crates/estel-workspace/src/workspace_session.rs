@@ -217,6 +217,12 @@ impl WorkspaceSession {
         Ok(())
     }
 
+    /// Whether this session's project was closed: its lock is let go of and
+    /// nothing may be written to it any more.
+    pub fn is_released(&self) -> bool {
+        self.folder.is_some() && self.lock.is_none()
+    }
+
     /// Lets go of the project's lock and removes its file. Nothing is
     /// written after this.
     pub fn release(&mut self) {

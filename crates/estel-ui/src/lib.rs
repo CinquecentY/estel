@@ -204,6 +204,9 @@ impl MainWindow {
     /// The program quits: what can be saved is saved, the page is written
     /// and the lock let go of.
     fn quit(&mut self, cx: &mut Context<Self>) {
+        if self.session.read(cx).is_released() {
+            return;
+        }
         self.save_changes(cx);
         self.write_page(cx);
         self.session.update(cx, |session, _| session.release());
