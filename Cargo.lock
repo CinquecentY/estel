@@ -1733,6 +1733,9 @@ checksum = "0b5343afd4a8365a643ac588dab4cf234a190c7f6c88c9f6dd6ffe00837661b7"
 [[package]]
 name = "estel-assets"
 version = "0.5.0"
+dependencies = [
+ "phosphor-svgs",
+]
 
 [[package]]
 name = "estel-core"
@@ -5288,6 +5291,12 @@ checksum = "c6fd9027e2d9319be6349febd1db4e8d02aa544921200c9b777720ac34a3aa89"
 dependencies = [
  "siphasher",
 ]
+
+[[package]]
+name = "phosphor-svgs"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0b4ff5cefbc24619b66df741d427a25497140594ff426df91b4798cd191382f"
 
 [[package]]
 name = "pico-args"

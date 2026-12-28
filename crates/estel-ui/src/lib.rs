@@ -4,6 +4,7 @@
 extern crate gpui_kit as gpui;
 
 mod actions;
+mod assets;
 mod options;
 pub mod prose;
 pub mod theme;
@@ -355,6 +356,7 @@ pub fn run() {
     }
     let session = open_scenes(&options);
     gpui_kit::application()
+        .with_assets(assets::EstelAssets)
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
             prepare_app(cx);
