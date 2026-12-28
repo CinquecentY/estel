@@ -598,3 +598,36 @@ fn a_new_block_made_by_a_conversion_never_takes_the_id_of_a_block_further_down()
     page.undo();
     assert_eq!(page.shown()[0], "p:\u{2014}");
 }
+
+#[test]
+fn a_single_quote_closed_after_a_letter_is_closed_before_a_later_dash() {
+    assert_eq!(
+        typed("'Stop' he said. 'Wait--'"),
+        "\u{2018}Stop\u{2019} he said. \u{2018}Wait\u{2014}\u{2019}"
+    );
+    // The quote closed after the letter, so none is open at the dash.
+    assert_eq!(
+        typed("'Stop' he said--'no'"),
+        "\u{2018}Stop\u{2019} he said\u{2014}\u{2018}no\u{2019}"
+    );
+}
+
+#[test]
+fn straight_quotes_already_in_the_text_count_before_a_quote_after_a_dash() {
+    let mut page = Page::paragraphs(&["\"Wait--"]);
+    page.key('"');
+    assert_eq!(page.text(), "\"Wait--\u{201D}");
+
+    let mut page = Page::paragraphs(&["'Wait--"]);
+    page.key('\'');
+    assert_eq!(page.text(), "'Wait--\u{2019}");
+
+    // A straight pair that is closed leaves nothing open.
+    let mut page = Page::paragraphs(&["\"Go\" and--"]);
+    page.key('"');
+    assert_eq!(page.text(), "\"Go\" and--\u{201C}");
+
+    let mut page = Page::paragraphs(&["'Go' and--"]);
+    page.key('\'');
+    assert_eq!(page.text(), "'Go' and--\u{2018}");
+}

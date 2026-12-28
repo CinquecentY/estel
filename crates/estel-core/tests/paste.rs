@@ -661,3 +661,13 @@ fn a_pasted_quote_after_a_dash_reads_the_paragraph_it_lands_in() {
         "\u{2018}I don\u{2019}t\u{2014}\u{2019} and more"
     );
 }
+
+#[test]
+fn a_pasted_curly_quote_counts_before_a_pasted_quote_after_a_dash() {
+    assert_eq!(tidy("\u{201C}Wait--\""), ["p:\u{201C}Wait\u{2014}\u{201D}"]);
+    assert_eq!(tidy("\u{2018}Wait--'"), ["p:\u{2018}Wait\u{2014}\u{2019}"]);
+    assert_eq!(
+        tidy("\u{201C}Go\u{201D} and--\"now\""),
+        ["p:\u{201C}Go\u{201D} and\u{2014}\u{201C}now\u{201D}"]
+    );
+}

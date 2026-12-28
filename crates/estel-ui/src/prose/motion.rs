@@ -532,6 +532,22 @@ mod tests {
     }
 
     #[test]
+    fn the_lines_close_over_95_ms_from_the_drop() {
+        let start = Instant::now();
+        let mut motions = PinMotions::default();
+        motions.begin_lift(WHOLE, start, false);
+        // Lifted until the whole note is back at 100 ms.
+        assert_eq!(motions.lift_scale(at(start, 100)), WHOLE);
+        // Half way through a 95 ms ramp, not a longer one.
+        let middle = 1.0 - ease_out().sample(47.0 / 95.0);
+        let scale = motions.lift_scale(at(start, 147));
+        assert!((scale - middle).abs() < 1e-4, "{scale} against {middle}");
+        assert!(motions.sliding(at(start, 194)));
+        assert!(!motions.sliding(at(start, 195)));
+        assert_eq!(motions.lift_scale(at(start, 195)), 0.0);
+    }
+
+    #[test]
     fn opening_never_moves_backwards_before_the_peak() {
         let start = Instant::now();
         let motion = PinMotion::opening(Pose::closed(), start, CORNER);

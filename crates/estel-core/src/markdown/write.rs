@@ -538,7 +538,10 @@ pub(crate) fn list(items: &[Block], check: bool, defined: &Defined) -> String {
         };
         let labels = defined.labels(item.rev() != 0);
         let item = &*tidy(item);
-        let depth = usize::from(depth).min(content_columns.len());
+        // The depth the item has, and the one it is written at: no deeper
+        // than one below the item above it.
+        let own_depth = usize::from(depth);
+        let depth = own_depth.min(content_columns.len());
         if depth == 0
             && kinds
                 .first()
@@ -581,7 +584,7 @@ pub(crate) fn list(items: &[Block], check: bool, defined: &Defined) -> String {
                 .and_then(|parent| signs.get(parent).copied());
             signs.resize(depth, '-');
             signs.push(
-                sign_of_list(&items[at..], depth, ordered)
+                sign_of_list(&items[at..], own_depth, ordered)
                     .unwrap_or(around.unwrap_or(if ordered { '.' } else { '-' })),
             );
         }
@@ -618,9 +621,10 @@ pub(crate) fn list(items: &[Block], check: bool, defined: &Defined) -> String {
     lines.join("\n")
 }
 
-/// The sign of the list at `depth` whose first item is the first of `items`:
-/// the sign of the first of its items that has one. The list ends at an item
-/// less deep and, at the top, at an item of the other kind.
+/// The sign of the list whose first item is the first of `items`, at that
+/// item's own `depth`: the sign of the first of its items that has one. The
+/// list ends at an item less deep and, at the top, at an item of the other
+/// kind.
 fn sign_of_list(items: &[Block], depth: usize, ordered: bool) -> Option<char> {
     for (at, item) in items.iter().enumerate() {
         let BlockKind::ListItem {

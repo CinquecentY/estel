@@ -196,7 +196,7 @@ impl Block {
 
     /// The block with `sign` as the sign its list is written with (see
     /// [`Self::list_sign`]).
-    pub fn with_list_sign(mut self, sign: Option<char>) -> Self {
+    pub(crate) fn with_list_sign(mut self, sign: Option<char>) -> Self {
         self.sign = sign;
         self
     }
@@ -394,13 +394,18 @@ impl Block {
     }
 
     /// Changes what the block is. Takes a new revision unless it is that already.
-    /// A block that stops being a list item forgets the sign of its list.
+    /// A block that stops being a list item, or turns between bullet and
+    /// numbered, forgets the sign of its list.
     pub fn set_kind(&mut self, kind: BlockKind) {
         if self.kind != kind {
-            self.kind = kind;
-            if !matches!(kind, BlockKind::ListItem { .. }) {
+            let ordered = |kind| match kind {
+                BlockKind::ListItem { ordered, .. } => Some(ordered),
+                _ => None,
+            };
+            if ordered(kind).is_none() || ordered(kind) != ordered(self.kind) {
                 self.sign = None;
             }
+            self.kind = kind;
             let kept = std::mem::take(&mut self.escaped);
             self.escaped = self.valid_escapes(kept);
             self.rev = fresh_revision();

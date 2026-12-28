@@ -1756,3 +1756,73 @@ fn an_item_that_leaves_its_list_forgets_the_sign() {
     assert_eq!(block.list_sign(), None);
     assert_eq!(save(vec![block]), "- a\n");
 }
+
+#[test]
+fn a_new_bullet_list_before_lists_of_other_signs_is_written_with_a_hyphen() {
+    let mut blocks = SceneDoc::parse("1) b\n\n* c\n").unwrap().blocks;
+    blocks.insert(0, bullet(10, 0, 0, "a"));
+    assert_eq!(save_twice(blocks), "- a\n\n1) b\n\n* c\n");
+}
+
+#[test]
+fn a_bullet_toggled_inside_a_nested_numbered_list_never_mixes_the_signs() {
+    let file = "1. a\n   1) b\n   2) c\n2. d\n";
+    for toggled in [1, 2] {
+        let mut blocks = SceneDoc::parse(file).unwrap().blocks;
+        blocks[toggled].set_kind(BlockKind::ListItem {
+            ordered: false,
+            index: 0,
+            depth: 1,
+        });
+        let written = save_twice(blocks);
+        for mixed in ["1* ", "1- ", "2* ", "2- ", ".) ", ")) "] {
+            assert!(!written.contains(mixed), "{written:?}");
+        }
+        for word in ['a', 'b', 'c', 'd'] {
+            assert_eq!(count(&written, word), 1, "{written:?}");
+        }
+    }
+}
+
+#[test]
+fn an_item_flipped_between_bullet_and_numbered_has_no_sign() {
+    let mut bullet = SceneDoc::parse("* a\n").unwrap().blocks.remove(0);
+    bullet.set_kind(BlockKind::ListItem {
+        ordered: true,
+        index: 1,
+        depth: 0,
+    });
+    assert_eq!(bullet.list_sign(), None);
+    assert_eq!(save(vec![bullet]), "1. a\n");
+
+    let mut numbered = SceneDoc::parse("1) a\n").unwrap().blocks.remove(0);
+    numbered.set_kind(BlockKind::ListItem {
+        ordered: false,
+        index: 0,
+        depth: 0,
+    });
+    assert_eq!(numbered.list_sign(), None);
+    assert_eq!(save(vec![numbered.clone()]), "- a\n");
+    // Flipped back, it is an item an edit made.
+    numbered.set_kind(BlockKind::ListItem {
+        ordered: true,
+        index: 1,
+        depth: 0,
+    });
+    assert_eq!(numbered.list_sign(), None);
+    assert_eq!(save(vec![numbered]), "1. a\n");
+}
+
+#[test]
+fn a_nested_numbered_list_keeps_its_sign_when_the_item_above_it_is_deleted() {
+    let mut blocks = SceneDoc::parse("* a\n  1) b\n  2) c\n* d\n")
+        .unwrap()
+        .blocks;
+    blocks.remove(0);
+    let written = save_twice(blocks);
+    assert_eq!(count(&written, ')'), 2, "{written:?}");
+    assert!(!written.contains('.'), "{written:?}");
+    for word in ['b', 'c', 'd'] {
+        assert_eq!(count(&written, word), 1, "{written:?}");
+    }
+}
