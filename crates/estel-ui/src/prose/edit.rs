@@ -344,6 +344,18 @@ impl ProseView {
             cx.notify();
             return;
         }
+        self.undo_step(cx);
+    }
+
+    /// Undoes the latest step of the scenes the page shows at once, wherever
+    /// it is, and shows its place. What a link that offers Undo does.
+    pub fn undo_now(&mut self, cx: &mut Context<Self>) {
+        self.begin_action(cx);
+        self.undo_step(cx);
+    }
+
+    fn undo_step(&mut self, cx: &mut Context<Self>) {
+        let visible = self.visible_docs();
         let origin = cx.entity_id();
         let done = self
             .session

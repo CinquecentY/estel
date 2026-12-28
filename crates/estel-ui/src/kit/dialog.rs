@@ -50,6 +50,18 @@ pub fn dialog_opacity(since: Duration, reduced: bool) -> f32 {
     ease_out().sample((since.as_secs_f32() / FADE_IN.as_secs_f32()).min(1.0))
 }
 
+/// The dialog's surface and its border.
+pub const SURFACE: Token = Token::BgElevated;
+pub const SURFACE_BORDER: Token = Token::BorderStrong;
+
+/// A button's fill, how much of it shows, and its ink.
+pub fn button_tokens(kind: ButtonKind) -> (Token, f32, Token) {
+    match kind {
+        ButtonKind::Secondary => (Token::TextPrimary, SECONDARY_FILL, Token::TextPrimary),
+        ButtonKind::Primary => (Token::AccentStrong, 1.0, Token::OnAccent),
+    }
+}
+
 /// A button's look.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ButtonKind {
@@ -72,19 +84,9 @@ pub fn button(
 ) -> impl IntoElement {
     let colour = |token| theme.color(token).rgba();
     let focused = focus.is_focused(window);
-    let (fill, ink) = match kind {
-        ButtonKind::Secondary => (
-            tinted(
-                theme.color(Token::TextPrimary).rgba().into(),
-                SECONDARY_FILL,
-            ),
-            colour(Token::TextPrimary),
-        ),
-        ButtonKind::Primary => (
-            theme.color(Token::AccentStrong).rgba().into(),
-            colour(Token::OnAccent),
-        ),
-    };
+    let (fill_token, share, ink_token) = button_tokens(kind);
+    let fill = tinted(theme.color(fill_token).rgba().into(), share);
+    let ink = colour(ink_token);
     let pressed = colour(Token::BgActive);
     div()
         .id(id)
@@ -184,9 +186,9 @@ impl RenderOnce for AlertDialog {
             .pt(px(PADDING_TOP))
             .px(px(PADDING_X))
             .pb(px(PADDING_BOTTOM))
-            .bg(colour(Token::BgElevated))
+            .bg(colour(SURFACE))
             .border(px(BORDER))
-            .border_color(colour(Token::BorderStrong))
+            .border_color(colour(SURFACE_BORDER))
             .rounded(px(RADIUS))
             .shadow(overlay_shadow(&theme))
             .font_family(crate::UI_FONT)
@@ -267,6 +269,33 @@ impl RenderOnce for AlertDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_dialog_is_elevated_with_a_strong_border_and_its_primary_button_on_the_accent() {
+        use crate::theme::ThemeName;
+        assert_eq!(SURFACE, Token::BgElevated);
+        assert_eq!(SURFACE_BORDER, Token::BorderStrong);
+        assert_eq!(
+            button_tokens(ButtonKind::Primary),
+            (Token::AccentStrong, 1.0, Token::OnAccent)
+        );
+        assert_eq!(
+            button_tokens(ButtonKind::Secondary),
+            (Token::TextPrimary, SECONDARY_FILL, Token::TextPrimary)
+        );
+        for name in [
+            ThemeName::SlateDark,
+            ThemeName::WarmLight,
+            ThemeName::SepiaDark,
+        ] {
+            let theme = Theme::new(name);
+            assert_ne!(
+                theme.color(Token::AccentStrong),
+                theme.color(Token::OnAccent)
+            );
+            assert_ne!(theme.color(SURFACE), theme.color(SURFACE_BORDER));
+        }
+    }
 
     #[test]
     fn a_dialog_fades_in_place_over_120_ms_and_at_once_with_reduced_motion() {

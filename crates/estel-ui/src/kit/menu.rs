@@ -25,6 +25,8 @@ use gpui_kit::{
     px, svg,
 };
 
+use estel_workspace::overlay::Layer;
+
 use crate::prose::layout::MONO_FONT;
 use crate::prose::motion::ease_out;
 use crate::theme::{ActiveTheme, Theme, Token, TokenValue};
@@ -56,9 +58,6 @@ pub const DRIFT: f32 = 4.0;
 /// How long a menu opened by the pointer takes to appear and to go.
 pub const FADE_IN: Duration = Duration::from_millis(120);
 pub const FADE_OUT: Duration = Duration::from_millis(80);
-/// Where a menu draws among the window's floating things: above the page
-/// and the docks, under the toast and dialogs.
-pub const PRIORITY: usize = 200;
 
 /// What a chosen row does.
 pub type MenuAction = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -201,6 +200,16 @@ pub fn menu_pose(
     }
 }
 
+/// The tokens of a row: its background (none unless it is highlighted, by
+/// the pointer or a key) and its shortcut's ink.
+pub fn row_tokens(highlighted: bool) -> (Option<Token>, Token) {
+    if highlighted {
+        (Some(Token::BgActive), Token::TextSecondary)
+    } else {
+        (None, Token::TextMuted)
+    }
+}
+
 /// The height of a menu with these entries.
 pub fn menu_height(entries: &[MenuEntry]) -> f32 {
     let rows: f32 = entries
@@ -290,8 +299,17 @@ pub fn overlay_shadow(theme: &Theme) -> Vec<BoxShadow> {
     }
 }
 
+/// What a menu is: its spoken name, its rows and its width.
+pub struct MenuSpec {
+    pub name: SharedString,
+    pub entries: Vec<MenuEntry>,
+    pub width: f32,
+}
+
 /// An open menu.
 pub struct MenuView {
+    /// What the menu is called aloud.
+    name: SharedString,
     entries: Vec<MenuEntry>,
     width: f32,
     placed: Placed,
@@ -311,14 +329,18 @@ impl MenuView {
     /// key its first row is highlighted and it has no motion; `reduced`
     /// takes the motion away too.
     pub fn new(
-        entries: Vec<MenuEntry>,
+        menu: MenuSpec,
         anchor: Area,
-        width: f32,
         by_key: bool,
         reduced: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let MenuSpec {
+            name,
+            entries,
+            width,
+        } = menu;
         let viewport = window.viewport_size();
         let placed = place_menu(
             anchor,
@@ -327,6 +349,7 @@ impl MenuView {
         );
         let highlighted = by_key.then(|| step(&entries, None, false)).flatten();
         Self {
+            name,
             entries,
             width,
             placed,
@@ -421,11 +444,7 @@ impl MenuView {
     ) -> gpui_kit::AnyElement {
         let colour = |token| theme.color(token).rgba();
         let lit = self.highlighted == Some(index);
-        let shortcut_token = if lit {
-            Token::TextSecondary
-        } else {
-            Token::TextMuted
-        };
+        let (row_token, shortcut_token) = row_tokens(lit);
         div()
             .id(("menu-row", index))
             .role(Role::MenuItem)
@@ -438,7 +457,7 @@ impl MenuView {
             .gap(px(ROW_GAP))
             .px(px(ROW_PADDING_X))
             .rounded(px(ROW_RADIUS))
-            .when(lit, |row| row.bg(colour(Token::BgActive)))
+            .when_some(row_token, |row, token| row.bg(colour(token)))
             .text_color(colour(Token::TextPrimary))
             .whitespace_nowrap()
             .children(item.icon.map(|name| {
@@ -507,6 +526,7 @@ impl Render for MenuView {
         let surface = div()
             .id("menu")
             .role(Role::Menu)
+            .aria_label(self.name.clone())
             .key_context(CONTEXT)
             .w(px(self.width))
             .p(px(PADDING))
@@ -524,11 +544,17 @@ impl Render for MenuView {
             .test_support()
             .track_focus(&self.focus)
             .when(!closing, |menu| {
-                menu.on_mouse_down_out(cx.listener(|this, _, window, cx| {
-                    // The press that closes the menu is the menu's.
-                    window.prevent_default();
-                    this.close(None, cx);
-                }))
+                menu.on_mouse_down_out(cx.listener(
+                    |this, event: &gpui_kit::MouseDownEvent, window, cx| {
+                        // The press that closes the menu is the menu's, except
+                        // a right press, which may open another menu where it
+                        // lands.
+                        if event.button != MouseButton::Right {
+                            window.prevent_default();
+                        }
+                        this.close(None, cx);
+                    },
+                ))
                 .on_action(cx.listener(|this, _: &MenuNext, _, cx| {
                     let next = step(&this.entries, this.highlighted, false);
                     this.highlight(next, cx);
@@ -580,31 +606,8 @@ impl Render for MenuView {
             positioner.occlude()
         };
         deferred(positioner.child(surface))
-            .with_priority(PRIORITY)
+            .with_priority(Layer::Transient.priority())
             .into_any_element()
-    }
-}
-
-/// Whether a trigger's menu is open, for a trigger that keeps the pressed
-/// look (`--bg-active`) while it is.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct MenuTrigger {
-    open: bool,
-}
-
-impl MenuTrigger {
-    pub fn set_open(&mut self, open: bool) {
-        self.open = open;
-    }
-
-    pub fn is_open(&self) -> bool {
-        self.open
-    }
-
-    /// The background token of the trigger: `--bg-active` while its menu is
-    /// open or it is pressed, none otherwise.
-    pub fn background(&self, pressed: bool) -> Option<Token> {
-        (self.open || pressed).then_some(Token::BgActive)
     }
 }
 
@@ -766,6 +769,30 @@ mod tests {
     }
 
     #[test]
+    fn a_highlighted_row_is_bg_active_with_its_shortcut_in_the_secondary_ink() {
+        use crate::theme::ThemeName;
+        assert_eq!(
+            row_tokens(true),
+            (Some(Token::BgActive), Token::TextSecondary)
+        );
+        assert_eq!(row_tokens(false), (None, Token::TextMuted));
+        for name in [
+            ThemeName::SlateDark,
+            ThemeName::WarmLight,
+            ThemeName::SepiaDark,
+        ] {
+            let theme = Theme::new(name);
+            // The row stands out from the menu, and its shortcut from the muted
+            // shortcuts of the others.
+            assert_ne!(theme.color(Token::BgActive), theme.color(Token::BgOverlay));
+            assert_ne!(
+                theme.color(Token::TextSecondary),
+                theme.color(Token::TextMuted)
+            );
+        }
+    }
+
+    #[test]
     fn floating_surfaces_take_the_overlay_shadow_of_each_theme_and_nothing_else_has_one() {
         use crate::theme::ThemeName;
         for name in [
@@ -798,16 +825,5 @@ mod tests {
         for source in [include_str!("toast.rs"), include_str!("dialog.rs")] {
             assert!(source.contains(".shadow(overlay_shadow("));
         }
-    }
-
-    #[test]
-    fn a_trigger_keeps_the_pressed_look_while_its_menu_is_open() {
-        let mut trigger = MenuTrigger::default();
-        assert_eq!(trigger.background(false), None);
-        assert_eq!(trigger.background(true), Some(Token::BgActive));
-        trigger.set_open(true);
-        assert_eq!(trigger.background(false), Some(Token::BgActive));
-        trigger.set_open(false);
-        assert!(!trigger.is_open());
     }
 }

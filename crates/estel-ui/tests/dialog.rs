@@ -234,3 +234,22 @@ async fn a_cancelled_choice_leaves_the_dialog_as_it_was(cx: &mut TestAppContext)
     );
     assert!(is_open(cx, opened.handle));
 }
+
+#[gpui_kit::test]
+async fn a_second_press_while_the_folder_dialog_is_open_asks_nothing_more(cx: &mut TestAppContext) {
+    let opened = open(cx, not_found(Path::new("nowhere"))).await;
+    click(cx, opened.handle, "dialog-primary");
+    click(cx, opened.handle, "dialog-primary");
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| None);
+    cx.run_until_parked();
+    assert!(
+        !cx.did_prompt_for_paths(),
+        "only one folder dialog was asked for"
+    );
+    // Once it is answered, the button asks again.
+    click(cx, opened.handle, "dialog-primary");
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| None);
+    cx.run_until_parked();
+}

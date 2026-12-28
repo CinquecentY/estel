@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 
 use crate::kit::dialog::{AlertDialog, DialogFocus};
-use crate::kit::menu::{Area, MenuEntry, MenuEvent, MenuItem, MenuView};
+use crate::kit::menu::{Area, MenuEntry, MenuEvent, MenuItem, MenuSpec, MenuView};
 use crate::kit::toast::{ToastContent, ToastEvent, ToastLink, ToastSlot};
 use crate::notice::Notice;
 use crate::prose::pin_menu::{PageEvent, PinTarget};
@@ -40,6 +40,10 @@ pub struct Overlays {
     pub toast: Entity<ToastSlot>,
     /// The toast showing is the one after a paste.
     paste_toast: bool,
+    /// Where the focus was before `F6` gave it to the toast.
+    pub(crate) toast_return: Option<FocusHandle>,
+    /// The system's folder dialog is open for `Choose Another…`.
+    choosing: bool,
     pub dialog: DialogFocus,
     dialog_opened: Instant,
     reduced: bool,
@@ -52,9 +56,15 @@ impl Overlays {
         let toast_events = cx.subscribe_in(
             &toast,
             window,
-            |this: &mut MainWindow, _, event, window, cx| {
-                let ToastEvent::LeaveFocus = event;
-                this.focus_page(window, cx);
+            |this: &mut MainWindow, _, event, window, cx| match event {
+                // The focus goes back to where it was before the toast took
+                // it: the page, with its caret, when nothing else had it.
+                ToastEvent::LeaveFocus | ToastEvent::Followed => {
+                    match this.overlays.toast_return.take() {
+                        Some(focus) => window.focus(&focus, cx),
+                        None => this.focus_page(window, cx),
+                    }
+                }
             },
         );
         gpui_kit::base::apply_system_reduce_motion(cx);
@@ -64,6 +74,8 @@ impl Overlays {
             fading: None,
             toast,
             paste_toast: false,
+            toast_return: None,
+            choosing: false,
             dialog: DialogFocus::new(cx),
             dialog_opened: Instant::now(),
             reduced: cx.reduce_motion(),
@@ -127,10 +139,11 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) {
         let focused = window.focused(cx);
+        let from_floating = self.overlays.controller.floating().is_some();
         let Ok((id, replaced)) =
             self.overlays
                 .controller
-                .open_transient(Transient::Menu, false, focused)
+                .open_transient(Transient::Menu, from_floating, focused)
         else {
             return;
         };
@@ -176,8 +189,14 @@ impl MainWindow {
         ];
         gpui_kit::base::apply_system_reduce_motion(cx);
         let reduced = cx.reduce_motion();
-        let view = cx
-            .new(|cx| MenuView::new(entries, anchor, PIN_MENU_WIDTH, by_key, reduced, window, cx));
+        let view = cx.new(|cx| {
+            let menu = MenuSpec {
+                name: shown::MARKER_MENU.into(),
+                entries,
+                width: PIN_MENU_WIDTH,
+            };
+            MenuView::new(menu, anchor, by_key, reduced, window, cx)
+        });
         let events = cx.subscribe_in(&view, window, move |this, menu, event, window, cx| {
             this.on_menu_event(id, menu.clone(), *event, window, cx);
         });
@@ -253,7 +272,7 @@ impl MainWindow {
         let undo = {
             let prose = self.prose.clone();
             Rc::new(move |_: &mut Window, cx: &mut gpui_kit::App| {
-                prose.update(cx, |page, cx| page.undo(cx));
+                prose.update(cx, |page, cx| page.undo_now(cx));
             })
         };
         let content = ToastContent {
@@ -275,6 +294,32 @@ impl MainWindow {
             .update(cx, |toast, cx| toast.show(content, window, cx));
         self.overlays.paste_toast = true;
         cx.notify();
+    }
+
+    /// Puts the toast at the bottom right of a window `width` wide, above
+    /// the status bar's place.
+    pub(crate) fn place_toast(&mut self, width: f32, cx: &mut gpui_kit::App) {
+        let status = self.layout.status_bar;
+        self.overlays.toast.update(cx, |toast, _| {
+            toast.set_corner(
+                width - crate::kit::toast::RIGHT,
+                status.y - crate::kit::toast::ABOVE_STATUS,
+            );
+        });
+    }
+
+    /// `root` with what floats over it, from the bottom up: the menu (and
+    /// one that still fades), the toast, the dialog.
+    pub(crate) fn with_overlays(
+        &self,
+        root: gpui_kit::Div,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Div {
+        use gpui_kit::ParentElement;
+        root.children(self.overlays.menu.as_ref().map(|menu| menu.view.clone()))
+            .children(self.overlays.fading.as_ref().map(|menu| menu.view.clone()))
+            .child(self.overlays.toast.clone())
+            .children(self.dialog(self.layout.title_bar.height, cx))
     }
 
     /// The toast's first link, while a toast is up: one more stop of `F6`.
@@ -329,6 +374,11 @@ impl MainWindow {
     /// in this window; a chosen folder that does not open shows its own
     /// texts; a cancelled choice leaves the dialog as it was.
     fn choose_another(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // One folder dialog at a time.
+        if self.overlays.choosing {
+            return;
+        }
+        self.overlays.choosing = true;
         let chosen = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -337,7 +387,9 @@ impl MainWindow {
         });
         let handle = window.window_handle();
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = chosen.await else {
+            let answer = chosen.await;
+            let _ = this.update(cx, |main, _| main.overlays.choosing = false);
+            let Ok(Ok(Some(paths))) = answer else {
                 return;
             };
             let Some(folder) = paths.into_iter().next() else {

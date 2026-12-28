@@ -1,9 +1,7 @@
 //! What floats over a window, decided in one place: at most one transient
-//! surface (a menu, a popover, a dropdown, a hover card) and at most one
-//! floating window; nothing floating opens from another floating surface;
-//! each press of `Esc` takes exactly one step, in a fixed order; and the
-//! layers stack in a fixed order. It draws nothing and holds the focus to
-//! give back when a surface closes.
+//! surface, nothing floating opened from a floating surface, where the focus
+//! goes back when a transient surface closes, and the layer each kind of
+//! surface draws in. It draws nothing.
 
 use gpui_kit::FocusHandle;
 
@@ -11,19 +9,16 @@ use gpui_kit::FocusHandle;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Transient {
     Menu,
-    Popover,
-    Dropdown,
-    HoverCard,
 }
 
-/// A surface that stays until it is closed: a dialog or a floating window.
+/// A surface that stays until it is closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Floating {
     Dialog,
-    Window,
 }
 
-/// The layers of a window, from the bottom up, with their stacking value.
+/// The layers of a window, from the bottom up, with their stacking value: a
+/// higher layer covers a lower one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Layer {
     /// Docked panes and docks.
@@ -41,36 +36,16 @@ pub enum Layer {
 }
 
 impl Layer {
-    /// The stacking value: a higher layer covers a lower one.
+    /// The stacking value of the layer.
     pub fn z(self) -> u32 {
         self as u32
     }
-}
 
-/// What one press of `Esc` does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EscStep {
-    /// A marker being edited collapses.
-    CollapseMarker,
-    /// The open menu or popover closes.
-    CloseTransient,
-    /// The open dialog or floating window cancels.
-    CloseFloating,
-    /// The focused toast gives the focus back.
-    LeaveToast,
-    /// The selection collapses to its head.
-    CollapseSelection,
-    /// Nothing to do.
-    Nothing,
-}
-
-/// What the page and the window know when `Esc` is pressed, besides what
-/// floats.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct EscContext {
-    pub marker_editing: bool,
-    pub toast_focused: bool,
-    pub has_selection: bool,
+    /// The paint order a surface of the layer is drawn with, among the
+    /// window's deferred surfaces.
+    pub fn priority(self) -> usize {
+        self.z() as usize * 10
+    }
 }
 
 /// A transient surface could not open because it was asked for from a
@@ -136,8 +111,8 @@ impl OverlayController {
         None
     }
 
-    /// Opens a dialog or floating window. A transient surface closes first
-    /// (its number is returned), so nothing floats on another.
+    /// Opens a dialog. A transient surface closes first (its number is
+    /// returned), so nothing floats on another.
     pub fn open_floating(&mut self, kind: Floating) -> Option<u64> {
         let closed = self.transient.take().map(|(_, id)| id);
         self.give_back = None;
@@ -148,34 +123,6 @@ impl OverlayController {
     pub fn close_floating(&mut self) {
         self.floating = None;
     }
-
-    /// The one step a press of `Esc` takes: a marker being edited first,
-    /// then a transient surface, then a floating window, then a focused
-    /// toast, then the selection.
-    pub fn escape_step(&self, context: EscContext) -> EscStep {
-        if context.marker_editing {
-            EscStep::CollapseMarker
-        } else if self.transient.is_some() {
-            EscStep::CloseTransient
-        } else if self.floating.is_some() {
-            EscStep::CloseFloating
-        } else if context.toast_focused {
-            EscStep::LeaveToast
-        } else if context.has_selection {
-            EscStep::CollapseSelection
-        } else {
-            EscStep::Nothing
-        }
-    }
-
-    /// The layer a surface draws in.
-    pub fn layer_of_transient(_: Transient) -> Layer {
-        Layer::Transient
-    }
-
-    pub fn layer_of_floating(_: Floating) -> Layer {
-        Layer::Floating
-    }
 }
 
 #[cfg(test)]
@@ -185,24 +132,21 @@ mod tests {
     #[test]
     fn opening_a_transient_surface_closes_the_one_before() {
         let mut overlays = OverlayController::new();
-        let kinds = [
-            Transient::Menu,
-            Transient::Popover,
-            Transient::Dropdown,
-            Transient::HoverCard,
-        ];
-        for first in kinds {
-            for second in kinds {
-                let (a, closed) = overlays.open_transient(first, false, None).unwrap();
-                let _ = closed;
-                let (b, closed) = overlays.open_transient(second, false, None).unwrap();
-                assert_eq!(closed, Some(a));
-                assert_eq!(overlays.transient(), Some((second, b)));
-                assert!(overlays.close_transient(a).is_none());
-                overlays.close_transient(b);
-                assert_eq!(overlays.transient(), None);
-            }
-        }
+        let (a, closed) = overlays
+            .open_transient(Transient::Menu, false, None)
+            .unwrap();
+        assert_eq!(closed, None);
+        let (b, closed) = overlays
+            .open_transient(Transient::Menu, false, None)
+            .unwrap();
+        assert_eq!(closed, Some(a));
+        assert_eq!(overlays.transient(), Some((Transient::Menu, b)));
+        assert!(
+            overlays.close_transient(a).is_none(),
+            "a closed one stays closed"
+        );
+        overlays.close_transient(b);
+        assert_eq!(overlays.transient(), None);
     }
 
     #[test]
@@ -210,57 +154,27 @@ mod tests {
         let mut overlays = OverlayController::new();
         overlays.open_floating(Floating::Dialog);
         assert_eq!(
-            overlays.open_transient(Transient::Menu, true, None),
+            overlays.open_transient(Transient::Menu, overlays.floating().is_some(), None),
             Err(Nested)
         );
         assert_eq!(overlays.transient(), None);
-    }
-
-    #[test]
-    fn a_floating_window_closes_the_transient_surface_first() {
-        let mut overlays = OverlayController::new();
-        let (menu, _) = overlays
-            .open_transient(Transient::Menu, false, None)
-            .unwrap();
-        assert_eq!(overlays.open_floating(Floating::Window), Some(menu));
-        assert_eq!(overlays.transient(), None);
-        assert_eq!(overlays.floating(), Some(Floating::Window));
-    }
-
-    #[test]
-    fn each_escape_takes_exactly_one_step_in_the_fixed_order() {
-        let mut overlays = OverlayController::new();
-        let all = EscContext {
-            marker_editing: true,
-            toast_focused: true,
-            has_selection: true,
-        };
-        overlays.open_floating(Floating::Dialog);
-        let (menu, _) = overlays
-            .open_transient(Transient::Menu, false, None)
-            .unwrap();
-        assert_eq!(overlays.escape_step(all), EscStep::CollapseMarker);
-        let no_marker = EscContext {
-            marker_editing: false,
-            ..all
-        };
-        assert_eq!(overlays.escape_step(no_marker), EscStep::CloseTransient);
-        overlays.close_transient(menu);
-        assert_eq!(overlays.escape_step(no_marker), EscStep::CloseFloating);
         overlays.close_floating();
-        assert_eq!(overlays.escape_step(no_marker), EscStep::LeaveToast);
-        let selection_only = EscContext {
-            toast_focused: false,
-            ..no_marker
-        };
-        assert_eq!(
-            overlays.escape_step(selection_only),
-            EscStep::CollapseSelection
+        assert!(
+            overlays
+                .open_transient(Transient::Menu, overlays.floating().is_some(), None)
+                .is_ok()
         );
-        assert_eq!(
-            overlays.escape_step(EscContext::default()),
-            EscStep::Nothing
-        );
+    }
+
+    #[test]
+    fn a_dialog_closes_the_transient_surface_first() {
+        let mut overlays = OverlayController::new();
+        let (menu, _) = overlays
+            .open_transient(Transient::Menu, false, None)
+            .unwrap();
+        assert_eq!(overlays.open_floating(Floating::Dialog), Some(menu));
+        assert_eq!(overlays.transient(), None);
+        assert_eq!(overlays.floating(), Some(Floating::Dialog));
     }
 
     #[test]
@@ -275,13 +189,7 @@ mod tests {
         ];
         let values: Vec<u32> = order.iter().map(|layer| layer.z()).collect();
         assert_eq!(values, [0, 10, 20, 30, 40, 50]);
-        assert_eq!(
-            OverlayController::layer_of_transient(Transient::Menu),
-            Layer::Transient
-        );
-        assert!(
-            OverlayController::layer_of_floating(Floating::Dialog)
-                > OverlayController::layer_of_transient(Transient::Menu)
-        );
+        let priorities: Vec<usize> = order.iter().map(|layer| layer.priority()).collect();
+        assert!(priorities.windows(2).all(|pair| pair[0] < pair[1]));
     }
 }

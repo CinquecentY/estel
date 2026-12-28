@@ -427,13 +427,7 @@ impl MainWindow {
         self.prose.update(cx, |prose, _| {
             prose.set_area(pane.x, pane.y, pane.width, pane.height);
         });
-        let status = self.layout.status_bar;
-        self.overlays.toast.update(cx, |toast, _| {
-            toast.set_corner(
-                width - kit::toast::RIGHT,
-                status.y - kit::toast::ABOVE_STATUS,
-            );
-        });
+        self.place_toast(width, cx);
     }
 
     /// Opens or closes the left dock, at once. When it closes with the
@@ -502,6 +496,10 @@ impl MainWindow {
             (None, false) => 0,
             (None, true) => count - 1,
         };
+        if self.toast_stop(cx).as_ref() == Some(&regions[next]) && current.is_some() {
+            // The focus goes back here when the toast is done with it.
+            self.overlays.toast_return = current.map(|at| regions[at].clone());
+        }
         window.focus(&regions[next], cx);
         cx.notify();
     }
@@ -582,14 +580,7 @@ impl Render for MainWindow {
         } else {
             root = root.child(div().id("window-content").flex_1().min_h_0().w_full());
         }
-        if let Some(menu) = &self.overlays.menu {
-            root = root.child(menu.view.clone());
-        }
-        if let Some(menu) = &self.overlays.fading {
-            root = root.child(menu.view.clone());
-        }
-        root = root.child(self.overlays.toast.clone());
-        root = root.children(self.dialog(self.layout.title_bar.height, cx));
+        root = self.with_overlays(root, cx);
         root = root.children(frame_counter(self, cx));
         kit::chrome::with_resize_bands(root, window)
     }

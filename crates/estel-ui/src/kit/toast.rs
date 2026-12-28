@@ -20,6 +20,8 @@ use gpui_kit::{
     TestSupportExt, Window, deferred, div, point, px,
 };
 
+use estel_workspace::overlay::Layer;
+
 use super::menu::overlay_shadow;
 use crate::prose::motion::ease_out;
 use crate::theme::{ActiveTheme, Token};
@@ -44,9 +46,6 @@ pub const STAY: Duration = Duration::from_millis(3500);
 pub const STAY_WITH_UNDO: Duration = Duration::from_millis(5000);
 /// At most this many links.
 pub const MAX_LINKS: usize = 2;
-/// Where it draws among the window's floating things: above menus, under
-/// dialogs.
-pub const PRIORITY: usize = 300;
 /// How often the clock is read while a toast is up.
 const TICK: Duration = Duration::from_millis(16);
 /// The slot's one id.
@@ -76,6 +75,8 @@ pub struct ToastContent {
 pub enum ToastEvent {
     /// `Esc` in the toast: the focus goes back.
     LeaveFocus,
+    /// A link was followed: the focus goes back.
+    Followed,
 }
 
 /// How the toast looks at a moment: opacity and how far below its place.
@@ -378,8 +379,13 @@ impl ToastSlot {
         else {
             return;
         };
-        self.dismiss(cx);
+        if !self.state.is_up() {
+            return;
+        }
+        // The link acts first; the toast goes only once it has.
         (link.action)(window, cx);
+        self.dismiss(cx);
+        cx.emit(ToastEvent::Followed);
     }
 
     fn focused_link(&self, window: &Window) -> Option<usize> {
@@ -483,7 +489,7 @@ impl Render for ToastSlot {
             )
             .child(surface),
         )
-        .with_priority(PRIORITY)
+        .with_priority(Layer::Toast.priority())
         .into_any_element()
     }
 }

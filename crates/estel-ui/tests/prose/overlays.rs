@@ -573,3 +573,189 @@ fn the_toast_is_32_px_high_at_the_bottom_right_above_the_status_bars_place() {
         "{bottom}"
     );
 }
+
+// What a review found.
+
+/// The first scene, short, and two long ones after it, so that the place of
+/// a paste in the first can be scrolled out of view.
+fn tall_files() -> Vec<(String, String)> {
+    let mut files = vec![("a.md".to_owned(), "Start.\n".to_owned())];
+    for scene in 1..3 {
+        let text: String = (0..40)
+            .map(|n| format!("Scene {scene} paragraph {n} has words enough for a few rows.\n\n"))
+            .collect();
+        files.push((format!("s{scene}.md"), text));
+    }
+    files
+}
+
+fn scroll_away(page: &mut Page) {
+    page.with_window(|window, cx| {
+        window.scroll(
+            "prose-editor",
+            gpui_kit::ScrollDelta::Pixels(point(px(0.0), px(-9000.0))),
+            cx,
+        );
+    });
+    page.frame();
+    assert!(super::caret::scroll_top(page) > 2000.0, "the page scrolled");
+}
+
+fn pasted_long_page() -> Page {
+    let mut page = open(&tall_files());
+    activate(&mut page);
+    key(&mut page, "end");
+    with_clipboard(&mut page, PASTED);
+    key(&mut page, "ctrl-v");
+    assert!(toast(&page).is_some());
+    page
+}
+
+#[test]
+fn the_toasts_undo_takes_the_paste_back_even_with_its_place_out_of_view() {
+    let mut page = pasted_long_page();
+    let before = "Start.\n".to_owned();
+    scroll_away(&mut page);
+    page.with_window(|window, cx| window.click(("toast-link", 1usize), cx));
+    page.cx.run_until_parked();
+    assert_eq!(text(&page), before);
+    assert!(
+        super::caret::scroll_top(&page) < 2000.0,
+        "the place of the paste is shown"
+    );
+}
+
+#[test]
+fn make_scene_breaks_works_with_the_pasted_lines_out_of_view() {
+    let mut page = pasted_long_page();
+    scroll_away(&mut page);
+    page.with_window(|window, cx| window.click(("toast-link", 0usize), cx));
+    page.cx.run_until_parked();
+    let breaks = kinds(&page)
+        .iter()
+        .filter(|kind| **kind == BlockKind::SceneDivider)
+        .count();
+    assert_eq!(breaks, 3);
+}
+
+#[test]
+fn after_a_link_followed_by_keyboard_the_focus_is_back_on_the_page_at_its_caret() {
+    let mut page = pasted_page();
+    key(&mut page, "f6 enter");
+    page.with_window(|window, cx| window.input("Z", cx));
+    page.cx.run_until_parked();
+    assert!(
+        block_texts(&page)
+            .iter()
+            .any(|text| text.ends_with("Seven.Z")),
+        "{:?}",
+        block_texts(&page)
+    );
+}
+
+#[test]
+fn a_fading_toast_takes_no_press() {
+    let mut page = pasted_page();
+    page.with_window(|window, cx| window.input("Q", cx));
+    page.cx.run_until_parked();
+    assert_eq!(
+        toast(&page).map(|(_, status)| status),
+        Some(ToastTransitionStatus::Ending)
+    );
+    let typed = text(&page);
+    page.with_window(|window, cx| window.click(("toast-link", 1usize), cx));
+    page.cx.run_until_parked();
+    assert_eq!(text(&page), typed, "a late Undo undid nothing");
+}
+
+fn menu_target_id(page: &Page) -> Option<u64> {
+    page.view.read_with(&page.cx, |window, _| {
+        window.overlays.controller.transient().map(|(_, id)| id)
+    })
+}
+
+/// A point on the pin `nth` of the page.
+fn nth_pin_point(page: &Page, nth: usize) -> (f32, f32) {
+    page.view.read_with(&page.cx, |window, cx| {
+        let prose = window.prose().read(cx);
+        let layouts = prose.cached_layouts();
+        let geometry = prose.rows().first().expect("a row");
+        let visual = layouts
+            .iter()
+            .flat_map(|layout| layout.rows.iter())
+            .find(|row| row.pins.len() > nth)
+            .expect("a row with the pins");
+        let pin = &visual.pins[nth];
+        (
+            geometry.x - visual.x + pin.x + 5.0,
+            geometry.y + geometry.height / 2.0,
+        )
+    })
+}
+
+#[test]
+fn a_right_click_on_another_pin_opens_its_menu_at_once() {
+    let mut page = with_text("One [TODO] two [RETCON] three.\n");
+    // The second pin first: its menu hangs to the right of it, clear of the
+    // first pin.
+    let first = nth_pin_point(&page, 1);
+    press(&mut page, first, MouseButton::Right);
+    let first_menu = menu_target_id(&page).expect("a menu");
+    let second = nth_pin_point(&page, 0);
+    press(&mut page, second, MouseButton::Right);
+    let second_menu = menu_target_id(&page).expect("the other pin's menu");
+    assert_ne!(first_menu, second_menu);
+    assert!(menu_open(&page));
+    // Its Delete Marker deletes the marker clicked last.
+    key(&mut page, "end enter");
+    assert_eq!(text(&page), "One  two [RETCON] three.\n");
+}
+
+#[test]
+fn a_right_click_on_plain_text_with_a_menu_open_only_closes_the_menu() {
+    let mut page = with_text(SCENE);
+    let before = ends(&page);
+    right_click_pin(&mut page);
+    press(&mut page, (30.0, 10.0), MouseButton::Right);
+    assert!(!menu_open(&page));
+    assert_eq!(ends(&page), before);
+}
+
+#[test]
+fn each_escape_takes_one_step_in_the_window_order() {
+    let mut page = with_text("ab [TODO: x] cd ef\n");
+    key(&mut page, "ctrl-end");
+    with_clipboard(&mut page, "G.\n***\nH.");
+    key(&mut page, "ctrl-v");
+    key(&mut page, "shift-left shift-left");
+    let selected = ends(&page);
+    assert_ne!(selected.anchor, selected.head);
+    // A focused toast gives the focus back; the selection stays.
+    key(&mut page, "f6 escape");
+    let on_page = page.view.read_with(&page.cx, |window, cx| {
+        window.prose().read(cx).focus_handle().clone()
+    });
+    assert!(page.with_window(|window, _| on_page.is_focused(window)));
+    assert_eq!(ends(&page), selected);
+    // An open menu closes and leaves the selection.
+    right_click_pin(&mut page);
+    assert!(menu_open(&page));
+    key(&mut page, "escape");
+    assert!(!menu_open(&page));
+    assert_eq!(ends(&page), selected);
+    // Then the selection collapses to its head.
+    key(&mut page, "escape");
+    let collapsed = ends(&page);
+    assert_eq!(collapsed.anchor, collapsed.head);
+    // A menu opened by key on a marker being edited takes the first Esc;
+    // the marker collapses on the next.
+    key(&mut page, "ctrl-home right right right right");
+    assert!(editing(&page).is_some());
+    key(&mut page, "shift-f10");
+    assert!(menu_open(&page));
+    key(&mut page, "escape");
+    assert!(!menu_open(&page));
+    assert!(editing(&page).is_some());
+    key(&mut page, "escape");
+    assert_eq!(editing(&page), None);
+}
