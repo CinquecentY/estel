@@ -523,14 +523,14 @@ fn a_second_page_carries_its_caret_through_what_the_first_page_does() {
     assert_eq!(read(&page).anchor.byte, 6);
     key(&mut page, "ctrl-y");
     assert_eq!(read(&page).anchor.byte, 8);
-    // Joining the second block into the first: the end in the gone block goes
-    // to the join point.
+    // Joining the second block into the first: the end in the gone block
+    // keeps its place in the text, now in the first block.
     key(&mut page, "ctrl-down");
     key(&mut page, "backspace");
     assert_eq!(blocks(&page, 0).len(), 1);
     let now = read(&page);
     assert_eq!(now.head.block, place_in(&page, 0, 0, 0).block);
-    assert_eq!(now.head.byte, "abFirst paragraph here.".len());
+    assert_eq!(now.head.byte, "abFirst paragraph here.".len() + 6);
     // The save state is one fact for both.
     let dirty = page.view.read_with(&page.cx, |window, cx| {
         let session = window.session().read(cx);
