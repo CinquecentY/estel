@@ -146,12 +146,13 @@ impl Rect {
 
 /// Where the window opens: `saved` (the last place, if any) on one of
 /// `displays` (the visible area of each present display); `primary` is the
-/// visible area of the primary display. The size is at least the minimum. A
-/// saved place goes onto the display it overlaps most, or onto the primary
-/// display when it overlaps none, and is moved to lie inside it; a window
-/// larger than the display keeps its size with its corner at the display's
-/// corner. Without a saved place the window is the first size, fitted to the
-/// primary display and centred on it.
+/// visible area of the primary display. A saved place goes onto the display
+/// it overlaps most, or onto the primary display when it overlaps none. Its
+/// size is cut to that display, then raised to the minimum, so the minimum
+/// wins on a display smaller than it; then it is moved to lie inside the
+/// display, with its corner at the display's corner when it is still larger.
+/// Without a saved place the window is the first size, fitted to the primary
+/// display and centred on it.
 pub fn place_on(saved: Option<&WindowPlace>, displays: &[Rect], primary: Rect) -> Rect {
     let Some(saved) = saved.filter(|place| place.is_real()) else {
         let width = FIRST_WIDTH.min(primary.width).max(MIN_WIDTH);
@@ -163,18 +164,23 @@ pub fn place_on(saved: Option<&WindowPlace>, displays: &[Rect], primary: Rect) -
             height,
         };
     };
-    let wanted = Rect {
+    let as_saved = Rect {
         x: saved.x,
         y: saved.y,
-        width: saved.width.max(MIN_WIDTH),
-        height: saved.height.max(MIN_HEIGHT),
+        width: saved.width,
+        height: saved.height,
     };
     let display = displays
         .iter()
-        .map(|display| (wanted.overlap(display), *display))
+        .map(|display| (as_saved.overlap(display), *display))
         .filter(|(overlap, _)| *overlap > 0.0)
         .max_by(|a, b| a.0.total_cmp(&b.0))
         .map_or(primary, |(_, display)| display);
+    let wanted = Rect {
+        width: saved.width.min(display.width).max(MIN_WIDTH),
+        height: saved.height.min(display.height).max(MIN_HEIGHT),
+        ..as_saved
+    };
     let fit = |start: f32, length: f32, area_start: f32, area_length: f32| {
         start.min(area_start + area_length - length).max(area_start)
     };
@@ -281,7 +287,7 @@ mod tests {
     }
 
     #[test]
-    fn a_window_larger_than_the_display_keeps_its_size_at_the_corner() {
+    fn on_a_display_smaller_than_the_minimum_the_minimum_wins_at_the_corner() {
         let small = Rect {
             x: 0.0,
             y: 0.0,
@@ -292,7 +298,27 @@ mod tests {
         let rect = place_on(Some(&saved), &[small], small);
         assert_eq!(
             (rect.x, rect.y, rect.width, rect.height),
-            (0.0, 0.0, 1024.0, 700.0)
+            (0.0, 0.0, 1024.0, 680.0)
+        );
+    }
+
+    #[test]
+    fn a_saved_window_larger_than_its_display_shrinks_to_fit_it() {
+        let saved = place(100.0, 100.0, 3000.0, 1800.0);
+        let rect = place_on(Some(&saved), &[SCREEN], SCREEN);
+        assert_eq!(
+            (rect.x, rect.y, rect.width, rect.height),
+            (0.0, 0.0, 1920.0, 1040.0)
+        );
+    }
+
+    #[test]
+    fn a_saved_window_as_large_as_its_display_keeps_its_size() {
+        let saved = place(0.0, 0.0, 1920.0, 1040.0);
+        let rect = place_on(Some(&saved), &[SCREEN], SCREEN);
+        assert_eq!(
+            (rect.x, rect.y, rect.width, rect.height),
+            (0.0, 0.0, 1920.0, 1040.0)
         );
     }
 
