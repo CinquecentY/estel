@@ -542,3 +542,34 @@ fn a_new_toast_takes_the_place_of_the_one_showing() {
     assert_eq!(line, "Pasted 2 words · Make 1 Scene Break · Undo");
     assert_eq!(status, ToastTransitionStatus::Starting);
 }
+
+#[test]
+fn the_toast_is_32_px_high_at_the_bottom_right_above_the_status_bars_place() {
+    let mut page = pasted_page();
+    let (toast, viewport) = page.with_window(|window, _| {
+        (
+            window.find(("toast", 1u64)).bounds(),
+            window.viewport_size(),
+        )
+    });
+    let corner = page.view.read_with(&page.cx, |window, cx| {
+        window.overlays.toast.read(cx).corner()
+    });
+    // At rest its corner is 20 px from the right edge and 12 px above the
+    // status bar, which has no height yet.
+    assert_eq!(
+        corner,
+        (
+            f32::from(viewport.width) - 20.0,
+            f32::from(viewport.height) - 12.0
+        )
+    );
+    assert_eq!(f32::from(toast.size.height), 32.0);
+    assert!((f32::from(toast.origin.x + toast.size.width) - corner.0).abs() < 0.5);
+    // While it rises it is up to 8 px below its place, never above it.
+    let bottom = f32::from(toast.origin.y + toast.size.height);
+    assert!(
+        bottom >= corner.1 - 0.5 && bottom <= corner.1 + 8.5,
+        "{bottom}"
+    );
+}

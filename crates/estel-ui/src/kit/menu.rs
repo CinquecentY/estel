@@ -766,6 +766,41 @@ mod tests {
     }
 
     #[test]
+    fn floating_surfaces_take_the_overlay_shadow_of_each_theme_and_nothing_else_has_one() {
+        use crate::theme::ThemeName;
+        for name in [
+            ThemeName::SlateDark,
+            ThemeName::WarmLight,
+            ThemeName::SepiaDark,
+        ] {
+            let theme = Theme::new(name);
+            let TokenValue::Shadow(token) = theme.get(Token::ShadowOverlay) else {
+                panic!("the overlay shadow is a shadow");
+            };
+            let shadow = overlay_shadow(&theme);
+            assert_eq!(shadow.len(), 1);
+            assert_eq!(shadow[0].blur_radius, px(token.blur));
+            assert_eq!(shadow[0].offset, point(px(token.x), px(token.y)));
+        }
+        // Only the menu, the toast and the dialog draw a shadow.
+        let sources = [
+            ("lib.rs", include_str!("../lib.rs")),
+            ("shell.rs", include_str!("../shell.rs")),
+            ("title_bar.rs", include_str!("../title_bar.rs")),
+            ("prose/view.rs", include_str!("../prose/view.rs")),
+            ("kit/tooltip.rs", include_str!("tooltip.rs")),
+            ("kit/chrome.rs", include_str!("chrome.rs")),
+            ("kit/resize_grip.rs", include_str!("resize_grip.rs")),
+        ];
+        for (name, source) in sources {
+            assert!(!source.contains(".shadow("), "{name} draws a shadow");
+        }
+        for source in [include_str!("toast.rs"), include_str!("dialog.rs")] {
+            assert!(source.contains(".shadow(overlay_shadow("));
+        }
+    }
+
+    #[test]
     fn a_trigger_keeps_the_pressed_look_while_its_menu_is_open() {
         let mut trigger = MenuTrigger::default();
         assert_eq!(trigger.background(false), None);

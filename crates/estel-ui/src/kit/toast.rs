@@ -299,6 +299,11 @@ impl ToastSlot {
         &self.state
     }
 
+    /// Where the toast's bottom right corner stands when it is at rest.
+    pub fn corner(&self) -> (f32, f32) {
+        self.corner
+    }
+
     /// Puts the toast's bottom right corner at `x`, `y` of the window.
     pub fn set_corner(&mut self, x: f32, y: f32) {
         self.corner = (x, y);
