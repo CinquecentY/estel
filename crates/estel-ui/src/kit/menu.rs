@@ -488,7 +488,8 @@ impl MenuView {
                     .child(keys)
             }))
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                let muted = matches!(this.entries.get(index), Some(MenuEntry::Item(item)) if item.muted);
+                let muted =
+                    matches!(this.entries.get(index), Some(MenuEntry::Item(item)) if item.muted);
                 if *hovered && !muted {
                     this.highlight(Some(index), cx);
                 }

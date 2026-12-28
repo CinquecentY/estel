@@ -32,20 +32,19 @@ fn colour(theme: ThemeName, token: Token) -> Hsla {
     Hsla::from(Theme::new(theme).color(token).rgba())
 }
 
-/// What the page painted, from the page's own top-left corner: the title
-/// bar above it and the rail and dock beside it are left out.
-/// Where the page's top is in device pixels, as the window laid it out.
-fn page_top(window: &mut gpui_kit::Window) -> f32 {
-    use gpui_kit::test::TestWindowExt;
-    let top = f32::from(window.find("prose-editor").bounds().origin.y);
-    let _ = PANE_TOP;
-    (top * window.scale_factor()).round()
+/// Where the page's top is in device pixels: the window lays its parts out
+/// on whole device pixels, and a half pixel rounds down.
+fn page_top(scale: f32) -> f32 {
+    (PANE_TOP * scale - 0.5).ceil()
 }
 
+/// What the page painted, from the page's own top-left corner: the title
+/// bar and the tab strip above it and the rail and dock beside it are left
+/// out.
 fn quads(page: &mut Page) -> Vec<Quad> {
     page.cx
         .update_window(page.handle, |_, window, _| {
-            let top = page_top(window);
+            let top = page_top(window.scale_factor());
             let left = PANE_LEFT * window.scale_factor();
             window
                 .painted_quads()
@@ -66,7 +65,7 @@ fn quads(page: &mut Page) -> Vec<Quad> {
 fn underlines(page: &mut Page) -> Vec<Underline> {
     page.cx
         .update_window(page.handle, |_, window, _| {
-            let top = page_top(window);
+            let top = page_top(window.scale_factor());
             let left = PANE_LEFT * window.scale_factor();
             window
                 .painted_underlines()

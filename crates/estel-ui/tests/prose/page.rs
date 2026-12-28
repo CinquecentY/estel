@@ -83,7 +83,8 @@ impl Page {
 
     pub fn open(files: &[(String, String)], theme: ThemeName, style: ParagraphStyle) -> Self {
         let folder = project_of(files);
-        let (session, skipped) = WorkspaceSession::open_project(folder.path()).expect("a project");
+        let (session, skipped) =
+            WorkspaceSession::open_project(folder.path()).expect("a project");
         assert!(skipped.is_empty(), "every file of the fixture is a scene");
         Self::with_session(folder, session, theme, style)
     }

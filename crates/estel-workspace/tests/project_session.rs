@@ -200,8 +200,12 @@ async fn a_missing_scene_stays_in_the_reading_order_through_edits_and_close(
     type_at_end(&session, doc, "!", cx);
     session.update(cx, |s, _| {
         assert!(s.save_dirty().is_empty());
-        s.write_page(PageState::default(), &ShellState::default())
-            .unwrap();
+        s.write_workspace(
+            &estel_workspace::tabs::Workspace::default(),
+            |_| PageState::default(),
+            &ShellState::default(),
+        )
+        .unwrap();
         s.release();
     });
     assert_eq!(
@@ -219,7 +223,13 @@ fn the_page_is_written_on_close_and_found_again_on_open() {
         scroll: Some((ids[1], 12.5)),
         caret: Some((ids[0], 2, 5)),
     };
-    session.write_page(page, &ShellState::default()).unwrap();
+    session
+        .write_workspace(
+            &estel_workspace::tabs::Workspace::default(),
+            |_| page,
+            &ShellState::default(),
+        )
+        .unwrap();
     session.release();
     drop(session);
     let text = std::fs::read_to_string(dir.path().join(".story/workspace.json")).unwrap();
@@ -227,7 +237,7 @@ fn the_page_is_written_on_close_and_found_again_on_open() {
     let (again, _) = WorkspaceSession::open_project(dir.path()).unwrap();
     let ids = again.store().ids().to_vec();
     assert_eq!(
-        again.restored_page(),
+        common::restored_page(&again),
         PageState {
             scroll: Some((ids[1], 12.5)),
             caret: Some((ids[0], 2, 5)),
@@ -240,8 +250,9 @@ fn a_tab_whose_scene_is_gone_is_skipped_and_the_rest_restored() {
     let (dir, mut session) = project(&[("a.md", "A.\n"), ("b.md", "B.\n")]);
     let ids = session.store().ids().to_vec();
     session
-        .write_page(
-            PageState {
+        .write_workspace(
+            &estel_workspace::tabs::Workspace::default(),
+            |_| PageState {
                 scroll: Some((ids[1], 40.0)),
                 caret: Some((ids[0], 1, 1)),
             },
@@ -252,7 +263,7 @@ fn a_tab_whose_scene_is_gone_is_skipped_and_the_rest_restored() {
     drop(session);
     std::fs::remove_file(chapter(dir.path()).join("b.md")).unwrap();
     let (again, _) = WorkspaceSession::open_project(dir.path()).unwrap();
-    let page = again.restored_page();
+    let page = common::restored_page(&again);
     assert_eq!(page.scroll, None, "the scene is gone");
     assert_eq!(page.caret, Some((again.store().ids()[0], 1, 1)));
 }
@@ -263,7 +274,7 @@ fn a_damaged_session_file_means_a_fresh_start_and_is_put_aside_as_it_is() {
     drop(session);
     write(dir.path(), ".story/workspace.json", "{ not json");
     let (again, _) = WorkspaceSession::open_project(dir.path()).unwrap();
-    assert_eq!(again.restored_page(), PageState::default());
+    assert_eq!(common::restored_page(&again), PageState::default());
     assert!(!dir.path().join(".story/workspace.json").exists());
     let corrupt = dir.path().join(".story/recovery/corrupt");
     let kept: Vec<_> = std::fs::read_dir(&corrupt).unwrap().collect();
@@ -334,9 +345,13 @@ async fn after_the_lock_is_let_go_no_way_of_saving_writes_anything(cx: &mut Test
         assert_eq!(s.save_dirty().len(), 2, "save_dirty");
         assert_eq!(s.save_all().len(), 2, "save_all");
         assert!(
-            s.write_page(PageState::default(), &ShellState::default())
-                .is_err(),
-            "write_page"
+            s.write_workspace(
+                &estel_workspace::tabs::Workspace::default(),
+                |_| PageState::default(),
+                &ShellState::default()
+            )
+            .is_err(),
+            "write_workspace"
         );
         assert!(s.is_dirty(ids[0]), "the text stays changed in the window");
     });
@@ -401,7 +416,13 @@ fn the_left_dock_is_written_on_close_and_found_again_on_open() {
     let mut shell = ShellState::default();
     shell.left.open = false;
     shell.left.size = 312.0;
-    session.write_page(PageState::default(), &shell).unwrap();
+    session
+        .write_workspace(
+            &estel_workspace::tabs::Workspace::default(),
+            |_| PageState::default(),
+            &shell,
+        )
+        .unwrap();
     drop(session);
     let text = std::fs::read_to_string(dir.path().join(".story/workspace.json")).unwrap();
     assert!(text.contains("\"left_dock\""), "{text}");

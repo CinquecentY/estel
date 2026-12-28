@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use estel_core::edit::{Point, Selection, splice};
-use estel_workspace::{DocId, DocSelection, Intent, Stamp, WorkspaceSession};
+use estel_workspace::{DocId, DocSelection, Intent, PageState, Stamp, WorkspaceSession};
 use gpui_kit::{Entity, TestAppContext};
 
 /// Every file under `root` but the lock, with its bytes.
@@ -86,4 +86,13 @@ pub fn type_at_end(
             .apply_edit(doc, edit, Intent::Atomic, before, stamp, cx)
             .expect("the edit applies");
     });
+}
+
+/// Where the page of the active tab was when the project was last closed.
+pub fn restored_page(session: &WorkspaceSession) -> PageState {
+    let (workspace, pages) = session.restored_tabs();
+    workspace
+        .active_tab()
+        .and_then(|tab| pages.get(&tab.id).copied())
+        .unwrap_or_default()
 }

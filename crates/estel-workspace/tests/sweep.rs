@@ -313,8 +313,12 @@ async fn generated_projects_keep_every_word_through_open_edit_save_and_reopen(
                 s.abandon();
             } else {
                 assert!(s.save_dirty().is_empty());
-                s.write_page(PageState::default(), &ShellState::default())
-                    .unwrap();
+                s.write_workspace(
+                    &estel_workspace::tabs::Workspace::default(),
+                    |_| PageState::default(),
+                    &ShellState::default(),
+                )
+                .unwrap();
                 s.release();
             }
         });

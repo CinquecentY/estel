@@ -176,7 +176,11 @@ fn run(place: &str, folder_link_for_a_file: bool, cx: &mut TestAppContext) -> Op
             }
             session.update(cx, |s, _| {
                 let _ = s.save_dirty();
-                let _ = s.write_page(PageState::default(), &ShellState::default());
+                let _ = s.write_workspace(
+                    &estel_workspace::tabs::Workspace::default(),
+                    |_| PageState::default(),
+                    &ShellState::default(),
+                );
                 s.release();
             });
             Outcome::Opened { scenes: docs.len() }
@@ -243,10 +247,14 @@ fn a_linked_session_file_is_neither_read_nor_written() {
         &dir.path().join(".story/workspace.json"),
     );
     let (mut session, _) = WorkspaceSession::open_project(dir.path()).unwrap();
-    assert_eq!(session.restored_page(), PageState::default());
+    assert_eq!(common::restored_page(&session), PageState::default());
     assert!(
         session
-            .write_page(PageState::default(), &ShellState::default())
+            .write_workspace(
+                &estel_workspace::tabs::Workspace::default(),
+                |_| PageState::default(),
+                &ShellState::default()
+            )
             .is_err()
     );
     session.release();

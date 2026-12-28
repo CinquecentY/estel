@@ -2,11 +2,7 @@
 //! last closed. The one project file that may fall back to defaults: a file
 //! that cannot be read means a fresh start, and nothing else changes.
 
-use std::path::Path;
-
 use serde::{Deserialize, Serialize};
-
-use crate::fs::{FileError, write_atomic};
 
 /// The whole session. Keys Estel does not know are ignored.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -92,15 +88,6 @@ pub struct Caret {
 pub const MANUSCRIPT: &str = "manuscript";
 
 impl WorkspaceFile {
-    /// Reads the file, or gives the defaults when it is missing or cannot
-    /// be read. The file is never changed here.
-    pub fn read_or_default(path: &Path) -> Self {
-        let Ok(text) = std::fs::read_to_string(path) else {
-            return Self::default();
-        };
-        Self::parse(&text).unwrap_or_default()
-    }
-
     /// Reads the text of a file; `None` when it is not a session.
     pub fn parse(text: &str) -> Option<Self> {
         serde_json::from_str(text).ok()
@@ -112,27 +99,28 @@ impl WorkspaceFile {
         text.push('\n');
         text
     }
+}
 
-    /// Writes the file in one atomic step.
-    pub fn write(&self, path: &Path) -> Result<(), FileError> {
-        write_atomic(path, &self.to_text())
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    /// The session in the file at `path`, or the defaults.
+    fn read(path: &Path) -> WorkspaceFile {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| WorkspaceFile::parse(&text))
+            .unwrap_or_default()
     }
 
-    /// The tab of the manuscript in the active pane, if there is one.
-    pub fn manuscript_tab(&self) -> Option<&Tab> {
-        self.panes
-            .get(self.active_pane)
-            .and_then(|pane| pane.tabs.iter().find(|tab| tab.kind == MANUSCRIPT))
-    }
-
-    /// A session of one pane that shows the manuscript, with the left dock
-    /// as `left_dock`.
-    pub fn of_manuscript(
+    /// One pane showing the manuscript.
+    fn of_manuscript(
         scroll: Option<Scroll>,
         caret: Option<Caret>,
         left_dock: LeftDock,
-    ) -> Self {
-        Self {
+    ) -> WorkspaceFile {
+        WorkspaceFile {
             panes: vec![Pane {
                 tabs: vec![Tab {
                     kind: MANUSCRIPT.to_owned(),
@@ -148,17 +136,20 @@ impl WorkspaceFile {
             left_dock,
         }
     }
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+    fn manuscript_tab(file: &WorkspaceFile) -> Option<&Tab> {
+        file.panes
+            .first()?
+            .tabs
+            .iter()
+            .find(|tab| tab.kind == MANUSCRIPT)
+    }
 
     #[test]
     fn a_session_reads_back_as_written() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("workspace.json");
-        let file = WorkspaceFile::of_manuscript(
+        let file = of_manuscript(
             Some(Scroll {
                 scene: "scn_1".into(),
                 offset: 120.5,
@@ -173,8 +164,8 @@ mod tests {
                 width: 300.0,
             },
         );
-        file.write(&path).unwrap();
-        assert_eq!(WorkspaceFile::read_or_default(&path), file);
+        std::fs::write(&path, file.to_text()).unwrap();
+        assert_eq!(read(&path), file);
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("\"kind\": \"manuscript\""), "{text}");
         assert!(!text.contains("version"), "{text}");
@@ -201,10 +192,10 @@ mod tests {
                 ),
             )
             .unwrap();
-            let file = WorkspaceFile::read_or_default(&path);
+            let file = read(&path);
             assert_eq!(file.left_dock, LeftDock::default(), "{dock}");
             assert_eq!(
-                file.manuscript_tab().unwrap().caret.as_ref().unwrap().head,
+                manuscript_tab(&file).unwrap().caret.as_ref().unwrap().head,
                 4
             );
         }
@@ -214,7 +205,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            WorkspaceFile::read_or_default(&path).left_dock,
+            read(&path).left_dock,
             LeftDock {
                 open: false,
                 width: 199.5
@@ -226,16 +217,10 @@ mod tests {
     fn a_missing_or_damaged_file_gives_the_defaults_and_stays_as_it_is() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("workspace.json");
-        assert_eq!(
-            WorkspaceFile::read_or_default(&path),
-            WorkspaceFile::default()
-        );
+        assert_eq!(read(&path), WorkspaceFile::default());
         for text in ["{ not json", "[1, 2]", "", "{\"panes\": 3}"] {
             std::fs::write(&path, text).unwrap();
-            assert_eq!(
-                WorkspaceFile::read_or_default(&path),
-                WorkspaceFile::default()
-            );
+            assert_eq!(read(&path), WorkspaceFile::default());
             assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
         }
     }
@@ -250,8 +235,8 @@ mod tests {
                  "left_dock": { "open": true, "width": 244 }, "mode": "draft" }"#,
         )
         .unwrap();
-        let file = WorkspaceFile::read_or_default(&path);
-        let tab = file.manuscript_tab().unwrap();
+        let file = read(&path);
+        let tab = manuscript_tab(&file).unwrap();
         assert_eq!(tab.scroll, None);
         assert_eq!(tab.caret, None);
         assert!(!tab.preview);

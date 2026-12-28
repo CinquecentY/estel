@@ -214,7 +214,7 @@ impl MainWindow {
     /// only when the window really closes lets go of the project's lock.
     fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
         let saved = self.save_changes(cx);
-        self.write_page(cx);
+        self.write_tabs(cx);
         let closes = saved || self.close_refused;
         if closes {
             self.save_place();
@@ -225,12 +225,6 @@ impl MainWindow {
         closes
     }
 
-    /// Writes the tabs and where each page is into the project's session
-    /// file.
-    fn write_page(&mut self, cx: &mut Context<Self>) {
-        self.write_tabs(cx);
-    }
-
     /// The program quits: what can be saved is saved, the page is written
     /// and the lock let go of.
     fn quit(&mut self, cx: &mut Context<Self>) {
@@ -238,7 +232,7 @@ impl MainWindow {
             return;
         }
         self.save_changes(cx);
-        self.write_page(cx);
+        self.write_tabs(cx);
         self.save_place();
         self.session.update(cx, |session, _| session.release());
     }

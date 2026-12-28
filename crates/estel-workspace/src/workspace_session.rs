@@ -306,16 +306,6 @@ impl WorkspaceSession {
         (workspace, pages)
     }
 
-    /// Where the page was in the active tab of the active pane, when the
-    /// project was last closed.
-    pub fn restored_page(&self) -> PageState {
-        let (workspace, pages) = self.restored_tabs();
-        workspace
-            .active_tab()
-            .and_then(|tab| pages.get(&tab.id).copied())
-            .unwrap_or_default()
-    }
-
     /// The shell as it was when the project was last closed: the left dock
     /// open or closed at its width, kept inside its limits. A new project
     /// gets the defaults.
@@ -370,12 +360,6 @@ impl WorkspaceSession {
             .join(estel_io::project::STORY_DIR)
             .join("workspace.json");
         self.store.write(&path, &file.to_text())
-    }
-
-    /// Writes `.story/workspace.json` with one pane showing the manuscript
-    /// at `page`.
-    pub fn write_page(&self, page: PageState, shell: &ShellState) -> Result<(), StoreError> {
-        self.write_workspace(&Workspace::default(), |_| page, shell)
     }
 
     /// Whether this session's project was closed: its lock is let go of and

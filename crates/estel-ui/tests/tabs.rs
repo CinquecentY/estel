@@ -1276,9 +1276,7 @@ async fn a_split_and_a_join_above_the_other_caret_leave_it_on_its_text(cx: &mut 
 }
 
 #[gpui_kit::test]
-async fn the_paragraph_style_reaches_every_tab_and_every_tab_opened_later(
-    cx: &mut TestAppContext,
-) {
+async fn the_paragraph_style_reaches_every_tab_and_every_tab_opened_later(cx: &mut TestAppContext) {
     use estel_ui::SetParagraphStyle;
     use estel_ui::prose::typography::ParagraphStyle;
     let win = open(cx, Some(&scene_tabs(&["s1", "s2"]))).await;
@@ -1286,7 +1284,10 @@ async fn the_paragraph_style_reaches_every_tab_and_every_tab_opened_later(
     draw(cx, &win);
     let styles = |cx: &mut TestAppContext| -> Vec<ParagraphStyle> {
         win.view.read_with(cx, |main, cx| {
-            main.panes.views().map(|(_, page)| page.read(cx).style()).collect()
+            main.panes
+                .views()
+                .map(|(_, page)| page.read(cx).style())
+                .collect()
         })
     };
     assert_eq!(styles(cx), [ParagraphStyle::BookIndent; 2]);
@@ -1310,7 +1311,8 @@ async fn the_paste_toast_goes_with_the_tab_it_speaks_of_and_its_links_edit_nothi
     focus_pane_page(cx, &win, 0);
     press(cx, &win, "end ctrl-v");
     let status = |cx: &mut TestAppContext| {
-        win.view.read_with(cx, |main, cx| main.overlays.toast.read(cx).state().status())
+        win.view
+            .read_with(cx, |main, cx| main.overlays.toast.read(cx).state().status())
     };
     assert!(status(cx).is_some_and(|s| s != ToastTransitionStatus::Ending));
     let pasted = text_of(cx, &win, "s2");
@@ -1354,7 +1356,13 @@ async fn the_tab_keys_and_f6_do_nothing_while_a_menu_is_open(cx: &mut TestAppCon
     let first = tab_id(cx, &win, 0, 0);
     with(cx, &win, |window, cx| window.click(tab_element(first), cx));
     with(cx, &win, |window, cx| window.click("split-pane", cx));
-    let state = |cx: &mut TestAppContext| (panes(cx, &win), win.view.read_with(cx, |m, _| m.panes.workspace.active_pane()));
+    let state = |cx: &mut TestAppContext| {
+        (
+            panes(cx, &win),
+            win.view
+                .read_with(cx, |m, _| m.panes.workspace.active_pane()),
+        )
+    };
     for menu in ["pin", "tab"] {
         for key in TAB_AND_REGION_KEYS {
             match menu {
@@ -1367,13 +1375,25 @@ async fn the_tab_keys_and_f6_do_nothing_while_a_menu_is_open(cx: &mut TestAppCon
                 }
                 _ => {
                     let id = tab_id(cx, &win, 0, 1);
-                    with(cx, &win, |window, cx| window.right_click(tab_element(id), cx));
+                    with(cx, &win, |window, cx| {
+                        window.right_click(tab_element(id), cx)
+                    });
                 }
             }
-            assert!(win.view.read_with(cx, |m, _| m.overlays.menu.is_some()), "{menu} menu");
+            assert!(
+                win.view.read_with(cx, |m, _| m.overlays.menu.is_some()),
+                "{menu} menu"
+            );
             let before = state(cx);
             let menu_focus = win.view.read_with(cx, |m, cx| {
-                m.overlays.menu.as_ref().unwrap().view.read(cx).focus_handle().clone()
+                m.overlays
+                    .menu
+                    .as_ref()
+                    .unwrap()
+                    .view
+                    .read(cx)
+                    .focus_handle()
+                    .clone()
             });
             press(cx, &win, key);
             assert_eq!(state(cx), before, "{key} with the {menu} menu open");
@@ -1403,7 +1423,9 @@ async fn the_tab_keys_and_f6_leave_the_focus_in_a_dialog(cx: &mut TestAppContext
         view,
     };
     draw(cx, &win);
-    let primary = win.view.read_with(cx, |m, _| m.overlays.dialog.primary.clone());
+    let primary = win
+        .view
+        .read_with(cx, |m, _| m.overlays.dialog.primary.clone());
     with(cx, &win, |window, cx| window.focus(&primary, cx));
     for key in TAB_AND_REGION_KEYS {
         press(cx, &win, key);
@@ -1422,7 +1444,15 @@ async fn muted_menu_rows_are_skipped_by_keys_and_the_pointer_and_told_as_disable
     press(cx, &win, "f6 f6");
     press(cx, &win, "shift-f10");
     let lit = |cx: &mut TestAppContext| {
-        win.view.read_with(cx, |m, cx| m.overlays.menu.as_ref().unwrap().view.read(cx).highlighted())
+        win.view.read_with(cx, |m, cx| {
+            m.overlays
+                .menu
+                .as_ref()
+                .unwrap()
+                .view
+                .read(cx)
+                .highlighted()
+        })
     };
     let rows = menu_rows(cx, &win);
     assert_eq!(rows[4], "Close Others (muted)");
@@ -1430,12 +1460,18 @@ async fn muted_menu_rows_are_skipped_by_keys_and_the_pointer_and_told_as_disable
     // The rows: Open in Other Pane 0, Move to Other Pane 1, separator 2,
     // Close 3, then the two muted ones.
     press(cx, &win, "end");
-    assert_eq!(lit(cx), Some(3), "End stops at the last row that can be chosen");
+    assert_eq!(
+        lit(cx),
+        Some(3),
+        "End stops at the last row that can be chosen"
+    );
     press(cx, &win, "down");
     assert_eq!(lit(cx), Some(0), "Down goes round past the muted rows");
     press(cx, &win, "up");
     assert_eq!(lit(cx), Some(3));
-    with(cx, &win, |window, cx| window.hover(("menu-row", 4usize), cx));
+    with(cx, &win, |window, cx| {
+        window.hover(("menu-row", 4usize), cx)
+    });
     assert_eq!(lit(cx), Some(3), "the pointer does not light a muted row");
     with(cx, &win, |window, _| {
         assert_eq!(window.find(("menu-row", 4usize)).disabled(), Some(true));
