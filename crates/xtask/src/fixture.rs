@@ -265,7 +265,14 @@ fn container(
     );
 }
 
-/// Every file of the project of `size`, in a fixed order.
+/// The manifest's first line, which marks a folder as one this generator
+/// wrote.
+fn title_line() -> String {
+    format!("title: {}", yaml(STORY_TITLE))
+}
+
+/// Every file of the project of `size`, in a fixed order, the manifest
+/// first.
 pub fn generate(size: &Size) -> Vec<File> {
     let mut generator = Generator {
         rng: Rng::new(SEED),
@@ -277,7 +284,7 @@ pub fn generate(size: &Size) -> Vec<File> {
         day: 1,
     };
     let mut files = Vec::new();
-    let mut manifest = format!("title: {}\nmanuscript:\n", yaml(STORY_TITLE));
+    let mut manifest = format!("{}\nmanuscript:\n", title_line());
     let mut arc_folders = Siblings::default();
     for (arc, &chapters) in size.chapters_per_arc.iter().enumerate() {
         let title = ARC_TITLES[arc % ARC_TITLES.len()];
@@ -307,10 +314,13 @@ pub fn generate(size: &Size) -> Vec<File> {
         }
     }
     manifest.push_str("chronology_order: []\n");
-    files.push(File {
-        path: ".story/manifest.yaml".to_owned(),
-        text: manifest,
-    });
+    files.insert(
+        0,
+        File {
+            path: ".story/manifest.yaml".to_owned(),
+            text: manifest,
+        },
+    );
     let mut templates = String::new();
     for (id, name, folder, colour) in TEMPLATES {
         let _ = write!(
@@ -326,18 +336,22 @@ pub fn generate(size: &Size) -> Vec<File> {
 }
 
 /// Writes the project of `size` into `out`, replacing what an earlier run
-/// wrote there. A folder that holds anything but an earlier project is left
-/// alone and the run fails.
+/// wrote there. Any other folder that is not empty, an Estel project among
+/// them, is left alone and the run fails.
+///
+/// The manifest is written first and removed last, so a run that stops
+/// halfway leaves a folder the next run still knows as its own.
 pub fn build(out: &Path, size: &Size) -> io::Result<Stats> {
-    if out.exists() {
-        let empty = std::fs::read_dir(out)?.next().is_none();
-        if !empty && !out.join(".story/manifest.yaml").is_file() {
+    if out.exists() && std::fs::read_dir(out)?.next().is_some() {
+        if !is_earlier_run(out) {
             return Err(io::Error::other(format!(
-                "{} holds files that are not a generated project; nothing was changed",
-                out.display()
+                "{} is not a story this command generated (its .story/manifest.yaml \
+                 does not start with `{}`); nothing was changed",
+                out.display(),
+                title_line()
             )));
         }
-        std::fs::remove_dir_all(out)?;
+        clear(out)?;
     }
     let files = generate(size);
     let mut stats = Stats {
@@ -345,9 +359,6 @@ pub fn build(out: &Path, size: &Size) -> io::Result<Stats> {
         chapters: size.chapters_per_arc.iter().sum(),
         ..Stats::default()
     };
-    for folder in EMPTY_FOLDERS.iter().chain(&[".story", "manuscript"]) {
-        std::fs::create_dir_all(out.join(folder))?;
-    }
     for file in &files {
         let path = out.join(&file.path);
         if let Some(parent) = path.parent() {
@@ -360,7 +371,43 @@ pub fn build(out: &Path, size: &Size) -> io::Result<Stats> {
             stats.scenes += 1;
         }
     }
+    for folder in EMPTY_FOLDERS {
+        std::fs::create_dir_all(out.join(folder))?;
+    }
     Ok(stats)
+}
+
+/// Whether `out` holds a manifest that starts with this generator's own
+/// title line.
+fn is_earlier_run(out: &Path) -> bool {
+    std::fs::read_to_string(out.join(".story/manifest.yaml"))
+        .is_ok_and(|text| text.split('\n').next() == Some(title_line().as_str()))
+}
+
+/// Removes everything in `out` but `.story/manifest.yaml`.
+fn clear(out: &Path) -> io::Result<()> {
+    for entry in std::fs::read_dir(out)? {
+        let entry = entry?;
+        if entry.file_name() == ".story" && entry.file_type()?.is_dir() {
+            for inner in std::fs::read_dir(entry.path())? {
+                let inner = inner?;
+                if inner.file_name() != "manifest.yaml" {
+                    remove(&inner)?;
+                }
+            }
+        } else {
+            remove(&entry)?;
+        }
+    }
+    Ok(())
+}
+
+fn remove(entry: &std::fs::DirEntry) -> io::Result<()> {
+    if entry.file_type()?.is_dir() {
+        std::fs::remove_dir_all(entry.path())
+    } else {
+        std::fs::remove_file(entry.path())
+    }
 }
 
 #[cfg(test)]

@@ -127,6 +127,91 @@ fn a_folder_that_holds_other_files_is_left_alone() {
 }
 
 #[test]
+fn a_folder_shaped_like_a_real_project_is_refused_and_left_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("My Novel");
+    std::fs::create_dir_all(out.join(".story")).unwrap();
+    std::fs::create_dir_all(out.join("manuscript/Chapter")).unwrap();
+    std::fs::create_dir_all(out.join("notes")).unwrap();
+    std::fs::write(
+        out.join(".story/manifest.yaml"),
+        "title: My Novel\nmanuscript: []\nchronology_order: []\n",
+    )
+    .unwrap();
+    std::fs::write(
+        out.join("manuscript/Chapter/Opening.md"),
+        "---\nid: scn_00000001\ntitle: Opening\n---\n\nThe first line.\n",
+    )
+    .unwrap();
+    let before = read_tree(&out);
+    let error = build(&out, &SMALL).unwrap_err();
+    assert!(error.to_string().contains("nothing was changed"), "{error}");
+    assert_eq!(read_tree(&out), before);
+    let top: Vec<_> = std::fs::read_dir(&out)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(top.len(), 3);
+    assert!(out.join("notes").is_dir());
+}
+
+#[test]
+fn a_manifest_that_names_the_story_differently_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join(".story")).unwrap();
+    for title in ["title: Salt & Ember Again", "title: Salt and Ember", ""] {
+        let text = format!("{title}\nmanuscript: []\n");
+        std::fs::write(dir.path().join(".story/manifest.yaml"), &text).unwrap();
+        assert!(build(dir.path(), &SMALL).is_err(), "{title}");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(".story/manifest.yaml")).unwrap(),
+            text
+        );
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn the_manifest_is_the_first_file_written() {
+    assert_eq!(generate(&SMALL)[0].path, ".story/manifest.yaml");
+}
+
+#[test]
+fn clearing_an_earlier_project_keeps_its_manifest_to_the_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("fixture");
+    build(&out, &SMALL).unwrap();
+    std::fs::write(out.join(".story/workspace.json"), "{}").unwrap();
+    clear(&out).unwrap();
+    let left: Vec<String> = read_tree(&out).into_keys().collect();
+    assert_eq!(left, [".story/manifest.yaml"]);
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 1);
+}
+
+#[test]
+fn an_interrupted_run_is_cleared_and_rebuilt() {
+    let fresh = tempfile::tempdir().unwrap();
+    build(fresh.path(), &SMALL).unwrap();
+    let whole = read_tree(fresh.path());
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path();
+    std::fs::create_dir_all(out.join(".story")).unwrap();
+    std::fs::create_dir_all(out.join("manuscript/The Salt Road/Chapter")).unwrap();
+    std::fs::write(
+        out.join(".story/manifest.yaml"),
+        &whole[".story/manifest.yaml"],
+    )
+    .unwrap();
+    std::fs::write(
+        out.join("manuscript/The Salt Road/Chapter/Half.md"),
+        "---\nid: scn_",
+    )
+    .unwrap();
+    build(out, &SMALL).unwrap();
+    assert_eq!(read_tree(out), whole);
+}
+
+#[test]
 fn the_project_has_the_folders_and_files_of_a_new_project_and_no_others() {
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("fixture");

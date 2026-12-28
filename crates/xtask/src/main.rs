@@ -17,9 +17,7 @@ fn main() -> ExitCode {
         .collect::<Vec<_>>()
         .as_slice()
     {
-        ["build-500k-fixture"] => build_fixture(&default_fixture_folder()),
-        // A hidden option for writing elsewhere, such as a temporary folder.
-        ["build-500k-fixture", "--out", out] => build_fixture(Path::new(out)),
+        ["build-500k-fixture"] => build_fixture(&fixture_folder()),
         _ => {
             eprintln!("{USAGE}");
             ExitCode::from(2)
@@ -29,7 +27,7 @@ fn main() -> ExitCode {
 
 /// `target/fixtures/500k/` in the workspace, whatever build folder Cargo is
 /// told to use.
-fn default_fixture_folder() -> PathBuf {
+fn fixture_folder() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
