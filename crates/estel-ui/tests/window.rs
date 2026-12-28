@@ -422,7 +422,7 @@ async fn a_folder_that_is_no_project_is_named_and_left_exactly_as_it_was(cx: &mu
     std::fs::write(folder.join("a.md"), "Some words.\n").expect("a file");
     let before = tree(&folder);
     let notice = notice_for(cx, &folder).await;
-    assert_eq!(notice.title, "This folder isn't an Estel project");
+    assert_eq!(notice.title, "This folder isn’t an Estel project");
     assert_eq!(
         notice.body,
         "“Loose Pages” has no story in it. Start a new project, or choose another folder."
@@ -452,10 +452,10 @@ async fn a_damaged_reading_order_is_named_and_its_file_left_untouched(cx: &mut T
     .expect("a file");
     let before = tree(folder.path());
     let notice = notice_for(cx, folder.path()).await;
-    assert_eq!(notice.title, "This story can't be opened");
+    assert_eq!(notice.title, "This story can’t be opened");
     assert_eq!(
         notice.body,
-        "Its reading order can't be read. The file .story/manifest.yaml was left untouched."
+        "Its reading order can’t be read. The file .story/manifest.yaml was left untouched."
     );
     assert_eq!(tree(folder.path()), before);
 }

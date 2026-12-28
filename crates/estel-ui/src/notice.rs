@@ -26,7 +26,7 @@ impl Notice {
         let (title, body) = match error {
             OpenError::NotFound { path } => ("Folder not found".to_owned(), path.display().to_string()),
             OpenError::NotProject { path } => (
-                "This folder isn't an Estel project".to_owned(),
+                "This folder isn’t an Estel project".to_owned(),
                 format!(
                     "“{}” has no story in it. Start a new project, or choose another folder.",
                     folder_name(path)
@@ -37,13 +37,13 @@ impl Notice {
                 format!("“{}” is open in another Estel window.", folder_name(path)),
             ),
             OpenError::Damaged { .. } => (
-                "This story can't be opened".to_owned(),
-                "Its reading order can't be read. The file .story/manifest.yaml was left untouched."
+                "This story can’t be opened".to_owned(),
+                "Its reading order can’t be read. The file .story/manifest.yaml was left untouched."
                     .to_owned(),
             ),
             OpenError::Unwritable { .. } => (
-                "This story can't be opened".to_owned(),
-                "Its folder can't be written to. Nothing was changed.".to_owned(),
+                "This story can’t be opened".to_owned(),
+                "Its folder can’t be written to. Nothing was changed.".to_owned(),
             ),
         };
         Self { title, body }
@@ -99,7 +99,7 @@ mod tests {
     fn each_kind_of_failure_has_its_words() {
         let path = PathBuf::from("stories").join("Iron Road");
         let notice = Notice::of(&OpenError::NotProject { path: path.clone() });
-        assert_eq!(notice.title, "This folder isn't an Estel project");
+        assert_eq!(notice.title, "This folder isn’t an Estel project");
         assert_eq!(
             notice.body,
             "“Iron Road” has no story in it. Start a new project, or choose another folder."
@@ -114,8 +114,8 @@ mod tests {
             file: path.join(".story/manifest.yaml"),
             reason: "x".into(),
         });
-        assert_eq!(notice.title, "This story can't be opened");
-        assert!(notice.body.starts_with("Its reading order can't be read."));
+        assert_eq!(notice.title, "This story can’t be opened");
+        assert!(notice.body.starts_with("Its reading order can’t be read."));
         assert!(notice.body.contains(".story/manifest.yaml"));
         let notice = Notice::of(&OpenError::Unwritable {
             path,
@@ -123,7 +123,7 @@ mod tests {
         });
         assert_eq!(
             notice.body,
-            "Its folder can't be written to. Nothing was changed."
+            "Its folder can’t be written to. Nothing was changed."
         );
     }
 }

@@ -10,6 +10,8 @@ pub mod mark;
 mod notice;
 mod options;
 pub mod prose;
+#[cfg(test)]
+mod shown_text;
 pub mod theme;
 pub mod title_bar;
 
