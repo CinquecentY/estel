@@ -638,15 +638,20 @@ pub fn prepare_app(cx: &mut App) {
     bind_driver_chords(cx);
 }
 
-/// The folder the program keeps its settings in. A build for the
-/// verification driver can be pointed at another folder with
-/// `ESTEL_CONFIG_DIR`, so a test run never touches the real settings.
-fn config_folder() -> Option<PathBuf> {
+/// The folder the program keeps its settings in, given the value of
+/// `ESTEL_CONFIG_DIR`. A build for the verification driver uses only that
+/// folder, and none at all when it is not set, so a test run never reads or
+/// writes the real settings. The program people use ignores the variable.
+fn config_folder(variable: Option<std::ffi::OsString>) -> Option<PathBuf> {
     #[cfg(feature = "driver")]
-    if let Some(folder) = std::env::var_os("ESTEL_CONFIG_DIR").filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(folder));
+    {
+        variable.filter(|v| !v.is_empty()).map(PathBuf::from)
     }
-    config::system_folder()
+    #[cfg(not(feature = "driver"))]
+    {
+        let _ = variable;
+        config::system_folder()
+    }
 }
 
 /// What the window opens: the project named on the command line, or a
@@ -691,8 +696,8 @@ pub fn run() {
                 Ok(clipboard) => cx.set_global(ClipboardGlobal(Rc::new(clipboard))),
                 Err(error) => eprintln!("estel: {error}"),
             }
-            let config =
-                config_folder().map(|folder| ConfigFile::read(folder.join(config::FILE_NAME)));
+            let config = config_folder(std::env::var_os("ESTEL_CONFIG_DIR"))
+                .map(|folder| ConfigFile::read(folder.join(config::FILE_NAME)));
             match opened {
                 Ok(session) => open_window_of(
                     cx,
@@ -713,4 +718,28 @@ pub fn run() {
             }
             .detach_and_log_err(cx);
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::config_folder;
+
+    #[cfg(feature = "driver")]
+    #[test]
+    fn a_driver_build_keeps_settings_only_where_the_variable_says() {
+        assert_eq!(config_folder(None), None);
+        assert_eq!(config_folder(Some("".into())), None);
+        assert_eq!(
+            config_folder(Some("elsewhere".into())),
+            Some(std::path::PathBuf::from("elsewhere"))
+        );
+    }
+
+    #[cfg(not(feature = "driver"))]
+    #[test]
+    fn the_program_people_use_keeps_settings_in_the_system_folder_whatever_the_variable() {
+        let system = estel_io::config::system_folder();
+        assert_eq!(config_folder(None), system);
+        assert_eq!(config_folder(Some("elsewhere".into())), system);
+    }
 }
