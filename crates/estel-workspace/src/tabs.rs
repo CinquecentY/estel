@@ -12,6 +12,9 @@ use estel_io::session_file::{
 
 use crate::outline::Scope;
 
+/// Where a tab's page was and its caret, as the session file kept them.
+pub type SavedPlace = (Option<Scroll>, Option<Caret>);
+
 /// Names one tab for as long as the window is open. Never written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TabId(pub u64);
@@ -527,7 +530,7 @@ impl Workspace {
     pub fn restore(
         file: &WorkspaceFile,
         holds: impl Fn(&Scope) -> bool,
-    ) -> (Self, HashMap<TabId, (Option<Scroll>, Option<Caret>)>) {
+    ) -> (Self, HashMap<TabId, SavedPlace>) {
         let mut workspace = Self {
             panes: Vec::new(),
             active_pane: 0,

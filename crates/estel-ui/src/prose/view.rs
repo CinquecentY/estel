@@ -8,8 +8,8 @@ use std::time::Instant;
 
 use estel_core::{Block, BlockId, BlockKind, MarkFlags};
 use estel_workspace::{
-    MultibufferState, PageState, SceneSlot, SessionEvent, WorkspaceSession, estimate_scene_height,
-    offset_in_scene, place_in_scene,
+    DocId, MultibufferState, PageState, SceneSlot, SessionEvent, WorkspaceSession,
+    estimate_scene_height, offset_in_scene, place_in_scene,
 };
 use gpui_kit::base::AutoScroll;
 use gpui_kit::{
@@ -372,8 +372,20 @@ impl ProseView {
         session: Entity<WorkspaceSession>,
         style: ParagraphStyle,
     ) -> Self {
+        let docs = session.read(cx).store().ids().to_vec();
+        Self::of_docs(cx, session, &docs, style)
+    }
+
+    /// A page of the scenes `docs` of `session`, in that order, scrolled to
+    /// the top: what one tab shows.
+    pub fn of_docs(
+        cx: &mut Context<Self>,
+        session: Entity<WorkspaceSession>,
+        docs: &[DocId],
+        style: ParagraphStyle,
+    ) -> Self {
         let store = session.read(cx).store();
-        let mut page = MultibufferState::new(store.ids().iter().filter_map(|&id| {
+        let mut page = MultibufferState::new(docs.iter().filter_map(|&id| {
             let open = store.get(id)?;
             Some((id, estimate_scene_height(&open.doc)))
         }));
@@ -454,6 +466,9 @@ impl ProseView {
         self._subscriptions
             .push(cx.on_focus_out(&focus, window, |this, _, window, cx| {
                 this.left_while_active = window.is_window_active();
+                // A page that loses the focus keeps no timer, also when it is
+                // not drawn again (a tab that is hidden).
+                this.blink.stop();
                 this.end_drag();
                 this.dash = None;
                 this.finish_composition(cx);
@@ -560,6 +575,10 @@ impl ProseView {
         let Some((doc, anchor, head)) = state.caret else {
             return;
         };
+        // A caret in a scene this page does not show stays at its start.
+        if !self.page.slots().iter().any(|slot| slot.doc == doc) {
+            return;
+        }
         let session = self.session.read(cx);
         let Some(open) = session.store().get(doc) else {
             return;

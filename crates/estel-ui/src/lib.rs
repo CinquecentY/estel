@@ -10,9 +10,11 @@ pub mod mark;
 mod notice;
 mod options;
 pub mod overlays;
+pub mod panes;
 pub mod prose;
 mod shell;
 pub mod shown_text;
+pub mod tab_strip;
 pub mod theme;
 pub mod title_bar;
 
@@ -34,6 +36,11 @@ use prose::typography::ParagraphStyle;
 use prose::view::ProseView;
 use title_bar::TitleBar;
 
+pub use actions::{
+    CloseTab, FocusFirstPane, FocusSecondPane, NextRecentTab, NextTab, PreviousRecentTab,
+    PreviousTab, SplitPane, StripActivate, StripFirst, StripLast, StripLeave, StripNext,
+    StripPrevious,
+};
 pub use actions::{
     CollapseMarker, CopySelection, CutSelection, DeleteBackward, DeleteForward, DeleteWordBackward,
     DeleteWordForward, FocusNextRegion, FocusPreviousRegion, IndentItem, InsertNewline,
@@ -171,7 +178,11 @@ fn bind_edit_keys(cx: &mut App) {
 /// one view of them (where it is scrolled to, what it measured).
 pub struct MainWindow {
     session: Entity<WorkspaceSession>,
+    /// The page of the active tab, or the last one shown when no tab is
+    /// open.
     prose: Entity<ProseView>,
+    /// The panes, their tabs and a page for every tab.
+    pub panes: panes::Panes,
     focus: FocusHandle,
     /// A close was refused because changes could not be written. The next
     /// request closes the window anyway.
@@ -281,8 +292,10 @@ impl MainWindow {
     /// changed. Whatever could not be written is named on standard error and
     /// stays changed. True when everything is written.
     fn save_changes(&mut self, cx: &mut Context<Self>) -> bool {
-        self.prose
-            .update(cx, |prose, cx| prose.settle_composition(cx));
+        let pages: Vec<_> = self.panes.views().map(|(_, page)| page.clone()).collect();
+        for page in pages {
+            page.update(cx, |prose, cx| prose.settle_composition(cx));
+        }
         let failed = self.session.update(cx, |session, _| session.save_dirty());
         for (_, error) in &failed {
             eprintln!("estel: {error}");
@@ -312,12 +325,10 @@ impl MainWindow {
         closes
     }
 
-    /// Writes where the page is into the project's session file.
+    /// Writes the tabs and where each page is into the project's session
+    /// file.
     fn write_page(&mut self, cx: &mut Context<Self>) {
-        let page = self.prose.read(cx).page_state(cx);
-        if let Err(error) = self.session.read(cx).write_page(page, &self.shell) {
-            eprintln!("estel: {error}");
-        }
+        self.write_tabs(cx);
     }
 
     /// The program quits: what can be saved is saved, the page is written
@@ -386,13 +397,15 @@ impl MainWindow {
         &self.session
     }
 
-    /// The page: what it drew last and how it is set.
+    /// The page of the active tab of the active pane (or the last one shown
+    /// when no tab is open): what it drew last and how it is set.
     pub fn prose(&self) -> &Entity<ProseView> {
         &self.prose
     }
 
     fn has_page(&self, cx: &App) -> bool {
         !self.session.read(cx).store().ids().is_empty()
+            && self.panes.workspace.active_tab().is_some()
     }
 
     /// Whether the window shows a project, and with it the shell.
@@ -422,11 +435,10 @@ impl MainWindow {
     /// Lays the shell out for a window `width` by `height` and gives the
     /// page its place.
     fn lay_out(&mut self, width: f32, height: f32, cx: &mut App) {
+        self.shell.split = self.panes.workspace.panes().len() == 2;
         self.layout = solve_shell_layout(width, height, &self.shell);
-        let pane = self.layout.panes[0];
-        self.prose.update(cx, |prose, _| {
-            prose.set_area(pane.x, pane.y, pane.width, pane.height);
-        });
+        let panes = self.layout.panes.clone();
+        self.place_pages(&panes, cx);
         self.place_toast(width, cx);
     }
 
@@ -453,29 +465,45 @@ impl MainWindow {
     }
 
     /// The page takes the focus, or the window when there is no page.
+    /// The page of the active pane takes the focus; the pane itself when
+    /// it has no tab; the window when there is no project.
     pub(crate) fn focus_page(&self, window: &mut Window, cx: &mut App) {
-        let focus = if self.has_page(cx) {
-            self.prose.read(cx).focus_handle().clone()
-        } else {
-            self.focus.clone()
+        let pane = self.panes.workspace.active_pane();
+        let focus = match self.panes.shown(pane) {
+            Some(page) if self.has_page(cx) => page.read(cx).focus_handle().clone(),
+            _ if self.has_project(cx) => self.panes.empty_focus.clone(),
+            _ => self.focus.clone(),
         };
         window.focus(&focus, cx);
     }
 
     /// The regions the keyboard focus goes through, in order: the rail, the
-    /// left dock when it is open, the page.
-    fn regions(&self, cx: &App) -> Vec<FocusHandle> {
+    /// left dock when it is open, then each pane's tab strip and page (an
+    /// empty pane is one stop), then the toast. Each is the area that holds
+    /// the focus and what takes it.
+    fn regions(&self, cx: &App) -> Vec<(FocusHandle, FocusHandle)> {
+        let both = |focus: &FocusHandle| (focus.clone(), focus.clone());
         let mut regions = Vec::new();
         if self.has_project(cx) {
-            regions.push(self.rail_focus.clone());
+            regions.push(both(&self.rail_focus));
             if self.shell.left.open {
-                regions.push(self.dock_focus.clone());
+                regions.push(both(&self.dock_focus));
             }
+            for (pane, p) in self.panes.workspace.panes().iter().enumerate() {
+                match (p.active_tab(), self.panes.shown(pane)) {
+                    (Some(tab), Some(page)) => {
+                        if let Some(focus) = self.panes.tab_focus(tab.id) {
+                            regions.push((self.panes.strip_focus[pane].clone(), focus.clone()));
+                        }
+                        regions.push(both(page.read(cx).focus_handle()));
+                    }
+                    _ => regions.push(both(&self.panes.empty_focus)),
+                }
+            }
+        } else if self.has_page(cx) {
+            regions.push(both(self.prose.read(cx).focus_handle()));
         }
-        if self.has_page(cx) {
-            regions.push(self.prose.read(cx).focus_handle().clone());
-        }
-        regions.extend(self.toast_stop(cx));
+        regions.extend(self.toast_stop(cx).map(|focus| both(&focus)));
         regions
     }
 
@@ -489,18 +517,26 @@ impl MainWindow {
         let count = regions.len();
         let current = regions
             .iter()
-            .position(|region| region.contains_focused(window, cx));
+            .position(|(area, _)| area.contains_focused(window, cx));
         let next = match (current, back) {
             (Some(at), false) => (at + 1) % count,
             (Some(at), true) => (at + count - 1) % count,
             (None, false) => 0,
             (None, true) => count - 1,
         };
-        if self.toast_stop(cx).as_ref() == Some(&regions[next]) && current.is_some() {
+        if self.toast_stop(cx).as_ref() == Some(&regions[next].1) && current.is_some() {
             // The focus goes back here when the toast is done with it.
-            self.overlays.toast_return = current.map(|at| regions[at].clone());
+            self.overlays.toast_return = current.map(|at| regions[at].1.clone());
         }
-        window.focus(&regions[next], cx);
+        let pane = self.panes.workspace.panes().len();
+        window.focus(&regions[next].1, cx);
+        // The pane the focus went into is the active pane.
+        if let Some(pane) = (0..pane).find(|&p| self.pane_has_focus(p, window, cx))
+            && pane != self.panes.workspace.active_pane()
+        {
+            self.panes.workspace.focus_pane(pane);
+            self.sync_pages(window, cx);
+        }
         cx.notify();
     }
 }
@@ -547,6 +583,44 @@ impl Render for MainWindow {
             .on_action(cx.listener(|this, _: &FocusPreviousRegion, window, cx| {
                 this.cycle_focus(true, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+                this.close_active_tab(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NextRecentTab, window, cx| {
+                this.walk_tabs(false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PreviousRecentTab, window, cx| {
+                this.walk_tabs(true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NextTab, window, cx| {
+                this.step_tabs(true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
+                this.step_tabs(false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FocusFirstPane, window, cx| {
+                this.focus_pane_number(0, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FocusSecondPane, window, cx| {
+                this.focus_pane_number(1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SplitPane, window, cx| {
+                this.split_pane(window, cx);
+            }))
+            // A walk through the last-used tabs ends when Ctrl is let go,
+            // or with any other key.
+            .on_modifiers_changed(cx.listener(
+                |this, event: &gpui_kit::ModifiersChangedEvent, _, cx| {
+                    if !event.modifiers.control {
+                        this.end_tab_walk(cx);
+                    }
+                },
+            ))
+            .capture_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
+                if event.keystroke.key != "tab" {
+                    this.end_tab_walk(cx);
+                }
+            }))
             .on_drag_move(cx.listener(Self::drag_edge))
             .on_mouse_up(
                 gpui_kit::MouseButton::Left,
@@ -561,16 +635,24 @@ impl Render for MainWindow {
             .child(self.title_bar.clone());
         if has_project {
             let layout = self.layout.clone();
-            let pane = layout.panes[0];
-            let page = div()
+            let mut panes = Vec::new();
+            for (index, rect) in layout.panes.iter().enumerate() {
+                panes.push(self.pane(index, *rect, window, cx));
+            }
+            if let Some(second) = layout.panes.get(1) {
+                let stacked = layout.split == estel_workspace::shell::Split::Stacked;
+                panes.push(self.pane_line(*second, stacked, cx));
+            }
+            let content = div()
                 .id("window-content")
                 .absolute()
-                .left(px(pane.x))
-                .top(px(pane.y))
-                .w(px(pane.width))
-                .h(px(pane.height))
-                .children(has_page.then(|| self.prose.clone()));
-            root = root.child(self.rail(layout.rail, window, cx)).child(page);
+                .top_0()
+                .left_0()
+                .size_full()
+                .children(panes);
+            root = root
+                .child(self.rail(layout.rail, window, cx))
+                .child(content);
             if let Some(dock) = layout.left_dock {
                 root = root
                     .child(self.left_dock(dock, window, cx))
@@ -591,7 +673,11 @@ impl Render for MainWindow {
 #[cfg(feature = "driver")]
 fn frame_counter(main: &MainWindow, cx: &App) -> Option<gpui_kit::AnyElement> {
     use gpui_kit::{StatefulInteractiveElement, TestSupportExt};
-    let blinks = main.prose.read(cx).blink_flips();
+    let blinks: u64 = main
+        .panes
+        .views()
+        .map(|(_, page)| page.read(cx).blink_flips())
+        .sum();
     Some(
         div()
             .id("frame-counter")
@@ -736,6 +822,7 @@ fn open_window_of(
                 let mut main = MainWindow {
                     session: parts.session,
                     prose: parts.prose,
+                    panes: parts.panes,
                     focus: cx.focus_handle(),
                     close_refused: false,
                     notice: None,
@@ -788,6 +875,7 @@ fn open_window_of(
 pub(crate) struct PageParts {
     session: Entity<WorkspaceSession>,
     prose: Entity<ProseView>,
+    panes: panes::Panes,
     autosave: Option<Entity<Autosave>>,
     shell: ShellState,
     title: Option<gpui_kit::SharedString>,
@@ -801,23 +889,40 @@ pub(crate) fn page_parts(
     window: &mut Window,
     cx: &mut App,
 ) -> PageParts {
-    let restored = session.restored_page();
+    let (workspace, pages) = session.restored_tabs();
     let shell = session.restored_shell();
     let has_project = session.folder().is_some();
     let title = session.title().map(|title| title.to_owned().into());
     let session = cx.new(|_| session);
-    let prose = cx.new(|cx| ProseView::new(cx, session.clone(), style));
-    prose.update(cx, |prose, cx| {
-        prose.attach(window, cx);
-        prose.restore_page(restored, cx);
-    });
+    let panes = panes::Panes::new(workspace, &pages, &session, style, window, cx);
+    let prose = match panes.shown(panes.workspace.active_pane()) {
+        Some(page) => page.clone(),
+        None => {
+            let page = cx.new(|cx| ProseView::new(cx, session.clone(), style));
+            page.update(cx, |page, cx| page.attach(window, cx));
+            page
+        }
+    };
     let autosave = has_project.then(|| {
-        let page = prose.clone();
-        cx.new(|cx| Autosave::new(session.clone(), move |cx| page.read(cx).composing(), cx))
+        let pages = panes.pages.clone();
+        cx.new(|cx| {
+            Autosave::new(
+                session.clone(),
+                move |cx| {
+                    pages
+                        .borrow()
+                        .iter()
+                        .filter_map(|page| page.upgrade())
+                        .any(|page| page.read(cx).composing())
+                },
+                cx,
+            )
+        })
     });
     PageParts {
         session,
         prose,
+        panes,
         autosave,
         shell,
         title,
@@ -867,6 +972,7 @@ pub fn prepare_app(cx: &mut App) {
     bind_edit_keys(cx);
     kit::menu::bind_keys(cx);
     kit::toast::bind_keys(cx);
+    tab_strip::bind_keys(cx, WINDOW_CONTEXT);
     #[cfg(feature = "driver")]
     bind_driver_chords(cx);
 }

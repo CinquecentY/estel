@@ -58,6 +58,27 @@ pub const MANUSCRIPT: &str = "Manuscript";
 pub const RESIZE_PANEL: &str = "Resize panel";
 pub const RESIZE_HINT: &str = "Drag to resize · double-click to reset";
 
+/// The tab strip: its spoken name, the button at its right, the empty pane.
+pub const TABS: &str = "Tabs";
+pub const SPLIT_PANE: &str = "Split Pane";
+pub const NO_TAB_OPEN: &str = "No tab open";
+/// A tab's menu, its spoken name and its rows; `Close` is [`CLOSE`].
+pub const TAB_MENU: &str = "Tab";
+pub const KEEP_OPEN: &str = "Keep Open";
+pub const OPEN_IN_OTHER_PANE: &str = "Open in Other Pane";
+pub const MOVE_TO_OTHER_PANE: &str = "Move to Other Pane";
+pub const CLOSE_OTHERS: &str = "Close Others";
+pub const CLOSE_TO_THE_RIGHT: &str = "Close to the Right";
+/// The key that closes a tab, as menus show it on each system.
+pub const CLOSE_TAB_KEY: &str = "Ctrl+W";
+pub const CLOSE_TAB_KEY_MAC: &str = "⌘W";
+/// What the reading order's levels are called; the words live with the
+/// labels they make.
+pub const FULL_MANUSCRIPT: &str = estel_workspace::outline::FULL_MANUSCRIPT;
+pub const UNTITLED_SCENE: &str = estel_workspace::outline::UNTITLED_SCENE;
+pub const CHAPTER: &str = estel_workspace::outline::CHAPTER;
+pub const ARC: &str = estel_workspace::outline::ARC;
+
 /// Every constant above.
 #[cfg(test)]
 const ALL: &[&str] = &[
@@ -89,6 +110,21 @@ const ALL: &[&str] = &[
     MANUSCRIPT,
     RESIZE_PANEL,
     RESIZE_HINT,
+    TABS,
+    SPLIT_PANE,
+    NO_TAB_OPEN,
+    TAB_MENU,
+    KEEP_OPEN,
+    OPEN_IN_OTHER_PANE,
+    MOVE_TO_OTHER_PANE,
+    CLOSE_OTHERS,
+    CLOSE_TO_THE_RIGHT,
+    CLOSE_TAB_KEY,
+    CLOSE_TAB_KEY_MAC,
+    FULL_MANUSCRIPT,
+    UNTITLED_SCENE,
+    CHAPTER,
+    ARC,
 ];
 
 /// `count` with a comma between thousands, as counts are shown.

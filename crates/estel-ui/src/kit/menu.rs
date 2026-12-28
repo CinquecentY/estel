@@ -70,6 +70,8 @@ pub struct MenuItem {
     pub label: SharedString,
     pub shortcut: Option<SharedString>,
     pub action: MenuAction,
+    /// Shown in the muted ink; choosing it does nothing.
+    pub muted: bool,
 }
 
 /// A row, or a hairline between groups of rows.
@@ -413,7 +415,7 @@ impl MenuView {
     }
 
     fn choose(&mut self, index: usize, cx: &mut Context<Self>) {
-        if matches!(self.entries.get(index), Some(MenuEntry::Item(_))) {
+        if matches!(self.entries.get(index), Some(MenuEntry::Item(item)) if !item.muted) {
             self.close(Some(index), cx);
         }
     }
@@ -458,14 +460,22 @@ impl MenuView {
             .px(px(ROW_PADDING_X))
             .rounded(px(ROW_RADIUS))
             .when_some(row_token, |row, token| row.bg(colour(token)))
-            .text_color(colour(Token::TextPrimary))
+            .text_color(colour(if item.muted {
+                Token::TextMuted
+            } else {
+                Token::TextPrimary
+            }))
             .whitespace_nowrap()
             .children(item.icon.map(|name| {
                 svg()
                     .path(icons::path(name, Weight::Regular))
                     .size(px(ICON))
                     .flex_none()
-                    .text_color(colour(Token::TextSecondary))
+                    .text_color(colour(if item.muted {
+                        Token::TextMuted
+                    } else {
+                        Token::TextSecondary
+                    }))
             }))
             .child(item.label.clone())
             .children(item.shortcut.clone().map(|keys| {
@@ -734,6 +744,7 @@ mod tests {
                 label: label.into(),
                 shortcut: None,
                 action: Rc::new(|_, _| {}),
+                muted: false,
             })
         };
         vec![

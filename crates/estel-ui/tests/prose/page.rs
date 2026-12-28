@@ -12,10 +12,10 @@ use gpui_kit::{
     VisualTestContext, size,
 };
 
-/// How far below the top of the window the page starts: the title bar is
-/// above it. The page tests size the window so that the page itself has the
+/// How far below the top of the window the page starts: the title bar and
+/// the tab strip are above it. The page tests size the window so that the page itself has the
 /// size they ask for, and read what is painted from the page's own corner.
-pub const PANE_TOP: f32 = estel_ui::title_bar::HEIGHT;
+pub const PANE_TOP: f32 = estel_ui::title_bar::HEIGHT + estel_ui::panes::STRIP;
 /// How far right of the window's left edge the page starts: the rail is to
 /// the left of it. The page tests close the left dock, so that a narrow page
 /// does not narrow the dock too.

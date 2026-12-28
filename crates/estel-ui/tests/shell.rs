@@ -95,6 +95,7 @@ fn press(cx: &mut TestAppContext, shell: &Shell, keys: &str) {
 enum Region {
     Rail,
     Dock,
+    Tabs,
     Page,
     None,
 }
@@ -108,6 +109,8 @@ fn focused(cx: &mut TestAppContext, shell: &Shell) -> Region {
             Region::Dock
         } else if main.prose().read(cx).focus_handle().is_focused(window) {
             Region::Page
+        } else if main.panes.strip_focus[0].contains_focused(window, cx) {
+            Region::Tabs
         } else {
             Region::None
         }
@@ -182,10 +185,13 @@ async fn the_rail_the_dock_and_the_page_fill_the_window_at_the_designed_sizes(
             let header = rect_of(cx, &shell, "dock-header").expect("a header");
             assert_eq!(rail, Rect::new(0.0, 36.0, 40.0, height - 36.0), "{theme:?}");
             assert_eq!(dock, Rect::new(40.0, 36.0, 244.0, height - 36.0));
-            assert_eq!(page, Rect::new(284.0, 36.0, width - 284.0, height - 36.0));
+            // The page stands under the pane's tab strip.
+            assert_eq!(page, Rect::new(284.0, 70.0, width - 284.0, height - 70.0));
             // The header is inside the dock's hairline.
             assert_eq!(header, Rect::new(40.0, 36.0, 243.0, 34.0));
-            let regions = [bar, rail, dock, page];
+            let strip = rect_of(cx, &shell, "tab-strip").expect("a tab strip");
+            assert_eq!(strip, Rect::new(284.0, 36.0, width - 284.0, 34.0));
+            let regions = [bar, rail, dock, strip, page];
             for (i, a) in regions.iter().enumerate() {
                 assert!(a.x >= 0.0 && a.right() <= width && a.bottom() <= height);
                 for b in &regions[i + 1..] {
@@ -198,6 +204,8 @@ async fn the_rail_the_dock_and_the_page_fill_the_window_at_the_designed_sizes(
             assert_eq!(focused(cx, &shell), Region::Rail);
             press(cx, &shell, "f6");
             assert_eq!(focused(cx, &shell), Region::Dock);
+            press(cx, &shell, "f6");
+            assert_eq!(focused(cx, &shell), Region::Tabs);
             press(cx, &shell, "f6");
             assert_eq!(focused(cx, &shell), Region::Page);
         }
@@ -485,7 +493,7 @@ async fn f6_and_shift_f6_go_round_the_regions_that_are_shown(cx: &mut TestAppCon
     }
     assert_eq!(
         seen,
-        [Region::Rail, Region::Dock, Region::Page, Region::Rail]
+        [Region::Rail, Region::Dock, Region::Tabs, Region::Page]
     );
     seen.clear();
     for _ in 0..4 {
@@ -494,7 +502,7 @@ async fn f6_and_shift_f6_go_round_the_regions_that_are_shown(cx: &mut TestAppCon
     }
     assert_eq!(
         seen,
-        [Region::Page, Region::Dock, Region::Rail, Region::Page]
+        [Region::Tabs, Region::Dock, Region::Rail, Region::Page]
     );
     // The rail's ring, then the dock's ring inside the body.
     press(cx, &shell, "f6");
@@ -509,11 +517,14 @@ async fn f6_and_shift_f6_go_round_the_regions_that_are_shown(cx: &mut TestAppCon
     focus_page(cx, &shell);
     press(cx, &shell, "ctrl-k b");
     seen.clear();
-    for _ in 0..3 {
+    for _ in 0..4 {
         press(cx, &shell, "f6");
         seen.push(focused(cx, &shell));
     }
-    assert_eq!(seen, [Region::Rail, Region::Page, Region::Rail]);
+    assert_eq!(
+        seen,
+        [Region::Rail, Region::Tabs, Region::Page, Region::Rail]
+    );
 }
 
 #[gpui_kit::test]

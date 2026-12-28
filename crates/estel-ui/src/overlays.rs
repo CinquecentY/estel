@@ -17,7 +17,8 @@ use crate::kit::dialog::{AlertDialog, DialogFocus};
 use crate::kit::menu::{Area, MenuEntry, MenuEvent, MenuItem, MenuSpec, MenuView};
 use crate::kit::toast::{ToastContent, ToastEvent, ToastLink, ToastSlot};
 use crate::notice::Notice;
-use crate::prose::pin_menu::{PageEvent, PinTarget};
+use crate::prose::pin_menu::PinTarget;
+use crate::prose::view::ProseView;
 use crate::shown_text as shown;
 use crate::{MainWindow, open_project_folder};
 
@@ -85,30 +86,24 @@ impl Overlays {
 }
 
 impl MainWindow {
-    /// Listens to the page and the session of the window.
+    /// Listens to the session of the window and to every page.
     pub(crate) fn watch_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let page = cx.subscribe_in(
-            &self.prose,
-            window,
-            |this: &mut MainWindow, _, event: &PageEvent, window, cx| match event.clone() {
-                PageEvent::PinMenu {
-                    target,
-                    anchor,
-                    by_key,
-                } => this.open_pin_menu(target, anchor, by_key, window, cx),
-                PageEvent::Pasted { doc, words, breaks } => {
-                    this.show_paste_toast(doc, words, breaks, window, cx)
-                }
-            },
-        );
         let session = cx.subscribe(
             &self.session,
             |this: &mut MainWindow, _, event: &SessionEvent, cx| {
-                let SessionEvent::Changed { .. } = event;
+                this.keep_tab_of_edit(event);
                 this.scene_changed(cx);
             },
         );
-        self._page_watch = vec![page, session];
+        self._page_watch = vec![session];
+        let views: Vec<_> = self
+            .panes
+            .views()
+            .map(|(tab, view)| (*tab, view.clone()))
+            .collect();
+        for (tab, view) in views {
+            self.watch_view(tab, &view, window, cx);
+        }
     }
 
     /// A scene changed: the paste toast's links no longer speak of the last
@@ -130,30 +125,15 @@ impl MainWindow {
         }
     }
 
-    fn open_pin_menu(
+    pub(crate) fn open_pin_menu(
         &mut self,
+        prose: Entity<ProseView>,
         target: PinTarget,
         anchor: Area,
         by_key: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let focused = window.focused(cx);
-        let from_floating = self.overlays.controller.floating().is_some();
-        let Ok((id, replaced)) =
-            self.overlays
-                .controller
-                .open_transient(Transient::Menu, from_floating, focused)
-        else {
-            return;
-        };
-        if replaced.is_some()
-            && let Some(old) = self.overlays.menu.take()
-        {
-            // The old menu goes at once; the new one takes its place.
-            drop(old);
-        }
-        let prose = self.prose.clone();
         let item =
             |icon: &'static str, label: &'static str, action: crate::kit::menu::MenuAction| {
                 MenuEntry::Item(MenuItem {
@@ -161,6 +141,7 @@ impl MainWindow {
                     label: label.into(),
                     shortcut: None,
                     action,
+                    muted: false,
                 })
             };
         let edit = {
@@ -187,16 +168,42 @@ impl MainWindow {
             MenuEntry::Separator,
             item("trash", shown::DELETE_MARKER, delete),
         ];
+        let menu = MenuSpec {
+            name: shown::MARKER_MENU.into(),
+            entries,
+            width: PIN_MENU_WIDTH,
+        };
+        self.open_menu(menu, anchor, by_key, window, cx);
+    }
+
+    /// Opens `menu` at `anchor`, in place of a menu that is open; nothing
+    /// from a floating surface. The focus comes back where it was.
+    pub(crate) fn open_menu(
+        &mut self,
+        menu: MenuSpec,
+        anchor: Area,
+        by_key: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focused = window.focused(cx);
+        let from_floating = self.overlays.controller.floating().is_some();
+        let Ok((id, replaced)) =
+            self.overlays
+                .controller
+                .open_transient(Transient::Menu, from_floating, focused)
+        else {
+            return;
+        };
+        if replaced.is_some()
+            && let Some(old) = self.overlays.menu.take()
+        {
+            // The old menu goes at once; the new one takes its place.
+            drop(old);
+        }
         gpui_kit::base::apply_system_reduce_motion(cx);
         let reduced = cx.reduce_motion();
-        let view = cx.new(|cx| {
-            let menu = MenuSpec {
-                name: shown::MARKER_MENU.into(),
-                entries,
-                width: PIN_MENU_WIDTH,
-            };
-            MenuView::new(menu, anchor, by_key, reduced, window, cx)
-        });
+        let view = cx.new(|cx| MenuView::new(menu, anchor, by_key, reduced, window, cx));
         let events = cx.subscribe_in(&view, window, move |this, menu, event, window, cx| {
             this.on_menu_event(id, menu.clone(), *event, window, cx);
         });
@@ -254,8 +261,9 @@ impl MainWindow {
         }
     }
 
-    fn show_paste_toast(
+    pub(crate) fn show_paste_toast(
         &mut self,
+        prose: Entity<ProseView>,
         doc: DocId,
         words: usize,
         breaks: Vec<BlockId>,
@@ -264,13 +272,13 @@ impl MainWindow {
     ) {
         let (line, make) = shown::paste_toast(words, breaks.len());
         let convert = {
-            let prose = self.prose.clone();
+            let prose = prose.clone();
             Rc::new(move |_: &mut Window, cx: &mut gpui_kit::App| {
                 prose.update(cx, |page, cx| page.make_scene_breaks(doc, &breaks, cx));
             })
         };
         let undo = {
-            let prose = self.prose.clone();
+            let prose = prose.clone();
             Rc::new(move |_: &mut Window, cx: &mut gpui_kit::App| {
                 prose.update(cx, |page, cx| page.undo_now(cx));
             })
@@ -424,6 +432,7 @@ impl MainWindow {
         let parts = crate::page_parts(session, self.style, window, cx);
         self.session = parts.session;
         self.prose = parts.prose;
+        self.panes = parts.panes;
         self.autosave = parts.autosave;
         self.shell = parts.shell;
         self.title_bar

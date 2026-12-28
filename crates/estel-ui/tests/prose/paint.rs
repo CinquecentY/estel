@@ -34,10 +34,18 @@ fn colour(theme: ThemeName, token: Token) -> Hsla {
 
 /// What the page painted, from the page's own top-left corner: the title
 /// bar above it and the rail and dock beside it are left out.
+/// Where the page's top is in device pixels, as the window laid it out.
+fn page_top(window: &mut gpui_kit::Window) -> f32 {
+    use gpui_kit::test::TestWindowExt;
+    let top = f32::from(window.find("prose-editor").bounds().origin.y);
+    let _ = PANE_TOP;
+    (top * window.scale_factor()).round()
+}
+
 fn quads(page: &mut Page) -> Vec<Quad> {
     page.cx
         .update_window(page.handle, |_, window, _| {
-            let top = PANE_TOP * window.scale_factor();
+            let top = page_top(window);
             let left = PANE_LEFT * window.scale_factor();
             window
                 .painted_quads()
@@ -58,7 +66,7 @@ fn quads(page: &mut Page) -> Vec<Quad> {
 fn underlines(page: &mut Page) -> Vec<Underline> {
     page.cx
         .update_window(page.handle, |_, window, _| {
-            let top = PANE_TOP * window.scale_factor();
+            let top = page_top(window);
             let left = PANE_LEFT * window.scale_factor();
             window
                 .painted_underlines()
