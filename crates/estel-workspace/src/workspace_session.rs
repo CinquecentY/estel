@@ -65,6 +65,8 @@ pub enum EditError {
 pub struct WorkspaceSession {
     store: DocumentStore,
     folder: Option<PathBuf>,
+    /// The story's title, as its reading order names it.
+    title: Option<String>,
     history: EditHistory,
     /// Held while the project is open; let go of when the window closes.
     lock: Option<ProjectLock>,
@@ -129,6 +131,7 @@ impl WorkspaceSession {
             Self {
                 store,
                 folder: Some(project.root.clone()),
+                title: Some(project.manifest.title.clone()),
                 history: EditHistory::default(),
                 lock: Some(project.lock),
                 restored,
@@ -166,6 +169,11 @@ impl WorkspaceSession {
         let folder = self.folder.as_ref()?;
         let name = folder.file_name().unwrap_or(folder.as_os_str());
         Some(name.to_string_lossy().into_owned())
+    }
+
+    /// The story's title, for a session with a project.
+    pub fn title(&self) -> Option<&str> {
+        self.title.as_deref()
     }
 
     /// The project's folder, for a session that has one.

@@ -307,6 +307,8 @@ pub struct ProseView {
     pub(super) column_left: f32,
     pub(super) column: f32,
     pub(super) pane: (f32, f32),
+    /// How much of the window's height is above the page.
+    top: f32,
     /// The text system of the window, kept for the keys and the pointer, which
     /// lay scenes out between frames.
     pub(super) text: Option<std::rc::Rc<WindowTextSystem>>,
@@ -402,6 +404,7 @@ impl ProseView {
             column_left: 0.0,
             column: 0.0,
             pane: (0.0, 0.0),
+            top: 0.0,
             text: None,
             composition: None,
             absorb: None,
@@ -463,6 +466,17 @@ impl ProseView {
                 }
                 cx.notify();
             }));
+    }
+
+    /// Puts the page below `top` pixels of the window's own chrome: the page
+    /// takes the rest of the window's height.
+    pub fn set_top(&mut self, top: f32) {
+        self.top = top;
+    }
+
+    /// How often the caret has turned on or off since the page was made.
+    pub fn blink_flips(&self) -> u64 {
+        self.blink.flips()
     }
 
     /// Starts or stops the blink to match whether the page has the keyboard
@@ -1053,7 +1067,7 @@ impl Render for ProseView {
             &text,
             &theme,
             f32::from(viewport.width),
-            f32::from(viewport.height),
+            (f32::from(viewport.height) - self.top).max(0.0),
             cx.background_executor().now(),
         );
         if self.animating {
@@ -1076,7 +1090,7 @@ impl Render for ProseView {
             selection_ends(&self.frame, selection)
         });
         let value = self.frame.rows_text();
-        let runs = rows_for(&self.frame, window.scale_factor(), (0.0, 0.0));
+        let runs = rows_for(&self.frame, window.scale_factor(), (0.0, self.top));
         let pin_nodes = pin_nodes(&self.frame);
         let ring = (self.ring && self.focus.is_focused(window)).then(|| Ring {
             width: Typography::STANDARD.focus_ring_width,

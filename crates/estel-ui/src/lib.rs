@@ -5,24 +5,30 @@ extern crate gpui_kit as gpui;
 
 mod actions;
 mod assets;
+pub mod kit;
+pub mod mark;
 mod notice;
 mod options;
 pub mod prose;
 pub mod theme;
+pub mod title_bar;
 
 use std::borrow::Cow;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use estel_io::clipboard::{Clipboard, SystemClipboard};
+use estel_io::config::{self, GlobalConfig, Rect, WindowPlace};
 use estel_workspace::{Autosave, WorkspaceSession};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Context, Entity, FocusHandle, Global, InteractiveElement,
-    IntoElement, KeyBinding, ParentElement, QuitMode, Render, Styled, Task, TaskExt,
-    TitlebarOptions, Window, WindowOptions, div,
+    AnyWindowHandle, App, AppContext, Bounds, Context, Entity, FocusHandle, Global,
+    InteractiveElement, IntoElement, KeyBinding, ParentElement, QuitMode, Render, Styled, Task,
+    TaskExt, Window, WindowBounds, div, point, px, size,
 };
 use prose::nav::Step;
 use prose::typography::ParagraphStyle;
 use prose::view::ProseView;
+use title_bar::TitleBar;
 
 pub use actions::{
     CollapseMarker, CopySelection, CutSelection, DeleteBackward, DeleteForward, DeleteWordBackward,
@@ -153,9 +159,76 @@ pub struct MainWindow {
     notice: Option<Notice>,
     /// Saves changed scenes after a pause, for a window with a project.
     autosave: Option<Entity<Autosave>>,
+    /// The bar across the top of the window.
+    title_bar: Entity<TitleBar>,
+    /// Where the size and place of the window are kept, when they are.
+    config: Option<ConfigFile>,
+    /// The window's last size and place when not minimised or full screen.
+    place: Option<WindowPlace>,
+    /// How many frames the window has drawn.
+    frames: u64,
     /// Closes the project cleanly when the program quits without closing
     /// the window first.
     _on_quit: gpui_kit::Subscription,
+    _bounds: gpui_kit::Subscription,
+}
+
+/// The program's `config.yaml` as it was read when the window opened.
+pub struct ConfigFile {
+    path: PathBuf,
+    config: GlobalConfig,
+    /// False when the file was there but could not be read: it is then
+    /// never written over.
+    writable: bool,
+}
+
+impl ConfigFile {
+    /// Reads the file at `path`. One that cannot be read is named on
+    /// standard error and kept from being written.
+    pub fn read(path: PathBuf) -> Self {
+        let (config, writable) = match GlobalConfig::read(&path) {
+            config::Read::Readable(config) => (config, true),
+            config::Read::Missing => (GlobalConfig::default(), true),
+            config::Read::Unreadable(reason) => {
+                eprintln!(
+                    "estel: {reason}; the window opens at its first size and {} is left as it is",
+                    path.display()
+                );
+                (GlobalConfig::default(), false)
+            }
+        };
+        Self {
+            path,
+            config,
+            writable,
+        }
+    }
+
+    /// The window's saved size and place, when there are any.
+    pub fn window(&self) -> Option<&WindowPlace> {
+        self.config.window.as_ref()
+    }
+
+    /// Writes `place` into the file, keeping every other key. Nothing is
+    /// written into a file that could not be read.
+    fn save(&mut self, place: &WindowPlace) {
+        if !self.writable {
+            return;
+        }
+        let extra = self
+            .config
+            .window
+            .take()
+            .map(|old| old.extra)
+            .unwrap_or_default();
+        self.config.window = Some(WindowPlace {
+            extra,
+            ..place.clone()
+        });
+        if let Err(error) = self.config.write(&self.path) {
+            eprintln!("estel: {error}");
+        }
+    }
 }
 
 impl MainWindow {
@@ -186,6 +259,7 @@ impl MainWindow {
         self.write_page(cx);
         let closes = saved || self.close_refused;
         if closes {
+            self.save_place();
             self.session.update(cx, |session, _| session.release());
         } else {
             self.close_refused = true;
@@ -209,7 +283,46 @@ impl MainWindow {
         }
         self.save_changes(cx);
         self.write_page(cx);
+        self.save_place();
         self.session.update(cx, |session, _| session.release());
+    }
+
+    /// Notes the window's size and place, unless it is minimised or full
+    /// screen; the system reports the normal size of a minimised window.
+    fn track_place(&mut self, window: &Window) {
+        let (bounds, maximized) = match window.window_bounds() {
+            WindowBounds::Windowed(bounds) => (bounds, false),
+            WindowBounds::Maximized(bounds) => (bounds, true),
+            WindowBounds::Fullscreen(_) => return,
+        };
+        let place = WindowPlace::new(
+            f32::from(bounds.origin.x),
+            f32::from(bounds.origin.y),
+            f32::from(bounds.size.width),
+            f32::from(bounds.size.height),
+            maximized,
+        );
+        if place.is_real() {
+            self.place = Some(place);
+        }
+    }
+
+    /// Writes the last size and place into the config file, when the window
+    /// keeps one.
+    fn save_place(&mut self) {
+        if let (Some(file), Some(place)) = (self.config.as_mut(), self.place.as_ref()) {
+            file.save(place);
+        }
+    }
+
+    /// How many frames the window has drawn since it opened.
+    pub fn frames(&self) -> u64 {
+        self.frames
+    }
+
+    /// The bar across the top of the window.
+    pub fn title_bar(&self) -> &Entity<TitleBar> {
+        &self.title_bar
     }
 
     /// Why the folder did not open, when it did not.
@@ -238,7 +351,8 @@ impl MainWindow {
 }
 
 impl Render for MainWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.frames += 1;
         let has_page = self.has_page(cx);
         let token = if has_page {
             Token::BgCanvas
@@ -263,16 +377,45 @@ impl Render for MainWindow {
                 this.save_changes(cx);
             }))
             .size_full()
+            .flex()
+            .flex_col()
             .font_family(UI_FONT)
-            .bg(background);
+            .bg(background)
+            .child(self.title_bar.clone());
+        let mut content = div().id("window-content").flex_1().min_h_0().w_full();
         if has_page {
-            root = root.child(self.prose.clone());
+            content = content.child(self.prose.clone());
         } else if let Some(notice) = &self.notice {
             let theme = &cx.global::<ActiveTheme>().0;
-            root = root.child(notice.render(theme));
+            content = content.child(notice.render(theme));
         }
-        root
+        root = root.child(content).children(frame_counter(self, cx));
+        kit::chrome::with_resize_bands(root, window)
     }
+}
+
+/// A node only the driver reads: how many frames the window has drawn and
+/// how often the caret has blinked, as "frames N; blinks M".
+#[cfg(feature = "driver")]
+fn frame_counter(main: &MainWindow, cx: &App) -> Option<gpui_kit::AnyElement> {
+    use gpui_kit::{StatefulInteractiveElement, TestSupportExt};
+    let blinks = main.prose.read(cx).blink_flips();
+    Some(
+        div()
+            .id("frame-counter")
+            .role(gpui_kit::Role::Label)
+            .aria_label("frames")
+            .aria_value(format!("frames {}; blinks {blinks}", main.frames))
+            .absolute()
+            .size_0()
+            .test_support()
+            .into_any_element(),
+    )
+}
+
+#[cfg(not(feature = "driver"))]
+fn frame_counter(_: &MainWindow, _: &App) -> Option<gpui_kit::AnyElement> {
+    None
 }
 
 /// Opens the main window in `theme` and the Web-Serial Block paragraph style,
@@ -292,7 +435,25 @@ pub fn open_main_window_styled(
     style: ParagraphStyle,
     session: WorkspaceSession,
 ) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<MainWindow>)>> {
-    open_window_of(cx, theme, style, session, None)
+    open_window_of(cx, theme, style, session, None, None)
+}
+
+/// Opens the main window holding `session`, at the size and place kept in
+/// `config` and keeping them there when it closes.
+pub fn open_main_window_keeping_place(
+    cx: &mut App,
+    theme: ThemeName,
+    session: WorkspaceSession,
+    config: ConfigFile,
+) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<MainWindow>)>> {
+    open_window_of(
+        cx,
+        theme,
+        ParagraphStyle::default(),
+        session,
+        None,
+        Some(config),
+    )
 }
 
 /// Opens the main window with nothing in it but `notice`.
@@ -307,6 +468,46 @@ pub fn open_notice_window(
         ParagraphStyle::default(),
         WorkspaceSession::empty(),
         Some(notice),
+        None,
+    )
+}
+
+/// The visible area of each present display, and of the primary one.
+fn display_areas(cx: &App) -> (Vec<Rect>, Option<Rect>) {
+    let rect = |bounds: Bounds<gpui_kit::Pixels>| Rect {
+        x: f32::from(bounds.origin.x),
+        y: f32::from(bounds.origin.y),
+        width: f32::from(bounds.size.width),
+        height: f32::from(bounds.size.height),
+    };
+    let all = cx
+        .displays()
+        .iter()
+        .map(|display| rect(display.visible_bounds()))
+        .collect();
+    let primary = cx
+        .primary_display()
+        .map(|display| rect(display.visible_bounds()));
+    (all, primary)
+}
+
+/// Where the window opens, from what `config` kept, on the displays there
+/// are now.
+fn opening_bounds(config: &ConfigFile, cx: &App) -> Option<WindowBounds> {
+    let (displays, primary) = display_areas(cx);
+    let primary = primary.or_else(|| displays.first().copied())?;
+    let saved = config.window();
+    let rect = config::place_on(saved, &displays, primary);
+    let bounds = Bounds::new(
+        point(px(rect.x), px(rect.y)),
+        size(px(rect.width), px(rect.height)),
+    );
+    Some(
+        if saved.is_some_and(|place| place.maximized && place.is_real()) {
+            WindowBounds::Maximized(bounds)
+        } else {
+            WindowBounds::Windowed(bounds)
+        },
     )
 }
 
@@ -316,23 +517,23 @@ fn open_window_of(
     style: ParagraphStyle,
     session: WorkspaceSession,
     notice: Option<Notice>,
+    config: Option<ConfigFile>,
 ) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<MainWindow>)>> {
     cx.set_global(ActiveTheme(Theme::new(theme)));
+    let bounds = config
+        .as_ref()
+        .and_then(|config| opening_bounds(config, cx));
     gpui_kit::open_window(
-        WindowOptions {
-            titlebar: Some(TitlebarOptions {
-                title: Some(WINDOW_TITLE.into()),
-                ..Default::default()
-            }),
-            ..Default::default()
-        },
+        kit::chrome::window_options(WINDOW_TITLE, bounds),
         cx,
         move |window, cx| {
             let restored = session.restored_page();
             let has_project = session.folder().is_some();
+            let title = session.title().map(|title| title.to_owned().into());
             let session = cx.new(|_| session);
             let prose = cx.new(|cx| ProseView::new(cx, session.clone(), style));
             prose.update(cx, |prose, cx| {
+                prose.set_top(title_bar::HEIGHT);
                 prose.attach(window, cx);
                 prose.restore_page(restored, cx);
             });
@@ -340,17 +541,39 @@ fn open_window_of(
                 let page = prose.clone();
                 cx.new(|cx| Autosave::new(session.clone(), move |cx| page.read(cx).composing(), cx))
             });
-            let view = cx.new(|cx| MainWindow {
-                session,
-                prose,
-                focus: cx.focus_handle(),
-                close_refused: false,
-                notice,
-                autosave,
-                _on_quit: cx.on_app_quit(|this: &mut MainWindow, cx| {
-                    this.quit(cx);
-                    std::future::ready(())
-                }),
+            let view = cx.new(|cx| {
+                let main = cx.entity().downgrade();
+                // The bar's own close button, where the window draws its own
+                // frame: the same steps as a close the system asks for.
+                let close: title_bar::CloseWindow = Rc::new(move |window, cx| {
+                    let closes = main
+                        .update(cx, |main: &mut MainWindow, cx| main.may_close(cx))
+                        .unwrap_or(true);
+                    if closes {
+                        window.remove_window();
+                    }
+                });
+                let mut main = MainWindow {
+                    session,
+                    prose,
+                    focus: cx.focus_handle(),
+                    close_refused: false,
+                    notice,
+                    autosave,
+                    title_bar: cx.new(|_| TitleBar::new(title, close)),
+                    config,
+                    place: None,
+                    frames: 0,
+                    _on_quit: cx.on_app_quit(|this: &mut MainWindow, cx| {
+                        this.quit(cx);
+                        std::future::ready(())
+                    }),
+                    _bounds: cx.observe_window_bounds(window, |this, window, _| {
+                        this.track_place(window);
+                    }),
+                };
+                main.track_place(window);
+                main
             });
             let focus = {
                 let window_view = view.read(cx);
@@ -363,7 +586,7 @@ fn open_window_of(
             window.focus(&focus, cx);
             let closing = view.clone();
             window.on_window_should_close(cx, move |_, cx| {
-                closing.update(cx, |main, cx| main.may_close(cx))
+                closing.update(cx, |main: &mut MainWindow, cx| main.may_close(cx))
             });
             view
         },
@@ -415,6 +638,17 @@ pub fn prepare_app(cx: &mut App) {
     bind_driver_chords(cx);
 }
 
+/// The folder the program keeps its settings in. A build for the
+/// verification driver can be pointed at another folder with
+/// `ESTEL_CONFIG_DIR`, so a test run never touches the real settings.
+fn config_folder() -> Option<PathBuf> {
+    #[cfg(feature = "driver")]
+    if let Some(folder) = std::env::var_os("ESTEL_CONFIG_DIR").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(folder));
+    }
+    config::system_folder()
+}
+
 /// What the window opens: the project named on the command line, or a
 /// fresh copy of the sample scenes as a small project in the system's
 /// temporary folder. A folder that does not open is named in a notice and
@@ -457,11 +691,25 @@ pub fn run() {
                 Ok(clipboard) => cx.set_global(ClipboardGlobal(Rc::new(clipboard))),
                 Err(error) => eprintln!("estel: {error}"),
             }
+            let config =
+                config_folder().map(|folder| ConfigFile::read(folder.join(config::FILE_NAME)));
             match opened {
-                Ok(session) => {
-                    open_main_window_styled(cx, options.theme, options.paragraph_style, session)
-                }
-                Err(notice) => open_notice_window(cx, options.theme, notice),
+                Ok(session) => open_window_of(
+                    cx,
+                    options.theme,
+                    options.paragraph_style,
+                    session,
+                    None,
+                    config,
+                ),
+                Err(notice) => open_window_of(
+                    cx,
+                    options.theme,
+                    ParagraphStyle::default(),
+                    WorkspaceSession::empty(),
+                    Some(notice),
+                    config,
+                ),
             }
             .detach_and_log_err(cx);
         });

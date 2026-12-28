@@ -43,11 +43,24 @@ fn open_project(folder: &tempfile::TempDir) -> WorkspaceSession {
 }
 
 #[gpui_kit::test]
-async fn the_window_shows_nothing_but_the_theme(cx: &mut TestAppContext) {
+async fn a_window_without_a_project_shows_the_title_bar_and_nothing_else(cx: &mut TestAppContext) {
     let (handle, _) = open(cx, ThemeName::SlateDark, WorkspaceSession::empty()).await;
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        assert!(window.elements().is_empty(), "the window shows nothing yet");
+        let elements = window.elements();
+        assert!(!elements.is_empty(), "the bar is there");
+        for element in elements {
+            let path = element.path();
+            assert!(
+                path.contains(&"title-bar".into()) || path.contains(&"window-content".into()),
+                "only the bar and the empty content: {path:?}"
+            );
+        }
+        assert!(window.try_find("prose-editor").is_none());
+        assert!(
+            window.try_find("title-bar-story").is_none(),
+            "no title without a story"
+        );
     })
     .expect("the window is open");
 }
@@ -489,4 +502,28 @@ async fn quitting_without_closing_the_window_still_closes_the_project_cleanly(
     );
     assert!(folder.path().join(".story/workspace.json").exists());
     assert!(!folder.path().join(".story/.lock").exists());
+}
+
+#[cfg(feature = "driver")]
+#[gpui_kit::test]
+async fn the_driver_reads_the_frames_drawn_and_the_blinks(cx: &mut TestAppContext) {
+    let folder = throwaway_project(&[("a.md", "One.\n")]);
+    let (handle, _) = open(cx, ThemeName::SlateDark, open_project(&folder)).await;
+    let value = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .find("frame-counter")
+                .value()
+                .map(str::to_owned)
+                .expect("the counter has a value")
+        })
+        .expect("the window is open")
+    };
+    let first = value(cx);
+    assert!(
+        first.starts_with("frames ") && first.contains("; blinks "),
+        "{first}"
+    );
+    assert_ne!(value(cx), first, "a frame later the count has grown");
 }

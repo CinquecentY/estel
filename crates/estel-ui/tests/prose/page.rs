@@ -12,6 +12,11 @@ use gpui_kit::{
     VisualTestContext, size,
 };
 
+/// How far below the top of the window the page starts: the title bar is
+/// above it. The page tests size the window so that the page itself has the
+/// size they ask for, and read what is painted from the page's own corner.
+pub const PANE_TOP: f32 = estel_ui::title_bar::HEIGHT;
+
 pub struct Page {
     pub cx: TestAppContext,
     pub handle: AnyWindowHandle,
@@ -96,7 +101,11 @@ impl Page {
             view,
             folder,
         };
-        page.frame();
+        let opened = page
+            .cx
+            .update_window(page.handle, |_, window, _| window.viewport_size())
+            .expect("the window is open");
+        page.resize(f32::from(opened.width), f32::from(opened.height));
         page
     }
 
@@ -123,8 +132,10 @@ impl Page {
             .expect("the window is open")
     }
 
+    /// Makes the page `width` by `height`; the window is as much taller as
+    /// the title bar is high.
     pub fn resize(&mut self, width: f32, height: f32) {
-        let new: Size<Pixels> = size(Pixels::from(width), Pixels::from(height));
+        let new: Size<Pixels> = size(Pixels::from(width), Pixels::from(height + PANE_TOP));
         VisualTestContext::from_window(self.handle, &self.cx).simulate_resize(new);
         self.frame();
     }

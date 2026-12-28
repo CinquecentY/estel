@@ -369,3 +369,14 @@ async fn a_scene_file_swapped_for_a_link_while_open_is_not_written(cx: &mut Test
         "Outside.\n"
     );
 }
+
+#[test]
+fn the_session_knows_the_storys_title_and_an_empty_one_has_none() {
+    let folder = tempfile::tempdir().expect("a temporary folder");
+    estel_io::project::write_plain_project(folder.path(), "Iron & Rust", &[("a.md", "One.\n")])
+        .expect("a project");
+    let (session, _) =
+        estel_workspace::WorkspaceSession::open_project(folder.path()).expect("a project");
+    assert_eq!(session.title(), Some("Iron & Rust"));
+    assert_eq!(estel_workspace::WorkspaceSession::empty().title(), None);
+}

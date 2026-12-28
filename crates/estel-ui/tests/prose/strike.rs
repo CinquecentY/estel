@@ -12,7 +12,7 @@ use estel_ui::theme::ThemeName;
 use gpui_kit::AppContext;
 
 use super::common::{Cases, arabic, blocks_of, facts, hebrew, tofu};
-use super::page::Page;
+use super::page::{PANE_TOP, Page};
 
 /// The widths of the window, in logical pixels, from wider than the column to
 /// narrower than a word of the text.
@@ -94,7 +94,7 @@ fn open_at(markdown: &str, width: f32, scale: Option<f32>) -> Drawn {
         .map(|line| Line {
             from: line.bounds.origin.x.0 / scale,
             to: (line.bounds.origin.x.0 + line.bounds.size.width.0) / scale,
-            y: line.bounds.origin.y.0 / scale,
+            y: line.bounds.origin.y.0 / scale - PANE_TOP,
             height: line.bounds.size.height.0 / scale,
         })
         .collect();

@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 
 use super::common::activate;
-use super::page::Page;
+use super::page::{PANE_TOP, Page};
 
 const T: Typography = Typography::STANDARD;
 
@@ -151,7 +151,11 @@ fn the_editor_node_names_the_folder_and_holds_the_visible_rows() {
         assert_eq!(f32::from(bounds.size.width), WINDOW_WIDTH);
         assert_eq!(f32::from(bounds.size.height), WINDOW_HEIGHT);
         assert_eq!(f32::from(bounds.origin.x), 0.0);
-        assert_eq!(f32::from(bounds.origin.y), 0.0);
+        assert_eq!(
+            f32::from(bounds.origin.y),
+            PANE_TOP,
+            "the page is under the title bar"
+        );
     });
 }
 
