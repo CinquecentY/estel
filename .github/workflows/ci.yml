@@ -134,20 +134,32 @@ jobs:
             < "$RUNNER_TEMP/start-and-close.txt" | tee "$RUNNER_TEMP/replies.txt"
           grep -q '"windows":\[{' "$RUNNER_TEMP/replies.txt"
 
-      # Types a word into a scene of a throwaway folder, saves with the
-      # keyboard and checks that the word reached the file.
+      # Types a word into the scene of a small throwaway project, saves with
+      # the keyboard and checks that the word reached the file.
       - name: Type and save a scene (Linux)
         if: runner.os == 'Linux'
         run: |
           cargo build -p estel-ui --features driver --locked
-          mkdir "$RUNNER_TEMP/typed"
-          printf 'First paragraph.\n' > "$RUNNER_TEMP/typed/a.md"
+          project="$RUNNER_TEMP/typed"
+          mkdir -p "$project/.story" "$project/manuscript/Chapter"
+          printf '%s\n' \
+            'title: Typed' \
+            'manuscript:' \
+            '  - id: con_00000001' \
+            '    label: Chapter' \
+            '    title: ""' \
+            '    folder: manuscript/Chapter' \
+            '    children:' \
+            '      - { id: scn_00000001, path: manuscript/Chapter/a.md }' \
+            'chronology_order: []' > "$project/.story/manifest.yaml"
+          printf '%s\n' '---' 'id: scn_00000001' 'title: A' '---' '' 'First paragraph.' \
+            > "$project/manuscript/Chapter/a.md"
           printf 'wait 2000\nwindows\ntype Zephyrword\nkey ctrl-s\nwait 500\nquit\n' > "$RUNNER_TEMP/type-and-save.txt"
-          GPUI_KIT_DRIVER=stdin timeout 120 xvfb-run -a target/debug/estel "$RUNNER_TEMP/typed" \
+          GPUI_KIT_DRIVER=stdin timeout 120 xvfb-run -a target/debug/estel "$project" \
             < "$RUNNER_TEMP/type-and-save.txt" | tee "$RUNNER_TEMP/typed-replies.txt"
           grep -q '"windows":\[{' "$RUNNER_TEMP/typed-replies.txt"
           grep -q '"characters":' "$RUNNER_TEMP/typed-replies.txt"
-          grep -q 'Zephyrword' "$RUNNER_TEMP/typed/a.md"
+          grep -q 'Zephyrword' "$project/manuscript/Chapter/a.md"
 
       # A tar file keeps the executable bit, which an artifact upload does not.
       - name: Collect the Linux download
