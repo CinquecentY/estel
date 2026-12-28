@@ -153,6 +153,9 @@ pub struct MainWindow {
     notice: Option<Notice>,
     /// Saves changed scenes after a pause, for a window with a project.
     autosave: Option<Entity<Autosave>>,
+    /// Closes the project cleanly when the program quits without closing
+    /// the window first.
+    _on_quit: gpui_kit::Subscription,
 }
 
 impl MainWindow {
@@ -180,10 +183,7 @@ impl MainWindow {
     /// only when the window really closes lets go of the project's lock.
     fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
         let saved = self.save_changes(cx);
-        let page = self.prose.read(cx).page_state(cx);
-        if let Err(error) = self.session.read(cx).write_page(page) {
-            eprintln!("estel: {error}");
-        }
+        self.write_page(cx);
         let closes = saved || self.close_refused;
         if closes {
             self.session.update(cx, |session, _| session.release());
@@ -191,6 +191,22 @@ impl MainWindow {
             self.close_refused = true;
         }
         closes
+    }
+
+    /// Writes where the page is into the project's session file.
+    fn write_page(&mut self, cx: &mut Context<Self>) {
+        let page = self.prose.read(cx).page_state(cx);
+        if let Err(error) = self.session.read(cx).write_page(page) {
+            eprintln!("estel: {error}");
+        }
+    }
+
+    /// The program quits: what can be saved is saved, the page is written
+    /// and the lock let go of.
+    fn quit(&mut self, cx: &mut Context<Self>) {
+        self.save_changes(cx);
+        self.write_page(cx);
+        self.session.update(cx, |session, _| session.release());
     }
 
     /// Why the folder did not open, when it did not.
@@ -330,6 +346,10 @@ fn open_window_of(
                 close_refused: false,
                 notice,
                 autosave,
+                _on_quit: cx.on_app_quit(|this: &mut MainWindow, cx| {
+                    this.quit(cx);
+                    std::future::ready(())
+                }),
             });
             let focus = {
                 let window_view = view.read(cx);

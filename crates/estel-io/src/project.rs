@@ -262,7 +262,7 @@ fn startup_pass(root: &Path, manifest: &mut Manifest) -> Pass {
     for path in untracked {
         let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
         let Some(container) = nearest_container(&mut manifest.manuscript, folder) else {
-            pass.unlisted.push(root.join(path));
+            pass.unlisted.push(relative_path(root, path));
             continue;
         };
         let id = match frontmatter_id(&root.join(path)) {

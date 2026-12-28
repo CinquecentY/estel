@@ -191,9 +191,9 @@ impl WorkspaceSession {
     }
 
     /// Writes `.story/workspace.json` with `page`. A session without a
-    /// project writes nothing.
+    /// project, or one that let go of its lock, writes nothing.
     pub fn write_page(&self, page: PageState) -> Result<(), StoreError> {
-        let Some(folder) = &self.folder else {
+        let (Some(folder), Some(_)) = (&self.folder, &self.lock) else {
             return Ok(());
         };
         let scene = |doc: DocId| self.store.get(doc)?.scene_id.clone();

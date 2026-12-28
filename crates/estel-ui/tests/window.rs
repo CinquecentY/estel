@@ -466,3 +466,19 @@ async fn reopening_shows_what_is_on_disk(cx: &mut TestAppContext) {
     });
     assert_eq!(text, "Changed outside.");
 }
+
+#[gpui_kit::test]
+async fn quitting_without_closing_the_window_still_closes_the_project_cleanly(
+    cx: &mut TestAppContext,
+) {
+    let folder = throwaway_project(&[("a.md", "---\nid: a\n---\n\nOne.\n")]);
+    let (_, view) = open(cx, ThemeName::SlateDark, open_project(&folder)).await;
+    type_at_end_of_first_scene(cx, &view, "!");
+    cx.quit();
+    assert_eq!(
+        std::fs::read_to_string(scene_file(&folder, "a.md")).expect("the file"),
+        "---\nid: a\n---\n\nOne.!\n"
+    );
+    assert!(folder.path().join(".story/workspace.json").exists());
+    assert!(!folder.path().join(".story/.lock").exists());
+}

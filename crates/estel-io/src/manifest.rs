@@ -66,10 +66,18 @@ pub struct Container {
     pub auto_number: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exclude_from_story: Option<bool>,
-    #[serde(default)]
+    /// An empty `children:` key reads as no children.
+    #[serde(default, deserialize_with = "null_is_empty")]
     pub children: Vec<Node>,
     #[serde(flatten)]
     pub extra: Extra,
+}
+
+fn null_is_empty<'de, D>(deserializer: D) -> Result<Vec<Node>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<Vec<Node>>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 impl Container {
@@ -294,6 +302,14 @@ summaries_rev: 3
                 "{folder}"
             );
         }
+    }
+
+    #[test]
+    fn an_empty_children_key_is_no_children() {
+        let text = "title: x\nmanuscript:\n  - id: con_1\n    folder: manuscript/A\n    children:\n  - id: con_2\n    folder: manuscript/B\n";
+        let manifest = Manifest::parse(text).unwrap();
+        assert_eq!(manifest.manuscript.len(), 2);
+        assert!(manifest.scenes().is_empty());
     }
 
     #[test]
