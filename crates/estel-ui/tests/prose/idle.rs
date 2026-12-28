@@ -1,8 +1,9 @@
 //! An open project left alone draws nothing but the caret's blink.
 //!
-//! The headless platform draws no frame by itself, so the test plays its part:
-//! after each step of the clock it draws a frame only when one of the views
-//! of the window asked to be drawn again, as the platform does.
+//! These tests count the page's own requests to be drawn again, on the test
+//! clock: after each step they draw a frame only when one of the window's
+//! views asked for one. They cannot see frames that the platform or the
+//! driver draws by themselves. The counters exist in driver builds only.
 
 use std::cell::Cell;
 use std::rc::Rc;

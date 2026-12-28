@@ -165,7 +165,8 @@ pub struct MainWindow {
     config: Option<ConfigFile>,
     /// The window's last size and place when not minimised or full screen.
     place: Option<WindowPlace>,
-    /// How many frames the window has drawn.
+    /// How many frames the window has drawn, for the driver.
+    #[cfg(feature = "driver")]
     frames: u64,
     /// Closes the project cleanly when the program quits without closing
     /// the window first.
@@ -316,6 +317,7 @@ impl MainWindow {
     }
 
     /// How many frames the window has drawn since it opened.
+    #[cfg(feature = "driver")]
     pub fn frames(&self) -> u64 {
         self.frames
     }
@@ -352,7 +354,10 @@ impl MainWindow {
 
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.frames += 1;
+        #[cfg(feature = "driver")]
+        {
+            self.frames += 1;
+        }
         let has_page = self.has_page(cx);
         let token = if has_page {
             Token::BgCanvas
@@ -563,6 +568,7 @@ fn open_window_of(
                     title_bar: cx.new(|_| TitleBar::new(title, close)),
                     config,
                     place: None,
+                    #[cfg(feature = "driver")]
                     frames: 0,
                     _on_quit: cx.on_app_quit(|this: &mut MainWindow, cx| {
                         this.quit(cx);

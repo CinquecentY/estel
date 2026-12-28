@@ -475,6 +475,7 @@ impl ProseView {
     }
 
     /// How often the caret has turned on or off since the page was made.
+    #[cfg(feature = "driver")]
     pub fn blink_flips(&self) -> u64 {
         self.blink.flips()
     }

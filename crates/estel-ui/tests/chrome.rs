@@ -162,9 +162,13 @@ async fn the_buttons_are_named_and_never_take_the_keyboard_focus(cx: &mut TestAp
 async fn the_bar_shows_the_story_title_and_nothing_that_does_not_work_yet(cx: &mut TestAppContext) {
     let (_folder, handle, view) = open_with_view(cx, "Iron & Rust").await;
     let title = view.read_with(cx, |main, cx| {
-        main.title_bar().read(cx).title().map(str::to_owned)
+        main.session().read(cx).title().map(str::to_owned)
     });
     assert_eq!(title.as_deref(), Some("Iron & Rust"));
+    assert!(
+        has(cx, handle, "title-bar-story"),
+        "the bar shows the story's title"
+    );
     let known = [
         "title-bar",
         "title-bar-wordmark",

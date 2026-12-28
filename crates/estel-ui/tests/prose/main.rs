@@ -14,6 +14,7 @@ mod flow;
 mod frame;
 mod generated;
 mod geometry;
+#[cfg(feature = "driver")]
 mod idle;
 mod ime;
 mod keys;

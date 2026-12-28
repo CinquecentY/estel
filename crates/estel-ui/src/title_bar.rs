@@ -46,6 +46,25 @@ pub const CLOSE: &str = "Close";
 /// What closes the window when the bar's own close button is pressed.
 pub type CloseWindow = Rc<dyn Fn(&mut Window, &mut App)>;
 
+/// The window's three buttons.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Button {
+    Minimise,
+    Maximise,
+    Close,
+}
+
+impl Button {
+    /// The part of the bar the button is.
+    fn part(self) -> Part {
+        match self {
+            Self::Minimise => Part::Minimise,
+            Self::Maximise => Part::Maximise,
+            Self::Close => Part::Close,
+        }
+    }
+}
+
 /// The bar of one window.
 pub struct TitleBar {
     /// The story's title; a window without a project has none.
@@ -62,11 +81,6 @@ impl TitleBar {
             pressed: false,
             close,
         }
-    }
-
-    /// The story's title the bar shows, if any.
-    pub fn title(&self) -> Option<&str> {
-        self.title.as_deref()
     }
 
     /// The empty middle. The system treats it as the caption on Windows;
@@ -111,15 +125,15 @@ impl TitleBar {
     }
 
     /// One window button.
-    fn button(&self, part: Part, frame: Frame, window: &Window, cx: &App) -> impl IntoElement {
+    fn button(&self, which: Button, frame: Frame, window: &Window, cx: &App) -> impl IntoElement {
         let theme = cx.global::<ActiveTheme>().0;
-        let (id, icon, label, icon_size) = match part {
-            Part::Minimise => ("window-minimise", "minus", MINIMISE, ICON),
-            Part::Maximise if window.is_maximized() => {
+        let (id, icon, label, icon_size) = match which {
+            Button::Minimise => ("window-minimise", "minus", MINIMISE, ICON),
+            Button::Maximise if window.is_maximized() => {
                 ("window-maximise", "square", RESTORE, SQUARE_ICON)
             }
-            Part::Maximise => ("window-maximise", "square", MAXIMISE, SQUARE_ICON),
-            Part::Close | Part::Caption => ("window-close", "x", CLOSE, ICON),
+            Button::Maximise => ("window-maximise", "square", MAXIMISE, SQUARE_ICON),
+            Button::Close => ("window-close", "x", CLOSE, ICON),
         };
         let close = self.close.clone();
         let button = div()
@@ -148,7 +162,7 @@ impl TitleBar {
             )
             .test_support();
         match frame {
-            Frame::System => button.window_control_area(part.system_area()),
+            Frame::System => button.window_control_area(which.part().system_area()),
             Frame::Own | Frame::Compositor => button
                 .on_mouse_down(MouseButton::Left, |_, window, cx| {
                     window.prevent_default();
@@ -156,10 +170,10 @@ impl TitleBar {
                 })
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
-                    match part {
-                        Part::Minimise => window.minimize_window(),
-                        Part::Maximise => window.zoom_window(),
-                        Part::Close | Part::Caption => close(window, cx),
+                    match which {
+                        Button::Minimise => window.minimize_window(),
+                        Button::Maximise => window.zoom_window(),
+                        Button::Close => close(window, cx),
                     }
                 }),
         }
@@ -212,15 +226,15 @@ impl Render for TitleBar {
         });
         let controls = window.window_controls();
         let parts = [
-            (Part::Minimise, controls.minimize),
-            (Part::Maximise, controls.maximize),
-            (Part::Close, true),
+            (Button::Minimise, controls.minimize),
+            (Button::Maximise, controls.maximize),
+            (Button::Close, true),
         ];
         let buttons: Vec<_> = if frame.draws_buttons() {
             parts
                 .into_iter()
                 .filter(|(_, offered)| *offered || frame == Frame::System)
-                .map(|(part, _)| self.button(part, frame, window, cx).into_any_element())
+                .map(|(which, _)| self.button(which, frame, window, cx).into_any_element())
                 .collect()
         } else {
             Vec::new()
