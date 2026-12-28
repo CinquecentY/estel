@@ -6,15 +6,23 @@
 
 use std::path::Path;
 
-use estel_assets::mark::{Drawing, coverage, drawing_for, star_centres};
+use estel_assets::mark::{Drawing, coverage, star_centres};
 
 /// The sizes in the file, in pixels.
 pub const SIZES: [u32; 8] = [16, 20, 24, 32, 40, 48, 64, 256];
 
-/// How the stars are drawn where the mark is larger than 32 px. The icon
-/// keeps the bars at every size; `Drawing::Petals` here switches the large
-/// sizes to petals.
-pub const LARGE_DRAWING: Drawing = Drawing::Bars32;
+/// How the stars are drawn at each size of the icon: the heavy bars at the
+/// smallest sizes, the lighter bars at 32 px, petals above.
+const DRAWINGS: [(u32, Drawing); 8] = [
+    (16, Drawing::Bars16),
+    (20, Drawing::Bars16),
+    (24, Drawing::Bars16),
+    (32, Drawing::Bars32),
+    (40, Drawing::Petals),
+    (48, Drawing::Petals),
+    (64, Drawing::Petals),
+    (256, Drawing::Petals),
+];
 
 /// The tile and the mark's colours, as the dark tile shows them.
 const TILE: [u8; 3] = [0x1E, 0x22, 0x2B];
@@ -25,12 +33,12 @@ const LOWER_STARS: [u8; 3] = [0xE4, 0xE7, 0xEE];
 /// The tile's corner radius as a share of its side.
 const CORNER: f32 = 0.25;
 
-/// The drawing of the mark when it is `size` pixels square in the icon.
-pub fn drawing(size: f32) -> Drawing {
-    match drawing_for(size) {
-        Drawing::Petals => LARGE_DRAWING,
-        small => small,
-    }
+/// The drawing of the stars on an icon `side` pixels square.
+pub fn drawing(side: u32) -> Drawing {
+    DRAWINGS
+        .iter()
+        .find(|(size, _)| *size >= side)
+        .map_or(Drawing::Petals, |(_, drawing)| *drawing)
 }
 
 /// How large the mark is on a tile of `side` pixels: almost the whole tile
@@ -73,12 +81,16 @@ fn over(pixel: &mut [f32; 4], colour: [u8; 3], alpha: f32) {
 
 /// The icon at `side` pixels, as rows of RGBA from the top.
 pub fn render(side: u32) -> Vec<[u8; 4]> {
+    render_with(side, drawing(side))
+}
+
+/// The icon at `side` pixels with its stars in `drawing`.
+fn render_with(side: u32, drawing: Drawing) -> Vec<[u8; 4]> {
     let side_f = side as f32;
     let radius = side_f * CORNER;
     let border = (side_f / 96.0).max(1.0);
     let mark = mark_size(side_f);
     let offset = (side_f - mark) / 2.0;
-    let drawing = drawing(mark);
     let centres = star_centres(drawing);
     let cover = |distance: f32| (0.5 - distance).clamp(0.0, 1.0);
     let mut pixels = Vec::with_capacity((side * side) as usize);
@@ -208,13 +220,31 @@ mod tests {
     }
 
     #[test]
-    fn every_size_uses_the_bars() {
-        for side in SIZES {
-            let drawing = drawing(mark_size(side as f32));
+    fn each_size_draws_its_stars_as_the_table_says() {
+        let expected = [
+            Drawing::Bars16,
+            Drawing::Bars16,
+            Drawing::Bars16,
+            Drawing::Bars32,
+            Drawing::Petals,
+            Drawing::Petals,
+            Drawing::Petals,
+            Drawing::Petals,
+        ];
+        let all = [Drawing::Bars16, Drawing::Bars32, Drawing::Petals];
+        for (side, want) in SIZES.into_iter().zip(expected) {
+            assert_eq!(drawing(side), want, "{side}");
+            let drawn = render(side);
             assert!(
-                matches!(drawing, Drawing::Bars16 | Drawing::Bars32),
-                "{side}"
+                drawn == render_with(side, want),
+                "{side} is drawn with {want:?}"
             );
+            for other in all.into_iter().filter(|d| *d != want) {
+                assert!(
+                    drawn != render_with(side, other),
+                    "{side} is not drawn with {other:?}"
+                );
+            }
         }
     }
 
@@ -224,13 +254,27 @@ mod tests {
             let s = side as f32;
             let mark = mark_size(s);
             let offset = (s - mark) / 2.0;
-            let [top, left, right] = star_centres(drawing(mark));
-            let at = |(x, y): (f32, f32)| {
-                pixel(
-                    side,
-                    (offset + x * mark / 100.0) as u32,
-                    (offset + y * mark / 100.0) as u32,
-                )
+            let [top, left, right] = star_centres(drawing(side));
+            let drawn = render(side);
+            // The pixel the star covers most, near its centre.
+            let at = |centre: (f32, f32)| {
+                let (cx, cy) = (
+                    offset + centre.0 * mark / 100.0,
+                    offset + centre.1 * mark / 100.0,
+                );
+                let reach = (mark / 10.0).ceil() as i64;
+                let mut best = (0.0_f32, [0_u8; 4]);
+                for dy in -reach..=reach {
+                    for dx in -reach..=reach {
+                        let (x, y) = (cx as i64 + dx, cy as i64 + dy);
+                        let (px, py) = (x as f32 + 0.5 - offset, y as f32 + 0.5 - offset);
+                        let cover = coverage(drawing(side), centre, mark, px, py);
+                        if cover > best.0 {
+                            best = (cover, drawn[(y as u32 * side + x as u32) as usize]);
+                        }
+                    }
+                }
+                best.1
             };
             let close = |got: [u8; 4], want: [u8; 3], slack: u8| {
                 (0..3).all(|c| got[c].abs_diff(want[c]) <= slack) && got[3] == 255
@@ -250,7 +294,7 @@ mod tests {
         let side = 16;
         let mark = mark_size(16.0);
         let offset = (16.0 - mark) / 2.0;
-        let [top, left, right] = star_centres(drawing(mark));
+        let [top, left, right] = star_centres(drawing(side));
         let gap = |a: (f32, f32), b: (f32, f32)| {
             let (x, y) = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
             pixel(
