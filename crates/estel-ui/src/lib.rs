@@ -5,6 +5,7 @@ extern crate gpui_kit as gpui;
 
 mod actions;
 mod assets;
+mod notice;
 mod options;
 pub mod prose;
 pub mod theme;
@@ -13,7 +14,7 @@ use std::borrow::Cow;
 use std::rc::Rc;
 
 use estel_io::clipboard::{Clipboard, SystemClipboard};
-use estel_workspace::WorkspaceSession;
+use estel_workspace::{Autosave, WorkspaceSession};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Context, Entity, FocusHandle, Global, InteractiveElement,
     IntoElement, KeyBinding, ParentElement, QuitMode, Render, Styled, Task, TaskExt,
@@ -29,6 +30,7 @@ pub use actions::{
     PasteAsPlainText, Redo, SaveAll, SelectAll, SetParagraphStyle, SetTheme, StartChord,
     ToggleBold, ToggleItalic, ToggleMarkerNotes, ToggleStrike, Undo,
 };
+pub use notice::Notice;
 pub use options::Options;
 use theme::{ActiveTheme, Theme, ThemeName, Token};
 
@@ -146,6 +148,11 @@ pub struct MainWindow {
     /// A close was refused because changes could not be written. The next
     /// request closes the window anyway.
     close_refused: bool,
+    /// Why the folder named on the command line did not open, shown in
+    /// place of a page.
+    notice: Option<Notice>,
+    /// Saves changed scenes after a pause, for a window with a project.
+    autosave: Option<Entity<Autosave>>,
 }
 
 impl MainWindow {
@@ -168,12 +175,32 @@ impl MainWindow {
     /// Whether the window may close: it saves first. If that fails the close
     /// is refused once, so the writer can see the message and try again, and
     /// the next request closes the window.
+    ///
+    /// Closing writes the changed scenes, then where the page was, and
+    /// only when the window really closes lets go of the project's lock.
     fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.save_changes(cx) || self.close_refused {
-            return true;
+        let saved = self.save_changes(cx);
+        let page = self.prose.read(cx).page_state(cx);
+        if let Err(error) = self.session.read(cx).write_page(page) {
+            eprintln!("estel: {error}");
         }
-        self.close_refused = true;
-        false
+        let closes = saved || self.close_refused;
+        if closes {
+            self.session.update(cx, |session, _| session.release());
+        } else {
+            self.close_refused = true;
+        }
+        closes
+    }
+
+    /// Why the folder did not open, when it did not.
+    pub fn notice(&self) -> Option<&Notice> {
+        self.notice.as_ref()
+    }
+
+    /// What saves the project after a pause, when the window has one.
+    pub fn autosave(&self) -> Option<&Entity<Autosave>> {
+        self.autosave.as_ref()
     }
 
     /// The documents of the folder the window shows.
@@ -221,6 +248,9 @@ impl Render for MainWindow {
             .bg(background);
         if has_page {
             root = root.child(self.prose.clone());
+        } else if let Some(notice) = &self.notice {
+            let theme = &cx.global::<ActiveTheme>().0;
+            root = root.child(notice.render(theme));
         }
         root
     }
@@ -243,6 +273,31 @@ pub fn open_main_window_styled(
     style: ParagraphStyle,
     session: WorkspaceSession,
 ) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<MainWindow>)>> {
+    open_window_of(cx, theme, style, session, None)
+}
+
+/// Opens the main window with nothing in it but `notice`.
+pub fn open_notice_window(
+    cx: &mut App,
+    theme: ThemeName,
+    notice: Notice,
+) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<MainWindow>)>> {
+    open_window_of(
+        cx,
+        theme,
+        ParagraphStyle::default(),
+        WorkspaceSession::empty(),
+        Some(notice),
+    )
+}
+
+fn open_window_of(
+    cx: &mut App,
+    theme: ThemeName,
+    style: ParagraphStyle,
+    session: WorkspaceSession,
+    notice: Option<Notice>,
+) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<MainWindow>)>> {
     cx.set_global(ActiveTheme(Theme::new(theme)));
     gpui_kit::open_window(
         WindowOptions {
@@ -254,14 +309,27 @@ pub fn open_main_window_styled(
         },
         cx,
         move |window, cx| {
+            let restored = session.restored_page();
+            let has_project = session.folder().is_some();
             let session = cx.new(|_| session);
             let prose = cx.new(|cx| ProseView::new(cx, session.clone(), style));
-            prose.update(cx, |prose, cx| prose.attach(window, cx));
+            prose.update(cx, |prose, cx| {
+                prose.attach(window, cx);
+                prose.restore_page(restored, cx);
+            });
+            let autosave = has_project.then(|| {
+                let page = prose.clone();
+                cx.new(|cx| {
+                    Autosave::new(session.clone(), move |cx| page.read(cx).is_composing(), cx)
+                })
+            });
             let view = cx.new(|cx| MainWindow {
                 session,
                 prose,
                 focus: cx.focus_handle(),
                 close_refused: false,
+                notice,
+                autosave,
             });
             let focus = {
                 let window_view = view.read(cx);
@@ -326,24 +394,28 @@ pub fn prepare_app(cx: &mut App) {
     bind_driver_chords(cx);
 }
 
-/// What the window opens: the folder named on the command line, or a fresh
-/// copy of the sample scenes. Anything that goes wrong is written to standard
-/// error and the window opens with nothing in it.
-fn open_scenes(options: &Options) -> WorkspaceSession {
+/// What the window opens: the project named on the command line, or a
+/// fresh copy of the sample scenes as a small project in the system's
+/// temporary folder. A folder that does not open is named in a notice and
+/// left as it is.
+fn open_project(options: &Options) -> Result<WorkspaceSession, Notice> {
     let opened = match &options.folder {
-        Some(folder) => WorkspaceSession::open_folder(folder),
-        None => WorkspaceSession::open_sample().map(|(session, _, skipped)| (session, skipped)),
+        Some(folder) => WorkspaceSession::open_project(folder),
+        None => WorkspaceSession::open_sample().map(|(session, folder, skipped)| {
+            eprintln!("estel: the sample story is in {}", folder.display());
+            (session, skipped)
+        }),
     };
     match opened {
         Ok((session, skipped)) => {
             for file in skipped {
                 eprintln!("estel: {}", file.reason);
             }
-            session
+            Ok(session)
         }
         Err(error) => {
             eprintln!("estel: {error}");
-            WorkspaceSession::empty()
+            Err(Notice::of(&error))
         }
     }
 }
@@ -354,7 +426,7 @@ pub fn run() {
     for problem in &options.problems {
         eprintln!("estel: {problem}");
     }
-    let session = open_scenes(&options);
+    let opened = open_project(&options);
     gpui_kit::application()
         .with_assets(assets::EstelAssets)
         .with_quit_mode(QuitMode::LastWindowClosed)
@@ -364,7 +436,12 @@ pub fn run() {
                 Ok(clipboard) => cx.set_global(ClipboardGlobal(Rc::new(clipboard))),
                 Err(error) => eprintln!("estel: {error}"),
             }
-            open_main_window_styled(cx, options.theme, options.paragraph_style, session)
-                .detach_and_log_err(cx);
+            match opened {
+                Ok(session) => {
+                    open_main_window_styled(cx, options.theme, options.paragraph_style, session)
+                }
+                Err(notice) => open_notice_window(cx, options.theme, notice),
+            }
+            .detach_and_log_err(cx);
         });
 }

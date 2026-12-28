@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use estel_core::{SceneDoc, SceneError};
+use estel_io::frontmatter::{Frontmatter, SceneMeta};
 use estel_io::fs::{FileError, read_text, write_atomic};
 use estel_io::text::is_blank;
 use thiserror::Error;
@@ -36,6 +37,12 @@ pub struct OpenDoc {
     pub version: u64,
     /// The version that was last written to the file.
     pub saved_version: u64,
+    /// The id the project's reading order gives the scene.
+    pub scene_id: Option<String>,
+    /// An id to write into the frontmatter with the next save: the file has
+    /// none, or has the id of another scene. Only a changed scene is saved,
+    /// so a file nobody edited keeps its bytes.
+    pub stamp: Option<String>,
 }
 
 impl OpenDoc {
@@ -71,14 +78,6 @@ impl OpenDoc {
 pub struct SkippedFile {
     pub path: PathBuf,
     pub reason: StoreError,
-}
-
-/// The result of opening a folder.
-#[derive(Debug, Default)]
-pub struct FolderOpen {
-    /// The documents of the folder's `.md` files, in name order.
-    pub opened: Vec<DocId>,
-    pub skipped: Vec<SkippedFile>,
 }
 
 /// How a document was written to its file.
@@ -157,6 +156,8 @@ impl DocumentStore {
                 doc,
                 version: 0,
                 saved_version: 0,
+                scene_id: None,
+                stamp: None,
             },
         );
         self.by_file.insert(file, id);
@@ -164,43 +165,16 @@ impl DocumentStore {
         Ok(id)
     }
 
-    /// Opens the `.md` files of one folder (not the folders inside it, and
-    /// nothing else) in plain name order. A file that cannot be opened is
-    /// skipped, named in the result and left as it is.
-    pub fn open_folder(&mut self, folder: &Path) -> Result<FolderOpen, StoreError> {
-        let read_error = |source| FileError::Read {
-            path: folder.to_path_buf(),
-            source,
-        };
-        let mut files: Vec<PathBuf> = Vec::new();
-        for entry in std::fs::read_dir(folder).map_err(read_error)? {
-            let entry = entry.map_err(read_error)?;
-            let is_file = entry.file_type().map_err(read_error)?.is_file();
-            let path = entry.path();
-            let is_markdown = path
-                .extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("md"));
-            if is_file && is_markdown {
-                files.push(path);
-            }
-        }
-        files.sort_by_cached_key(|path| {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            (name.to_lowercase(), name.into_owned())
-        });
-
-        let mut result = FolderOpen::default();
-        for path in files {
-            match self.open(&path) {
-                Ok(id) => result.opened.push(id),
-                Err(reason) => result.skipped.push(SkippedFile { path, reason }),
-            }
-        }
-        Ok(result)
-    }
-
     pub fn get(&self, id: DocId) -> Option<&OpenDoc> {
         self.docs.get(&id)
+    }
+
+    /// The document of the scene with the reading order's id `scene`.
+    pub fn of_scene(&self, scene: &str) -> Option<DocId> {
+        self.order
+            .iter()
+            .copied()
+            .find(|id| self.docs[id].scene_id.as_deref() == Some(scene))
     }
 
     pub(crate) fn get_mut(&mut self, id: DocId) -> Option<&mut OpenDoc> {
@@ -216,6 +190,9 @@ impl DocumentStore {
     /// The scene counts as saved only after the write succeeded.
     pub fn save(&mut self, id: DocId) -> Result<Saved, StoreError> {
         let open = self.docs.get_mut(&id).ok_or(StoreError::NotOpen(id))?;
+        if let Some(scene_id) = &open.stamp {
+            stamp_frontmatter(&mut open.doc, scene_id, &open.path);
+        }
         let written = open
             .doc
             .to_markdown_report_within(self.most_rounds)
@@ -225,6 +202,7 @@ impl DocumentStore {
             })?;
         write_atomic(&open.path, &written.text)?;
         open.saved_version = open.version;
+        open.stamp = None;
         Ok(Saved {
             path: open.path.clone(),
             rounds: written.rounds,
@@ -272,6 +250,32 @@ impl DocumentStore {
             .into_iter()
             .filter_map(|id| self.save_and_tell(id))
             .collect()
+    }
+}
+
+/// Puts `id` into the frontmatter, and the file's name as the title when
+/// there is none. Every other key stays as it was.
+fn stamp_frontmatter(doc: &mut SceneDoc, id: &str, path: &Path) {
+    let title = || {
+        path.file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    };
+    match &mut doc.frontmatter {
+        Some(frontmatter) => {
+            frontmatter.meta.id = Some(id.to_owned());
+            if frontmatter.meta.title.is_none() {
+                frontmatter.meta.title = Some(title());
+            }
+        }
+        None => {
+            doc.frontmatter = Some(Frontmatter::new(SceneMeta {
+                id: Some(id.to_owned()),
+                title: Some(title()),
+                ..SceneMeta::default()
+            }));
+        }
     }
 }
 
@@ -350,60 +354,64 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_opens_its_markdown_files_in_name_order() {
+    fn a_damaged_file_does_not_open_and_is_left_untouched() {
         let folder = tempfile::tempdir().unwrap();
-        for name in ["b.md", "10.md", "A.MD", "2.md", "notes.txt", "image.png"] {
-            scene(folder.path(), name, "Text.\n");
-        }
-        std::fs::create_dir(folder.path().join("inner.md")).unwrap();
-        scene(&folder.path().join("inner.md"), "deep.md", "Text.\n");
-        let mut store = DocumentStore::new();
-        let opened = store.open_folder(folder.path()).unwrap();
-        let names: Vec<String> = opened
-            .opened
-            .iter()
-            .map(|id| {
-                let file = store.get(*id).unwrap().path.file_name().unwrap();
-                file.to_string_lossy().into_owned()
-            })
-            .collect();
-        assert_eq!(names, ["10.md", "2.md", "A.MD", "b.md"]);
-        assert!(opened.skipped.is_empty());
-    }
-
-    #[test]
-    fn a_damaged_file_is_skipped_named_and_left_untouched() {
-        let folder = tempfile::tempdir().unwrap();
-        scene(folder.path(), "good.md", "Fine.\n");
+        let good = scene(folder.path(), "good.md", "Fine.\n");
         let bad = scene(folder.path(), "bad.md", "---\nid: x\nno closing fence\n");
         let not_text = folder.path().join("odd.md");
         std::fs::write(&not_text, [0x61, 0xff]).unwrap();
         let mut store = DocumentStore::new();
-        let opened = store.open_folder(folder.path()).unwrap();
-        assert_eq!(opened.opened.len(), 1);
-        let skipped: Vec<_> = opened
-            .skipped
-            .iter()
-            .map(|file| {
-                file.path
-                    .file_name()
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned()
-            })
-            .collect();
-        assert_eq!(skipped, ["bad.md", "odd.md"]);
-        assert!(matches!(
-            opened.skipped[0].reason,
-            StoreError::Damaged { .. }
-        ));
-        assert!(opened.skipped[0].reason.to_string().contains("bad.md"));
+        store.open(&good).unwrap();
+        let error = store.open(&bad).unwrap_err();
+        assert!(matches!(error, StoreError::Damaged { .. }));
+        assert!(error.to_string().contains("bad.md"));
+        assert!(store.open(&not_text).is_err());
+        assert_eq!(store.ids().len(), 1);
         assert!(store.save_all().is_empty());
         assert_eq!(
             std::fs::read_to_string(&bad).unwrap(),
             "---\nid: x\nno closing fence\n"
         );
         assert_eq!(std::fs::read(&not_text).unwrap(), [0x61, 0xff]);
+    }
+
+    #[test]
+    fn a_stamp_writes_the_id_and_the_file_name_into_the_frontmatter_once() {
+        let folder = tempfile::tempdir().unwrap();
+        let plain = scene(folder.path(), "The Lamp.md", "No frontmatter.\n");
+        let keyed = scene(
+            folder.path(),
+            "b.md",
+            "---\nid: scn_00000001\npov: Mara # kept\n---\n\nText.\n",
+        );
+        let titled = scene(
+            folder.path(),
+            "c.md",
+            "---\ntitle: Own Title\n---\n\nText.\n",
+        );
+        let mut store = DocumentStore::new();
+        for (path, id) in [
+            (&plain, "scn_0000000a"),
+            (&keyed, "scn_0000000b"),
+            (&titled, "scn_0000000c"),
+        ] {
+            let doc = store.open(path).unwrap();
+            store.get_mut(doc).unwrap().stamp = Some(id.to_owned());
+            store.save(doc).unwrap();
+            assert!(store.get(doc).unwrap().stamp.is_none());
+        }
+        assert_eq!(
+            std::fs::read_to_string(&plain).unwrap(),
+            "---\nid: scn_0000000a\ntitle: The Lamp\n---\n\nNo frontmatter.\n"
+        );
+        let keyed = std::fs::read_to_string(&keyed).unwrap();
+        assert!(keyed.starts_with("---\nid: scn_0000000b\n"), "{keyed}");
+        assert!(keyed.contains("pov: Mara"), "{keyed}");
+        assert!(keyed.contains("title: b"), "{keyed}");
+        assert!(keyed.ends_with("---\n\nText.\n"), "{keyed}");
+        let titled = std::fs::read_to_string(&titled).unwrap();
+        assert!(titled.contains("title: Own Title"), "{titled}");
+        assert!(titled.contains("id: scn_0000000c"), "{titled}");
     }
 
     #[test]

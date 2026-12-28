@@ -8,11 +8,12 @@ use std::time::Instant;
 
 use estel_core::{Block, BlockId, BlockKind, MarkFlags};
 use estel_workspace::{
-    MultibufferState, SceneSlot, SessionEvent, WorkspaceSession, estimate_scene_height,
+    MultibufferState, PageState, SceneSlot, SessionEvent, WorkspaceSession, estimate_scene_height,
+    offset_in_scene, place_in_scene,
 };
 use gpui_kit::base::AutoScroll;
 use gpui_kit::{
-    AnyElement, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, App, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
     Render, Role, ScrollDelta, ScrollEvent, StatefulInteractiveElement, Styled, Subscription,
     TestSupportExt, WindowTextSystem, div, font, px,
 };
@@ -500,6 +501,70 @@ impl ProseView {
     #[doc(hidden)]
     pub fn set_selection(&mut self, selection: Option<Selection<super::place::Place>>) {
         self.caret.selection = selection;
+    }
+
+    /// Whether an input method is composing text on the page now.
+    pub fn is_composing(&self) -> bool {
+        self.composition.is_some()
+    }
+
+    /// Where the page is: the scene at the top of the view and how far below
+    /// its top, and the selection when both its ends are in one scene.
+    pub fn page_state(&self, cx: &App) -> PageState {
+        let session = self.session.read(cx);
+        let scroll = self
+            .page
+            .anchor()
+            .and_then(|(slot, distance)| Some((self.page.slots().get(slot)?.doc, distance)));
+        let offset = |place: &super::place::Place| {
+            let doc = &session.store().get(place.doc)?.doc;
+            let index = doc
+                .blocks
+                .iter()
+                .position(|block| block.id == place.block)?;
+            Some(offset_in_scene(doc, index, place.byte))
+        };
+        let caret = self.caret.selection.and_then(|selection| {
+            if selection.anchor.doc != selection.head.doc {
+                let head = offset(&selection.head)?;
+                return Some((selection.head.doc, head, head));
+            }
+            Some((
+                selection.head.doc,
+                offset(&selection.anchor)?,
+                offset(&selection.head)?,
+            ))
+        });
+        PageState { scroll, caret }
+    }
+
+    /// Puts the page back where `state` says. A scene that is not on the
+    /// page is skipped; an offset past a scene's end is its end.
+    pub fn restore_page(&mut self, state: PageState, cx: &App) {
+        if let Some((doc, distance)) = state.scroll
+            && let Some(slot) = self.page.slots().iter().position(|slot| slot.doc == doc)
+        {
+            self.page.restore_anchor(slot, distance);
+        }
+        let Some((doc, anchor, head)) = state.caret else {
+            return;
+        };
+        let session = self.session.read(cx);
+        let Some(open) = session.store().get(doc) else {
+            return;
+        };
+        let place = |offset| {
+            let (index, byte) = place_in_scene(&open.doc, offset)?;
+            Some(super::place::Place {
+                doc,
+                block: open.doc.blocks[index].id,
+                byte,
+                affinity: super::place::Affinity::Downstream,
+            })
+        };
+        if let (Some(anchor), Some(head)) = (place(anchor), place(head)) {
+            self.caret.selection = Some(Selection { anchor, head });
+        }
     }
 
     /// The column the caret keeps to for the next move up or down.

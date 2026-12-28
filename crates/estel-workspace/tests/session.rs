@@ -15,10 +15,8 @@ type Seen = Rc<RefCell<Vec<(&'static str, ChangeKind, String)>>>;
 
 fn folder(files: &[(&str, &str)]) -> (tempfile::TempDir, WorkspaceSession) {
     let dir = tempfile::tempdir().unwrap();
-    for (name, text) in files {
-        std::fs::write(dir.path().join(name), text).unwrap();
-    }
-    let (session, skipped) = WorkspaceSession::open_folder(dir.path()).unwrap();
+    estel_io::project::write_plain_project(dir.path(), "Test", files).unwrap();
+    let (session, skipped) = WorkspaceSession::open_project(dir.path()).unwrap();
     assert!(skipped.is_empty());
     (dir, session)
 }
@@ -123,10 +121,24 @@ async fn the_version_rises_with_every_change_and_undo_to_the_saved_text_is_still
         s.undo(&[doc], None, cx);
         assert!(s.save_dirty().is_empty());
     });
-    assert_eq!(
-        std::fs::read_to_string(dir.path().join("a.md")).unwrap(),
-        "One.\n"
-    );
+    assert_eq!(body(&chapter(&dir).join("a.md")), "One.\n");
+}
+
+fn chapter(dir: &tempfile::TempDir) -> std::path::PathBuf {
+    dir.path().join("manuscript").join("Chapter")
+}
+
+/// The text of a file after its frontmatter, which a first edited save adds
+/// to a file that has none.
+fn body(path: &std::path::Path) -> String {
+    let text = std::fs::read_to_string(path).unwrap();
+    let rest = text
+        .strip_prefix("---\n")
+        .expect("a stamped file has frontmatter");
+    let end = rest.find("\n---\n\n").expect("closed frontmatter");
+    let yaml = &rest[..end];
+    assert!(yaml.starts_with("id: scn_"), "{yaml}");
+    rest[end + 6..].to_owned()
 }
 
 #[gpui_kit::test]
@@ -142,12 +154,12 @@ async fn saving_writes_only_the_changed_scenes_and_never_an_untouched_empty_one(
     type_at_end(&session, ids[0], "!", cx);
     let failed = session.update(cx, |s, _| s.save_dirty());
     assert!(failed.is_empty());
-    let read = |name: &str| std::fs::read_to_string(dir.path().join(name)).unwrap();
-    assert_eq!(read("a.md"), "One.!\n");
+    let read = |name: &str| std::fs::read_to_string(chapter(&dir).join(name)).unwrap();
+    assert_eq!(body(&chapter(&dir).join("a.md")), "One.!\n");
     assert_eq!(read("b.md"), odd_text);
     assert_eq!(read("c.md"), odd_empty);
     // Nothing changed since: nothing is written, even over a changed file.
-    std::fs::write(dir.path().join("a.md"), "Someone else.\n").unwrap();
+    std::fs::write(chapter(&dir).join("a.md"), "Someone else.\n").unwrap();
     session.update(cx, |s, _| assert!(s.save_dirty().is_empty()));
     assert_eq!(read("a.md"), "Someone else.\n");
 }

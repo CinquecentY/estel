@@ -1,15 +1,15 @@
 //! State that belongs to one opened story: the open scenes and the page they
 //! make together. It draws nothing.
 
+mod autosave;
 mod document_store;
 mod height_map;
 mod history;
 mod multibuffer;
 mod workspace_session;
 
-pub use document_store::{
-    DocId, DocumentStore, FolderOpen, OpenDoc, Saved, SkippedFile, StoreError,
-};
+pub use autosave::{AUTOSAVE_DELAY, Autosave};
+pub use document_store::{DocId, DocumentStore, OpenDoc, Saved, SkippedFile, StoreError};
 pub use height_map::HeightMap;
 pub use history::{
     DocSelection, EditHistory, EditTransaction, GROUP_WINDOW, HistoryLimits, Intent, Status, Step,
@@ -17,5 +17,6 @@ pub use history::{
 };
 pub use multibuffer::{MultibufferState, OVERSCAN_PX, SceneSlot};
 pub use workspace_session::{
-    ChangeKind, EditError, SessionEvent, Stamp, WorkspaceSession, estimate_scene_height,
+    ChangeKind, EditError, PageState, SessionEvent, Stamp, WorkspaceSession, estimate_scene_height,
+    offset_in_scene, place_in_scene,
 };

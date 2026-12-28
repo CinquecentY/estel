@@ -65,7 +65,7 @@ fn smart(page: &mut Page, on: bool) {
 
 fn saved(page: &mut Page) -> String {
     key(page, "ctrl-s");
-    std::fs::read_to_string(page.folder.path().join("a.md")).expect("the file")
+    page.saved("a.md").expect("the file")
 }
 
 #[test]

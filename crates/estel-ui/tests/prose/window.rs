@@ -453,10 +453,10 @@ fn typing_keeps_the_ring_and_a_return_to_the_window_brings_none() {
 }
 
 #[test]
-fn a_folder_without_scenes_has_no_page() {
-    let folder = tempfile::tempdir().expect("a temporary folder");
+fn a_project_without_scenes_has_no_page() {
+    let folder = super::page::project_of(&[]);
     let (session, _) =
-        estel_workspace::WorkspaceSession::open_folder(folder.path()).expect("a folder");
+        estel_workspace::WorkspaceSession::open_project(folder.path()).expect("a project");
     let mut page = Page::with_session(
         folder,
         session,
@@ -637,10 +637,9 @@ fn the_scan_for_numbers_written_in_place_sees_what_it_should() {
 async fn the_driver_free_window_still_works_with_the_test_platform(cx: &mut TestAppContext) {
     // The plain test platform has no text system; a window with a page in it
     // must still open and take a frame.
-    let folder = tempfile::tempdir().expect("a temporary folder");
-    std::fs::write(folder.path().join("a.md"), "Words.\n").expect("a file");
+    let folder = super::page::project_of(&[("a.md".into(), "Words.\n".into())]);
     let (session, _) =
-        estel_workspace::WorkspaceSession::open_folder(folder.path()).expect("a folder");
+        estel_workspace::WorkspaceSession::open_project(folder.path()).expect("a project");
     cx.update(estel_ui::prepare_app);
     let (handle, _) = cx
         .update(|cx| estel_ui::open_main_window(cx, ThemeName::SlateDark, session))

@@ -1,5 +1,5 @@
-//! The scenes of one opened folder, as the window holds them. How they are
-//! laid out on a page belongs to the view that shows them, not to the folder.
+//! The scenes of one opened project, as the window holds them. How they are
+//! laid out on a page belongs to the view that shows them, not to the project.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -7,7 +7,10 @@ use std::time::Instant;
 
 use estel_core::edit::{Change, Edit};
 use estel_core::{BlockKind, SceneDoc};
-use estel_io::fs::{new_temp_folder, write_atomic};
+use estel_io::fs::new_temp_folder;
+use estel_io::lock::ProjectLock;
+use estel_io::project::{OpenError, write_plain_project};
+use estel_io::session_file::{Caret, Scroll, WorkspaceFile};
 use estel_io::text::normalize;
 use gpui_kit::{Context, EntityId, EventEmitter};
 
@@ -57,12 +60,25 @@ pub enum EditError {
     Stale,
 }
 
-/// The documents of a folder.
+/// The documents of a project.
 #[derive(Debug, Default)]
 pub struct WorkspaceSession {
     store: DocumentStore,
     folder: Option<PathBuf>,
     history: EditHistory,
+    /// Held while the project is open; let go of when the window closes.
+    lock: Option<ProjectLock>,
+    /// What `.story/workspace.json` held when the project was opened.
+    restored: WorkspaceFile,
+}
+
+/// Where a page was, in documents of this session: the scene at the top of
+/// the view and how far below its top, and the selection in one scene as
+/// offsets into its text (see [`estel_io::session_file::Caret`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PageState {
+    pub scroll: Option<(DocId, f64)>,
+    pub caret: Option<(DocId, usize, usize)>,
 }
 
 impl EventEmitter<SessionEvent> for WorkspaceSession {}
@@ -73,29 +89,70 @@ impl WorkspaceSession {
         Self::default()
     }
 
-    /// Opens the `.md` files of `folder` in name order. Files that cannot be
-    /// opened are returned and left as they are.
-    pub fn open_folder(folder: &Path) -> Result<(Self, Vec<SkippedFile>), StoreError> {
+    /// Opens the project in `folder`: its scenes in reading order, with the
+    /// lock held. A scene file that cannot be opened is returned and left as
+    /// it is; it keeps its place in the reading order.
+    pub fn open_project(folder: &Path) -> Result<(Self, Vec<SkippedFile>), OpenError> {
+        let project = estel_io::project::open(folder)?;
         let mut store = DocumentStore::new();
-        let opened = store.open_folder(folder)?;
+        let mut skipped = Vec::new();
+        for scene in project.scenes.iter().filter(|scene| !scene.missing) {
+            match store.open(&scene.path) {
+                Ok(doc) => {
+                    let open = store.get_mut(doc).expect("just opened");
+                    if open.scene_id.is_some() {
+                        // The same file under a second listing.
+                        continue;
+                    }
+                    let own = open
+                        .doc
+                        .frontmatter
+                        .as_ref()
+                        .and_then(|frontmatter| frontmatter.meta.id.clone());
+                    // The reading order's id goes into the file when the file
+                    // has none, or has the id of another scene.
+                    let stamp = match own {
+                        None => true,
+                        Some(own) => own != scene.id && project.scene_ids.contains(&own),
+                    };
+                    open.stamp = stamp.then(|| scene.id.clone());
+                    open.scene_id = Some(scene.id.clone());
+                }
+                Err(reason) => skipped.push(SkippedFile {
+                    path: scene.path.clone(),
+                    reason,
+                }),
+            }
+        }
+        let restored = WorkspaceFile::read_or_default(&project.workspace_file());
         Ok((
             Self {
                 store,
-                folder: Some(folder.to_path_buf()),
+                folder: Some(project.root.clone()),
                 history: EditHistory::default(),
+                lock: Some(project.lock),
+                restored,
             },
-            opened.skipped,
+            skipped,
         ))
     }
 
-    /// Copies the bundled sample scenes into a new folder under the system's
-    /// temporary folder and opens that folder. Returns the folder too.
-    pub fn open_sample() -> Result<(Self, PathBuf, Vec<SkippedFile>), StoreError> {
-        let folder = new_temp_folder("estel-sample-")?;
-        for (name, text) in estel_assets::SAMPLE_SCENES {
-            write_atomic(&folder.join(name), &normalize(text))?;
-        }
-        let (session, skipped) = Self::open_folder(&folder)?;
+    /// Copies the bundled sample scenes as a small project into a new folder
+    /// under the system's temporary folder and opens it. Returns the folder
+    /// too. Each start gets a folder of its own.
+    pub fn open_sample() -> Result<(Self, PathBuf, Vec<SkippedFile>), OpenError> {
+        let unwritable = |error: estel_io::fs::FileError| OpenError::Unwritable {
+            path: std::env::temp_dir(),
+            source: std::io::Error::other(error.to_string()),
+        };
+        let folder = new_temp_folder("estel-sample-").map_err(unwritable)?;
+        let files: Vec<(&str, String)> = estel_assets::SAMPLE_SCENES
+            .iter()
+            .map(|(name, text)| (*name, normalize(text).into_owned()))
+            .collect();
+        let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+        write_plain_project(&folder, "Sample", &files).map_err(unwritable)?;
+        let (session, skipped) = Self::open_project(&folder)?;
         Ok((session, folder, skipped))
     }
 
@@ -111,6 +168,70 @@ impl WorkspaceSession {
         Some(name.to_string_lossy().into_owned())
     }
 
+    /// The project's folder, for a session that has one.
+    pub fn folder(&self) -> Option<&Path> {
+        self.folder.as_deref()
+    }
+
+    /// Where the page was when the project was last closed, in documents of
+    /// this session. A scene that is no longer open is skipped.
+    pub fn restored_page(&self) -> PageState {
+        let Some(tab) = self.restored.manuscript_tab() else {
+            return PageState::default();
+        };
+        PageState {
+            scroll: tab
+                .scroll
+                .as_ref()
+                .and_then(|scroll| Some((self.store.of_scene(&scroll.scene)?, scroll.offset))),
+            caret: tab.caret.as_ref().and_then(|caret| {
+                Some((self.store.of_scene(&caret.scene)?, caret.anchor, caret.head))
+            }),
+        }
+    }
+
+    /// Writes `.story/workspace.json` with `page`. A session without a
+    /// project writes nothing.
+    pub fn write_page(&self, page: PageState) -> Result<(), StoreError> {
+        let Some(folder) = &self.folder else {
+            return Ok(());
+        };
+        let scene = |doc: DocId| self.store.get(doc)?.scene_id.clone();
+        let scroll = page.scroll.and_then(|(doc, offset)| {
+            Some(Scroll {
+                scene: scene(doc)?,
+                offset,
+            })
+        });
+        let caret = page.caret.and_then(|(doc, anchor, head)| {
+            Some(Caret {
+                scene: scene(doc)?,
+                anchor,
+                head,
+            })
+        });
+        let path = folder
+            .join(estel_io::project::STORY_DIR)
+            .join("workspace.json");
+        WorkspaceFile::of_manuscript(scroll, caret).write(&path)?;
+        Ok(())
+    }
+
+    /// Lets go of the project's lock and removes its file. Nothing is
+    /// written after this.
+    pub fn release(&mut self) {
+        self.lock = None;
+    }
+
+    /// Lets go of the lock as a crash would, leaving its file. For tests
+    /// that stand for a stopped program.
+    #[doc(hidden)]
+    pub fn abandon(&mut self) {
+        if let Some(lock) = self.lock.take() {
+            lock.abandon();
+        }
+    }
+
     /// A session with its own bounds for the history, for tests.
     pub fn with_limits(mut self, limits: HistoryLimits) -> Self {
         self.history = EditHistory::new(limits);
@@ -121,9 +242,17 @@ impl WorkspaceSession {
         &self.history
     }
 
-    /// Writes every open document to its file. Returns the ones that failed.
+    /// Writes every open document to its file, also the unedited ones.
+    /// Returns the ones that failed. The program only ever saves changed
+    /// scenes; this is for tests that check a scene's bytes survive a write.
+    #[doc(hidden)]
     pub fn save_all(&mut self) -> Vec<(DocId, StoreError)> {
         self.store.save_all()
+    }
+
+    /// Writes one document to its file in one atomic step.
+    pub fn save(&mut self, doc: DocId) -> Result<(), StoreError> {
+        self.store.save(doc).map(|_| ())
     }
 
     /// Writes the documents that changed since they were last written, and
@@ -363,6 +492,41 @@ impl WorkspaceSession {
     }
 }
 
+/// The place `byte` of block `index` as one offset into the scene's text:
+/// the bytes of the blocks before it, with one byte between two blocks.
+pub fn offset_in_scene(doc: &SceneDoc, index: usize, byte: usize) -> usize {
+    doc.blocks[..index.min(doc.blocks.len())]
+        .iter()
+        .map(|block| block.text().len() + 1)
+        .sum::<usize>()
+        + byte
+}
+
+/// The block and byte of an offset into the scene's text, as
+/// [`offset_in_scene`] counts it. An offset past the end is the end; a byte
+/// inside a character or a grapheme moves to the start of it.
+pub fn place_in_scene(doc: &SceneDoc, offset: usize) -> Option<(usize, usize)> {
+    let last = doc.blocks.len().checked_sub(1)?;
+    let mut rest = offset;
+    for (index, block) in doc.blocks.iter().enumerate() {
+        let text = block.text();
+        if rest <= text.len() || index == last {
+            let byte = rest.min(text.len());
+            let at_boundary = byte == 0
+                || byte == text.len()
+                || estel_core::grapheme_starts(text).contains(&byte);
+            let byte = if at_boundary {
+                byte
+            } else {
+                estel_core::grapheme_before(text, byte)
+            };
+            return Some((index, byte));
+        }
+        rest -= text.len() + 1;
+    }
+    None
+}
+
 /// A first guess at how tall a scene is, until the page measures it: rows of
 /// 66 characters at 28.875 px (16.5 px text at a line height of 1.75), with
 /// the gap between paragraphs.
@@ -394,10 +558,17 @@ mod tests {
     #[test]
     fn a_session_of_three_files_has_three_scenes_and_the_folders_name() {
         let folder = tempfile::tempdir().unwrap();
-        for name in ["a.md", "b.md", "c.md"] {
-            std::fs::write(folder.path().join(name), "Text.\n").unwrap();
-        }
-        let (session, skipped) = WorkspaceSession::open_folder(folder.path()).unwrap();
+        estel_io::project::write_plain_project(
+            folder.path(),
+            "Three",
+            &[
+                ("a.md", "Text.\n"),
+                ("b.md", "Text.\n"),
+                ("c.md", "Text.\n"),
+            ],
+        )
+        .unwrap();
+        let (session, skipped) = WorkspaceSession::open_project(folder.path()).unwrap();
         assert!(skipped.is_empty());
         assert_eq!(session.store().ids().len(), 3);
         assert_eq!(
@@ -405,6 +576,29 @@ mod tests {
             folder.path().file_name().unwrap().to_str()
         );
         assert_eq!(WorkspaceSession::empty().folder_name(), None);
+    }
+
+    #[test]
+    fn a_place_survives_the_trip_through_one_offset() {
+        let doc = SceneDoc::parse("One é.\n\nTwo 👩‍👩‍👧 words.\n\nThree.\n").unwrap();
+        for (index, block) in doc.blocks.iter().enumerate() {
+            for byte in [0, block.text().len()] {
+                let offset = super::offset_in_scene(&doc, index, byte);
+                let back = super::place_in_scene(&doc, offset).unwrap();
+                // The end of one block and the start of the next are two places.
+                assert_eq!(back, (index, byte), "{index} {byte}");
+            }
+        }
+        // Past the end is the end; inside a character is its start.
+        let last = doc.blocks.len() - 1;
+        let end = doc.blocks[last].text().len();
+        assert_eq!(super::place_in_scene(&doc, 10_000), Some((last, end)));
+        let inside = super::offset_in_scene(&doc, 0, 5);
+        assert_eq!(super::place_in_scene(&doc, inside), Some((0, 4)));
+        let family = doc.blocks[1].text().find('👩').unwrap();
+        let inside = super::offset_in_scene(&doc, 1, family + 4);
+        assert_eq!(super::place_in_scene(&doc, inside), Some((1, family)));
+        assert_eq!(super::place_in_scene(&SceneDoc::default(), 3), None);
     }
 
     #[test]

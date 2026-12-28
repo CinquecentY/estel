@@ -5,14 +5,14 @@ use std::path::PathBuf;
 use crate::prose::typography::ParagraphStyle;
 use crate::theme::ThemeName;
 
-/// The theme and paragraph style to start in and the folder to open.
+/// The theme and paragraph style to start in and the project to open.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Options {
     /// Slate Dark unless `--theme` names another.
     pub theme: ThemeName,
     /// Web-Serial Block unless `--paragraph-style` names another.
     pub paragraph_style: ParagraphStyle,
-    /// A folder whose `.md` files are opened. Without one a sample is used.
+    /// The project folder to open. Without one a sample is used.
     pub folder: Option<PathBuf>,
     /// Things about the arguments that were not understood, one line each.
     pub problems: Vec<String>,

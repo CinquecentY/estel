@@ -20,19 +20,55 @@ pub struct Page {
     pub folder: tempfile::TempDir,
 }
 
-/// The files of a folder, written to a new throwaway folder.
-pub fn folder_of(files: &[(String, String)]) -> tempfile::TempDir {
+/// A project of one chapter holding `files`, in a new throwaway folder. The
+/// project lists them in name order when it opens.
+pub fn project_of(files: &[(String, String)]) -> tempfile::TempDir {
     let folder = tempfile::tempdir().expect("a temporary folder");
-    for (name, text) in files {
-        std::fs::write(folder.path().join(name), text).expect("a file");
-    }
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(name, text)| (name.as_str(), text.as_str()))
+        .collect();
+    estel_io::project::write_plain_project(folder.path(), "Test", &files).expect("a project");
     folder
 }
 
+/// The file of the scene `name` in a project made by [`project_of`].
+pub fn scene_file(folder: &std::path::Path, name: &str) -> std::path::PathBuf {
+    folder.join("manuscript").join("Chapter").join(name)
+}
+
+/// The text of a scene file without the frontmatter its first edited save
+/// gives a file that had none (its id and its file name as title).
+pub fn without_stamp(text: String) -> String {
+    let Some(rest) = text.strip_prefix("---\nid: scn_") else {
+        return text;
+    };
+    let Some((block, body)) = rest.split_once("\n---\n\n") else {
+        return text;
+    };
+    let lines: Vec<&str> = block.lines().collect();
+    if lines.len() == 2 && lines[1].starts_with("title: ") {
+        body.to_owned()
+    } else {
+        text
+    }
+}
+
 impl Page {
+    /// The file of the scene `name`.
+    pub fn scene_file(&self, name: &str) -> std::path::PathBuf {
+        scene_file(self.folder.path(), name)
+    }
+
+    /// The saved text of the scene `name`, without the frontmatter a first
+    /// edited save added.
+    pub fn saved(&self, name: &str) -> std::io::Result<String> {
+        std::fs::read_to_string(self.scene_file(name)).map(without_stamp)
+    }
+
     pub fn open(files: &[(String, String)], theme: ThemeName, style: ParagraphStyle) -> Self {
-        let folder = folder_of(files);
-        let (session, skipped) = WorkspaceSession::open_folder(folder.path()).expect("a folder");
+        let folder = project_of(files);
+        let (session, skipped) = WorkspaceSession::open_project(folder.path()).expect("a project");
         assert!(skipped.is_empty(), "every file of the fixture is a scene");
         Self::with_session(folder, session, theme, style)
     }

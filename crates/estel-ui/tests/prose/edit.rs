@@ -195,7 +195,7 @@ fn ten_enters_on_an_empty_paragraph_change_nothing_in_the_file() {
     assert_eq!(blocks(&page, 0), ["p:One.", "p:"]);
     assert_eq!(version(&page, 0), version_then);
     key(&mut page, "ctrl-s");
-    let saved = std::fs::read_to_string(page.folder.path().join("a.md")).unwrap();
+    let saved = page.saved("a.md").unwrap();
     assert_eq!(saved, "One.\n");
 }
 
@@ -253,7 +253,7 @@ fn bold_toggled_with_no_selection_marks_the_next_letters_and_survives_a_save() {
     key(&mut page, "ctrl-b");
     type_text(&mut page, "Bold");
     key(&mut page, "ctrl-s");
-    let saved = std::fs::read_to_string(page.folder.path().join("a.md")).unwrap();
+    let saved = page.saved("a.md").unwrap();
     assert!(
         saved.starts_with("**Bold**First paragraph here."),
         "{saved:?}"
@@ -317,14 +317,8 @@ fn an_empty_scene_has_a_place_and_the_first_letter_makes_its_first_paragraph() {
     // The scene after it was never touched: its file is not written.
     key(&mut page, "ctrl-s");
     assert_eq!(version(&page, 2), 0);
-    assert_eq!(
-        std::fs::read_to_string(page.folder.path().join("c.md")).unwrap(),
-        ""
-    );
-    assert_eq!(
-        std::fs::read_to_string(page.folder.path().join("b.md")).unwrap(),
-        "Hello\n"
-    );
+    assert_eq!(page.saved("c.md").unwrap(), "");
+    assert_eq!(page.saved("b.md").unwrap(), "Hello\n");
 }
 
 #[test]
@@ -461,13 +455,13 @@ fn bold_over_a_selection_toggles_and_one_undo_takes_it_back() {
         "shift-right shift-right shift-right shift-right shift-right",
     );
     key(&mut page, "ctrl-b ctrl-s");
-    let saved = std::fs::read_to_string(page.folder.path().join("a.md")).unwrap();
+    let saved = page.saved("a.md").unwrap();
     assert!(saved.starts_with("**First** paragraph here."), "{saved:?}");
     key(&mut page, "ctrl-b ctrl-s");
-    let saved = std::fs::read_to_string(page.folder.path().join("a.md")).unwrap();
+    let saved = page.saved("a.md").unwrap();
     assert!(saved.starts_with("First paragraph here."), "{saved:?}");
     key(&mut page, "ctrl-z ctrl-s");
-    let saved = std::fs::read_to_string(page.folder.path().join("a.md")).unwrap();
+    let saved = page.saved("a.md").unwrap();
     assert!(saved.starts_with("**First** paragraph here."), "{saved:?}");
 }
 
@@ -574,7 +568,7 @@ fn names(folder: &std::path::Path) -> Vec<String> {
 /// Puts a directory where the file of the first scene is, so no write to it
 /// can succeed.
 fn block_the_file(page: &Page) -> std::path::PathBuf {
-    let path = page.folder.path().join("a.md");
+    let path = page.scene_file("a.md");
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
     path
@@ -588,17 +582,20 @@ fn a_save_that_cannot_write_leaves_the_text_in_the_window_and_still_changed() {
     let typed = blocks(&page, 0);
     assert!(any_dirty(&page));
     let path = block_the_file(&page);
-    let before = names(page.folder.path());
+    let before = names(&page.scene_file(""));
     key(&mut page, "ctrl-s");
     assert!(any_dirty(&page), "the scene is still changed");
     assert_eq!(blocks(&page, 0), typed, "the text is still in the window");
-    assert_eq!(names(page.folder.path()), before, "no half-written file");
+    assert_eq!(names(&page.scene_file("")), before, "no half-written file");
     assert!(path.is_dir());
     // The way is cleared: the next save writes it.
     std::fs::remove_dir(&path).unwrap();
     key(&mut page, "ctrl-s");
     assert!(!any_dirty(&page));
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "More One.\n");
+    assert_eq!(
+        super::page::without_stamp(std::fs::read_to_string(&path).unwrap()),
+        "More One.\n"
+    );
 }
 
 fn close(page: &Page) -> bool {
@@ -630,7 +627,10 @@ fn a_close_writes_the_changes_and_the_refusal_is_forgotten_after_a_good_save() {
     std::fs::remove_dir(&path).unwrap();
     key(&mut page, "ctrl-s");
     assert!(!any_dirty(&page));
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "More One.\n");
+    assert_eq!(
+        super::page::without_stamp(std::fs::read_to_string(&path).unwrap()),
+        "More One.\n"
+    );
     // A later failure is refused once again, not allowed at once.
     type_text(&mut page, "Again ");
     std::fs::remove_file(&path).unwrap();
@@ -640,5 +640,8 @@ fn a_close_writes_the_changes_and_the_refusal_is_forgotten_after_a_good_save() {
     // With the way clear the close writes the text and goes.
     std::fs::remove_dir(&path).unwrap();
     assert!(close(&page), "the save in the close succeeds now");
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "More Again One.\n");
+    assert_eq!(
+        super::page::without_stamp(std::fs::read_to_string(&path).unwrap()),
+        "More Again One.\n"
+    );
 }

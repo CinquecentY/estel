@@ -44,7 +44,7 @@ fn composing(page: &Page) -> bool {
 }
 
 fn saved(page: &Page, name: &str) -> String {
-    std::fs::read_to_string(page.folder.path().join(name)).unwrap()
+    page.saved(name).unwrap()
 }
 
 #[test]
