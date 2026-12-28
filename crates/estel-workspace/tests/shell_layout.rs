@@ -346,3 +346,105 @@ fn narrowing_the_window_pixel_by_pixel_steps_only_where_the_rule_says() {
         assert!(steps_while_narrowing(&state(None, None, bottom, false)).is_empty());
     }
 }
+
+/// The give-way rule written out once more, as plain cases: the split, the
+/// side docks' widths and the panes for a window `width` wide.
+fn expected(width: f32, left: f32, right: f32, split: bool) -> (Split, f32, f32, Vec<f32>) {
+    let space = width - 40.0;
+    let single = |l: f32, r: f32| {
+        if space - l - r >= 480.0 {
+            (l, r)
+        } else if space - l >= 480.0 || l == 0.0 {
+            (l, 0.0)
+        } else {
+            (l.min((space - 480.0).max(180.0)), 0.0)
+        }
+    };
+    if split {
+        let side = if space - left - right >= 960.0 {
+            Some((left, right))
+        } else if space - left >= 960.0 {
+            Some((left, 0.0))
+        } else if left > 0.0 && space - 180.0 >= 960.0 {
+            Some((space - 960.0, 0.0))
+        } else {
+            None
+        };
+        if let Some((l, r)) = side {
+            let centre = space - l - r;
+            let first = (centre / 2.0).floor();
+            return (Split::SideBySide, l, r, vec![first, centre - first]);
+        }
+        let (l, r) = single(left, right);
+        let centre = space - l - r;
+        return (Split::Stacked, l, r, vec![centre, centre]);
+    }
+    let (l, r) = single(left, right);
+    (Split::Single, l, r, vec![space - l - r])
+}
+
+#[test]
+fn every_width_gets_the_split_docks_and_panes_the_rule_gives() {
+    for (left, right) in [
+        (244.0, 280.0),
+        (244.0, 0.0),
+        (380.0, 400.0),
+        (0.0, 280.0),
+        (0.0, 0.0),
+    ] {
+        for split in [false, true] {
+            let state = state(
+                (left > 0.0).then_some(left),
+                (right > 0.0).then_some(right),
+                false,
+                split,
+            );
+            for width in 1024..=1920 {
+                let width = width as f32;
+                let layout = solve_shell_layout(width, HEIGHT, &state);
+                let (mode, l, r, panes) = expected(width, left, right, split);
+                let at = format!("{width} {left} {right} {split}");
+                assert_eq!(layout.split, mode, "{at}");
+                assert_eq!(width_of(layout.left_dock), l, "{at}");
+                assert_eq!(width_of(layout.right_dock), r, "{at}");
+                let got: Vec<f32> = layout.panes.iter().map(|pane| pane.width).collect();
+                assert_eq!(got, panes, "{at}");
+                if mode == Split::Stacked {
+                    let body = HEIGHT - 36.0;
+                    assert_eq!(layout.panes[0].height, (body / 2.0).floor(), "{at}");
+                    assert_eq!(layout.panes[1].bottom(), HEIGHT, "{at}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn sizes_that_are_not_numbers_or_below_zero_give_a_sound_layout() {
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -50.0] {
+        let mut state = state(Some(bad), Some(bad), true, true);
+        state.bottom.size = bad;
+        let layout = solve_shell_layout(1440.0, 900.0, &state);
+        assert_sound(&layout, 1440.0, 900.0);
+        for rect in [layout.left_dock, layout.right_dock, layout.bottom_dock]
+            .into_iter()
+            .flatten()
+        {
+            assert!(
+                rect.width.is_finite() && rect.height.is_finite(),
+                "{bad}: {rect:?}"
+            );
+        }
+        let empty = solve_shell_layout(bad, bad, &ShellState::default());
+        for rect in [empty.title_bar, empty.rail, empty.panes[0]] {
+            assert!(
+                rect.width.is_finite() && rect.width >= 0.0,
+                "{bad}: {rect:?}"
+            );
+            assert!(
+                rect.height.is_finite() && rect.height >= 0.0,
+                "{bad}: {rect:?}"
+            );
+        }
+    }
+}

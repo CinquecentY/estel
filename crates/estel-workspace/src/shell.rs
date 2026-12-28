@@ -95,14 +95,20 @@ impl Default for ShellState {
     }
 }
 
+/// `size` inside `min` and `max`; a size that is not a finite number is
+/// `default`.
+fn clamp_size(size: f32, min: f32, max: f32, default: f32) -> f32 {
+    if size.is_finite() {
+        size.clamp(min, max)
+    } else {
+        default
+    }
+}
+
 /// `width` inside the left dock's limits. A width that is not a number is
 /// the dock's own width.
 pub fn clamp_left_width(width: f32) -> f32 {
-    if width.is_finite() {
-        width.clamp(LEFT_DOCK_MIN, LEFT_DOCK_MAX)
-    } else {
-        LEFT_DOCK
-    }
+    clamp_size(width, LEFT_DOCK_MIN, LEFT_DOCK_MAX, LEFT_DOCK)
 }
 
 /// How the panes are arranged.
@@ -143,8 +149,17 @@ fn give_way(space: f32, left: f32, right: f32, need: f32) -> (f32, f32) {
 /// The rectangle of every region of a window `width` by `height` showing
 /// `state`.
 pub fn solve_shell_layout(width: f32, height: f32, state: &ShellState) -> ShellLayout {
-    let width = width.max(0.0);
-    let height = height.max(0.0);
+    // A size that is not a finite number is an empty window.
+    let width = if width.is_finite() {
+        width.max(0.0)
+    } else {
+        0.0
+    };
+    let height = if height.is_finite() {
+        height.max(0.0)
+    } else {
+        0.0
+    };
     let body_top = TITLE_BAR.min(height);
     let body = height - body_top;
     let space = (width - RAIL).max(0.0);
@@ -154,7 +169,7 @@ pub fn solve_shell_layout(width: f32, height: f32, state: &ShellState) -> ShellL
         0.0
     };
     let right = if state.right.open {
-        state.right.size.clamp(RIGHT_DOCK_MIN, RIGHT_DOCK_MAX)
+        clamp_size(state.right.size, RIGHT_DOCK_MIN, RIGHT_DOCK_MAX, RIGHT_DOCK)
     } else {
         0.0
     };
@@ -172,7 +187,12 @@ pub fn solve_shell_layout(width: f32, height: f32, state: &ShellState) -> ShellL
     let centre_width = (width - right - centre_x).max(0.0);
     let bottom = if state.bottom.open {
         let most = (body * BOTTOM_DOCK_SHARE).max(BOTTOM_DOCK_MIN).min(body);
-        state.bottom.size.clamp(BOTTOM_DOCK_MIN.min(most), most)
+        clamp_size(
+            state.bottom.size,
+            BOTTOM_DOCK_MIN.min(most),
+            most,
+            BOTTOM_DOCK.min(most),
+        )
     } else {
         0.0
     };
