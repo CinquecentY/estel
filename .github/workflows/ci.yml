@@ -78,6 +78,18 @@ jobs:
           RUSTFLAGS: "-D warnings"
         run: xvfb-run -a cargo test --workspace
 
+      - name: Run driver tests (Windows)
+        if: runner.os == 'Windows'
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: cargo test -p estel-ui --features driver
+
+      - name: Run driver tests (Linux)
+        if: runner.os == 'Linux'
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: xvfb-run -a cargo test -p estel-ui --features driver
+
       - name: Build release program
         run: cargo build --release -p estel-ui --locked
 
@@ -101,7 +113,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path estel-windows-x64
-          Copy-Item target/release/estel.exe, LICENSE, crates/estel-assets/fonts/OFL-*.txt -Destination estel-windows-x64
+          Copy-Item target/release/estel.exe, LICENSE, crates/estel-assets/fonts/OFL-*.txt, crates/estel-assets/icons/LICENSE-Phosphor.txt -Destination estel-windows-x64
 
       - name: Upload Windows download
         if: runner.os == 'Windows'
@@ -142,7 +154,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           mkdir estel-linux-x64
-          cp target/release/estel LICENSE crates/estel-assets/fonts/OFL-*.txt estel-linux-x64/
+          cp target/release/estel LICENSE crates/estel-assets/fonts/OFL-*.txt crates/estel-assets/icons/LICENSE-Phosphor.txt estel-linux-x64/
           chmod +x estel-linux-x64/estel
           tar -czf estel-linux-x64.tar.gz estel-linux-x64
 
