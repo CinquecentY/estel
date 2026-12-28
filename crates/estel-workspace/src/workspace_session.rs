@@ -94,7 +94,7 @@ impl WorkspaceSession {
     /// it is; it keeps its place in the reading order.
     pub fn open_project(folder: &Path) -> Result<(Self, Vec<SkippedFile>), OpenError> {
         let project = estel_io::project::open(folder)?;
-        let mut store = DocumentStore::new();
+        let mut store = DocumentStore::for_project(&project.root);
         let mut skipped = Vec::new();
         for scene in project.scenes.iter().filter(|scene| !scene.missing) {
             match store.open(&scene.path) {
@@ -191,9 +191,9 @@ impl WorkspaceSession {
     }
 
     /// Writes `.story/workspace.json` with `page`. A session without a
-    /// project, or one that let go of its lock, writes nothing.
+    /// project writes nothing; one whose project was closed refuses.
     pub fn write_page(&self, page: PageState) -> Result<(), StoreError> {
-        let (Some(folder), Some(_)) = (&self.folder, &self.lock) else {
+        let Some(folder) = &self.folder else {
             return Ok(());
         };
         let scene = |doc: DocId| self.store.get(doc)?.scene_id.clone();
@@ -213,19 +213,22 @@ impl WorkspaceSession {
         let path = folder
             .join(estel_io::project::STORY_DIR)
             .join("workspace.json");
-        WorkspaceFile::of_manuscript(scroll, caret).write(&path)?;
-        Ok(())
+        self.store.write(
+            &path,
+            &WorkspaceFile::of_manuscript(scroll, caret).to_text(),
+        )
     }
 
     /// Whether this session's project was closed: its lock is let go of and
     /// nothing may be written to it any more.
     pub fn is_released(&self) -> bool {
-        self.folder.is_some() && self.lock.is_none()
+        self.store.is_closed()
     }
 
     /// Lets go of the project's lock and removes its file. Nothing is
     /// written after this.
     pub fn release(&mut self) {
+        self.store.close();
         self.lock = None;
     }
 
@@ -233,6 +236,7 @@ impl WorkspaceSession {
     /// that stand for a stopped program.
     #[doc(hidden)]
     pub fn abandon(&mut self) {
+        self.store.close();
         if let Some(lock) = self.lock.take() {
             lock.abandon();
         }

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use estel_core::{SceneDoc, SceneError};
 use estel_io::frontmatter::{Frontmatter, SceneMeta};
-use estel_io::fs::{FileError, read_text, write_atomic};
+use estel_io::fs::{FileError, Reach, reach, read_text, write_atomic};
 use estel_io::text::is_blank;
 use thiserror::Error;
 
@@ -25,6 +25,10 @@ pub enum StoreError {
     Unwritable { path: PathBuf, source: SceneError },
     #[error("no document is open under {0:?}")]
     NotOpen(DocId),
+    #[error("{} was not written: the project is closed", path.display())]
+    Closed { path: PathBuf },
+    #[error("{} is reached through a link and is neither read nor written", path.display())]
+    Outside { path: PathBuf },
 }
 
 /// One open scene.
@@ -115,6 +119,11 @@ pub struct DocumentStore {
     next_id: u64,
     /// How many rounds of writing a save goes through at most.
     most_rounds: usize,
+    /// The project folder the files belong to, when there is one: nothing
+    /// outside it, and nothing reached through a link, is read or written.
+    root: Option<PathBuf>,
+    /// The project was closed: nothing is written any more.
+    closed: bool,
 }
 
 impl Default for DocumentStore {
@@ -125,6 +134,8 @@ impl Default for DocumentStore {
             order: Vec::new(),
             next_id: 0,
             most_rounds: SceneDoc::MOST_ROUNDS,
+            root: None,
+            closed: false,
         }
     }
 }
@@ -134,8 +145,51 @@ impl DocumentStore {
         Self::default()
     }
 
+    /// A store for the files of the project in `root`.
+    pub fn for_project(root: &Path) -> Self {
+        Self {
+            root: Some(root.to_path_buf()),
+            ..Self::default()
+        }
+    }
+
+    /// Closes the store: from now on every write is refused.
+    pub(crate) fn close(&mut self) {
+        self.closed = true;
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.closed
+    }
+
+    /// Whether `path` may be read or written: it is not reached through a
+    /// link from the project folder.
+    fn check(&self, path: &Path) -> Result<(), StoreError> {
+        match &self.root {
+            Some(root) if reach(root, path) == Reach::Outside => Err(StoreError::Outside {
+                path: path.to_path_buf(),
+            }),
+            _ => Ok(()),
+        }
+    }
+
+    /// Writes `text` to `path` in one atomic step. Every write of the store
+    /// goes through here: nothing is written once the project is closed, and
+    /// nothing reached through a link.
+    pub fn write(&self, path: &Path, text: &str) -> Result<(), StoreError> {
+        if self.closed {
+            return Err(StoreError::Closed {
+                path: path.to_path_buf(),
+            });
+        }
+        self.check(path)?;
+        write_atomic(path, text)?;
+        Ok(())
+    }
+
     /// Opens a scene file, or returns the document that already holds it.
     pub fn open(&mut self, path: &Path) -> Result<DocId, StoreError> {
+        self.check(path)?;
         let file = std::fs::canonicalize(path).map_err(|source| FileError::Read {
             path: path.to_path_buf(),
             source,
@@ -200,7 +254,9 @@ impl DocumentStore {
                 path: open.path.clone(),
                 source,
             })?;
-        write_atomic(&open.path, &written.text)?;
+        let path = open.path.clone();
+        self.write(&path, &written.text)?;
+        let open = self.docs.get_mut(&id).expect("still open");
         open.saved_version = open.version;
         open.stamp = None;
         Ok(Saved {

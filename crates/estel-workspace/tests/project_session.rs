@@ -306,3 +306,66 @@ async fn changed_scenes_are_saved_two_seconds_after_the_last_change(cx: &mut Tes
     step(cx, AUTOSAVE_DELAY.as_millis() as u64 + 100);
     assert_eq!(read(), "---\nid: x\n---\n\nA.123\n");
 }
+
+#[gpui_kit::test]
+async fn after_the_lock_is_let_go_no_way_of_saving_writes_anything(cx: &mut TestAppContext) {
+    let (dir, session) = project(&[
+        ("a.md", "---\nid: a\n---\n\nA.\n"),
+        ("b.md", "---\nid: b\n---\n\nB.\n"),
+    ]);
+    let ids = session.store().ids().to_vec();
+    let session = cx.new(|_| session);
+    for doc in &ids {
+        type_at_end(&session, *doc, "!", cx);
+    }
+    session.update(cx, |s, _| s.release());
+    let before = tree(dir.path());
+    session.update(cx, |s, _| {
+        assert!(s.save(ids[0]).is_err(), "save");
+        assert_eq!(s.save_dirty().len(), 2, "save_dirty");
+        assert_eq!(s.save_all().len(), 2, "save_all");
+        assert!(s.write_page(PageState::default()).is_err(), "write_page");
+        assert!(s.is_dirty(ids[0]), "the text stays changed in the window");
+    });
+    assert_eq!(tree(dir.path()), before);
+    assert!(!dir.path().join(".story/workspace.json").exists());
+}
+
+#[gpui_kit::test]
+async fn a_scene_file_swapped_for_a_link_while_open_is_not_written(cx: &mut TestAppContext) {
+    let (dir, session) = project(&[("a.md", "---\nid: a\n---\n\nA.\n")]);
+    let doc = session.store().ids()[0];
+    let session = cx.new(|_| session);
+    type_at_end(&session, doc, "!", cx);
+    // The chapter folder is replaced by a link to a folder outside.
+    let outside = tempfile::tempdir().unwrap();
+    write(outside.path(), "a.md", "Outside.\n");
+    let chapter = chapter(dir.path());
+    std::fs::rename(&chapter, dir.path().join("manuscript/Moved")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(outside.path(), &chapter).unwrap();
+    #[cfg(windows)]
+    {
+        let made = std::process::Command::new("cmd")
+            .arg("/c")
+            .arg("mklink")
+            .arg("/J")
+            .arg(&chapter)
+            .arg(outside.path())
+            .output()
+            .unwrap();
+        assert!(
+            made.status.success(),
+            "LINK NOT MADE: a junction is needed for this test"
+        );
+    }
+    session.update(cx, |s, _| {
+        let failed = s.save_dirty();
+        assert_eq!(failed.len(), 1);
+        assert!(s.is_dirty(doc));
+    });
+    assert_eq!(
+        std::fs::read_to_string(outside.path().join("a.md")).unwrap(),
+        "Outside.\n"
+    );
+}

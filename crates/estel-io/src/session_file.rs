@@ -70,11 +70,16 @@ impl WorkspaceFile {
         serde_json::from_str(&text).unwrap_or_default()
     }
 
-    /// Writes the file in one atomic step.
-    pub fn write(&self, path: &Path) -> Result<(), FileError> {
+    /// The file's text.
+    pub fn to_text(&self) -> String {
         let mut text = serde_json::to_string_pretty(self).expect("plain data always serializes");
         text.push('\n');
-        write_atomic(path, &text)
+        text
+    }
+
+    /// Writes the file in one atomic step.
+    pub fn write(&self, path: &Path) -> Result<(), FileError> {
+        write_atomic(path, &self.to_text())
     }
 
     /// The tab of the manuscript in the active pane, if there is one.
