@@ -10,7 +10,9 @@ use estel_core::{BlockKind, SceneDoc};
 use estel_io::fs::new_temp_folder;
 use estel_io::lock::ProjectLock;
 use estel_io::project::{OpenError, write_plain_project};
-use estel_io::session_file::{Caret, Scroll, WorkspaceFile};
+use estel_io::session_file::{Caret, LeftDock, Scroll, WorkspaceFile};
+
+use crate::shell::{ShellState, clamp_left_width};
 use estel_io::text::normalize;
 use gpui_kit::{Context, EntityId, EventEmitter};
 
@@ -198,9 +200,20 @@ impl WorkspaceSession {
         }
     }
 
-    /// Writes `.story/workspace.json` with `page`. A session without a
-    /// project writes nothing; one whose project was closed refuses.
-    pub fn write_page(&self, page: PageState) -> Result<(), StoreError> {
+    /// The shell as it was when the project was last closed: the left dock
+    /// open or closed at its width, kept inside its limits. A new project
+    /// gets the defaults.
+    pub fn restored_shell(&self) -> ShellState {
+        let mut shell = ShellState::default();
+        shell.left.open = self.restored.left_dock.open;
+        shell.left.size = clamp_left_width(self.restored.left_dock.width as f32);
+        shell
+    }
+
+    /// Writes `.story/workspace.json` with `page` and the left dock of
+    /// `shell`. A session without a project writes nothing; one whose
+    /// project was closed refuses.
+    pub fn write_page(&self, page: PageState, shell: &ShellState) -> Result<(), StoreError> {
         let Some(folder) = &self.folder else {
             return Ok(());
         };
@@ -223,7 +236,15 @@ impl WorkspaceSession {
             .join("workspace.json");
         self.store.write(
             &path,
-            &WorkspaceFile::of_manuscript(scroll, caret).to_text(),
+            &WorkspaceFile::of_manuscript(
+                scroll,
+                caret,
+                LeftDock {
+                    open: shell.left.open,
+                    width: f64::from(shell.left.size),
+                },
+            )
+            .to_text(),
         )
     }
 

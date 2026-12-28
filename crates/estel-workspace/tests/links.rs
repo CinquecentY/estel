@@ -11,6 +11,7 @@ use std::time::SystemTime;
 
 use common::{type_at_end, write};
 use estel_io::project::OpenError;
+use estel_workspace::shell::ShellState;
 use estel_workspace::{PageState, WorkspaceSession};
 use gpui_kit::{AppContext, TestAppContext};
 
@@ -175,7 +176,7 @@ fn run(place: &str, folder_link_for_a_file: bool, cx: &mut TestAppContext) -> Op
             }
             session.update(cx, |s, _| {
                 let _ = s.save_dirty();
-                let _ = s.write_page(PageState::default());
+                let _ = s.write_page(PageState::default(), &ShellState::default());
                 s.release();
             });
             Outcome::Opened { scenes: docs.len() }
@@ -243,7 +244,11 @@ fn a_linked_session_file_is_neither_read_nor_written() {
     );
     let (mut session, _) = WorkspaceSession::open_project(dir.path()).unwrap();
     assert_eq!(session.restored_page(), PageState::default());
-    assert!(session.write_page(PageState::default()).is_err());
+    assert!(
+        session
+            .write_page(PageState::default(), &ShellState::default())
+            .is_err()
+    );
     session.release();
     assert_eq!(
         std::fs::read_dir(outside.path().join("target"))

@@ -14,6 +14,37 @@ use crate::fs::{FileError, write_atomic};
 pub struct WorkspaceFile {
     pub panes: Vec<Pane>,
     pub active_pane: usize,
+    /// The left dock. One that cannot be read is the default, and the rest
+    /// of the file still counts.
+    #[serde(deserialize_with = "lenient")]
+    pub left_dock: LeftDock,
+}
+
+/// Whether the left dock is open and how wide the writer made it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LeftDock {
+    pub open: bool,
+    pub width: f64,
+}
+
+impl Default for LeftDock {
+    /// A new project: open, 244 px wide.
+    fn default() -> Self {
+        Self {
+            open: true,
+            width: 244.0,
+        }
+    }
+}
+
+/// Reads a value, or gives its default when the value is not of its shape.
+fn lenient<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -89,8 +120,13 @@ impl WorkspaceFile {
             .and_then(|pane| pane.tabs.iter().find(|tab| tab.kind == MANUSCRIPT))
     }
 
-    /// A session of one pane that shows the manuscript.
-    pub fn of_manuscript(scroll: Option<Scroll>, caret: Option<Caret>) -> Self {
+    /// A session of one pane that shows the manuscript, with the left dock
+    /// as `left_dock`.
+    pub fn of_manuscript(
+        scroll: Option<Scroll>,
+        caret: Option<Caret>,
+        left_dock: LeftDock,
+    ) -> Self {
         Self {
             panes: vec![Pane {
                 tabs: vec![Tab {
@@ -104,6 +140,7 @@ impl WorkspaceFile {
                 recent: vec![0],
             }],
             active_pane: 0,
+            left_dock,
         }
     }
 }
@@ -126,12 +163,58 @@ mod tests {
                 anchor: 3,
                 head: 7,
             }),
+            LeftDock {
+                open: false,
+                width: 300.0,
+            },
         );
         file.write(&path).unwrap();
         assert_eq!(WorkspaceFile::read_or_default(&path), file);
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("\"kind\": \"manuscript\""), "{text}");
         assert!(!text.contains("version"), "{text}");
+        assert!(text.contains("\"left_dock\""), "{text}");
+    }
+
+    #[test]
+    fn a_left_dock_that_cannot_be_read_is_the_default_and_the_rest_still_counts() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("workspace.json");
+        assert_eq!(WorkspaceFile::default().left_dock, LeftDock::default());
+        for dock in [
+            "3",
+            "\"wide\"",
+            "{ \"open\": \"yes\", \"width\": 200 }",
+            "null",
+        ] {
+            std::fs::write(
+                &path,
+                format!(
+                    r#"{{ "panes": [ {{ "tabs": [ {{ "kind": "manuscript",
+                         "caret": {{ "scene": "scn_1", "anchor": 2, "head": 4 }} }} ] }} ],
+                         "left_dock": {dock} }}"#
+                ),
+            )
+            .unwrap();
+            let file = WorkspaceFile::read_or_default(&path);
+            assert_eq!(file.left_dock, LeftDock::default(), "{dock}");
+            assert_eq!(
+                file.manuscript_tab().unwrap().caret.as_ref().unwrap().head,
+                4
+            );
+        }
+        std::fs::write(
+            &path,
+            r#"{ "left_dock": { "open": false, "width": 199.5 } }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            WorkspaceFile::read_or_default(&path).left_dock,
+            LeftDock {
+                open: false,
+                width: 199.5
+            }
+        );
     }
 
     #[test]

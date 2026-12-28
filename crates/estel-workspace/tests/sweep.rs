@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use common::{tree, write};
 use estel_core::edit::{Cursor, Point, Selection, splice};
 use estel_io::manifest::Manifest;
+use estel_workspace::shell::ShellState;
 use estel_workspace::{
     AUTOSAVE_DELAY, Autosave, DocId, DocSelection, Intent, PageState, Stamp, WorkspaceSession,
 };
@@ -312,7 +313,8 @@ async fn generated_projects_keep_every_word_through_open_edit_save_and_reopen(
                 s.abandon();
             } else {
                 assert!(s.save_dirty().is_empty());
-                s.write_page(PageState::default()).unwrap();
+                s.write_page(PageState::default(), &ShellState::default())
+                    .unwrap();
                 s.release();
             }
         });

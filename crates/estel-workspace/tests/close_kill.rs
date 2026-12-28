@@ -10,6 +10,7 @@
 mod common;
 
 use common::{project, tree, type_at_end};
+use estel_workspace::shell::ShellState;
 use estel_workspace::{PageState, WorkspaceSession};
 use gpui_kit::{AppContext, TestAppContext};
 
@@ -42,7 +43,9 @@ async fn stopping_between_any_two_writes_of_a_close_leaves_whole_files(cx: &mut 
                 writes += 1;
             }
             if writes < stop_after {
-                session.write_page(PageState::default()).unwrap();
+                session
+                    .write_page(PageState::default(), &ShellState::default())
+                    .unwrap();
             }
             // The program stops here: the lock is let go as a crash would,
             // its file stays.
