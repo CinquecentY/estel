@@ -343,3 +343,34 @@ async fn a_missing_config_file_is_made_when_the_window_closes(cx: &mut TestAppCo
     } = saved.window.expect("a window");
     assert_eq!((w, h), (width, height));
 }
+
+/// Where the window draws its own frame, its close button closes it the
+/// same way a close from the system does: the changes are saved first.
+#[cfg(target_os = "linux")]
+#[gpui_kit::test]
+async fn the_bars_own_close_button_closes_the_window_through_the_save_steps(
+    cx: &mut TestAppContext,
+) {
+    let (folder, handle) = open(cx, "Iron & Rust").await;
+    cx.simulate_window_decorations_change(
+        handle,
+        Decorations::Client {
+            tiling: Tiling::default(),
+        },
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.refresh();
+        window.render_frame(cx);
+        window.click("window-close", cx);
+    })
+    .expect("the window is open");
+    cx.run_until_parked();
+    assert!(
+        cx.update_window(handle, |_, _, _| ()).is_err(),
+        "the window is closed"
+    );
+    assert!(
+        !folder.path().join(".story").join(".lock").exists(),
+        "the project was let go of as on a normal close"
+    );
+}

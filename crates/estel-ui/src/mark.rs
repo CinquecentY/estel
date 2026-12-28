@@ -83,11 +83,11 @@ mod tests {
     /// mark drawn on the bar at `scale`, worked out from the shared outline.
     fn densest_pixels(theme: &Theme, scale: f32) -> Vec<([f32; 3], [f32; 3], [f32; 3])> {
         use estel_assets::mark::coverage;
-        let rgb = |token: Token| {
+        let channels = |token: Token| {
             let c = theme.color(token);
             [f32::from(c.red), f32::from(c.green), f32::from(c.blue)]
         };
-        let background = rgb(Token::BgApp);
+        let background = channels(Token::BgApp);
         let drawing = drawing_for(16.0);
         let side = 16.0 * scale;
         star_centres(drawing)
@@ -107,7 +107,7 @@ mod tests {
                         best = best.max(coverage(drawing, centre, side, x, y));
                     }
                 }
-                let ink = rgb(token);
+                let ink = channels(token);
                 let pixel: Vec<f32> = (0..3)
                     .map(|c| background[c] * (1.0 - best) + ink[c] * best)
                     .collect();
