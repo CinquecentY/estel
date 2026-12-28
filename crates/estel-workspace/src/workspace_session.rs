@@ -124,7 +124,7 @@ impl WorkspaceSession {
                 }),
             }
         }
-        let restored = WorkspaceFile::read_or_default(&project.workspace_file());
+        let restored = project.read_session();
         Ok((
             Self {
                 store,

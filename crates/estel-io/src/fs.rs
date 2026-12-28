@@ -115,18 +115,22 @@ pub fn hide(path: &Path) -> Result<(), FileError> {
 pub enum Reach {
     /// An ordinary file or folder of the project.
     Inside,
-    /// Nothing is there; every part of the way that is there is ordinary.
+    /// Nothing is there yet, and every part of the way that is there is
+    /// ordinary. A write may make the file.
     Missing,
-    /// A link, a junction or another redirection is on the way, or the path
-    /// ends outside the project. Estel never reads or writes it.
+    /// A link is on the way, or the path ends outside the project. Estel
+    /// never reads, writes, locks, hides or deletes it.
     Outside,
 }
 
-/// Where `path`, a path under the project folder `root`, leads. Estel never
-/// follows a link inside a project: a symbolic link, a junction or any other
-/// redirection between `root` and the end of `path` makes it
-/// [`Reach::Outside`], as does a path whose real place is not under the real
-/// place of `root`. The project folder itself may be reached through a link.
+/// Where `path`, a path under the project folder `root`, leads. This is the
+/// one place that decides it, and every path Estel touches in a project
+/// passes here first.
+///
+/// Estel never follows a link below the project folder: a link at any part
+/// of the way from `root` to the end of `path` makes it [`Reach::Outside`].
+/// As a second guard, the real place of the path must lie under the real
+/// place of `root`. The project folder itself may be reached through links.
 pub fn reach(root: &Path, path: &Path) -> Reach {
     let Ok(rest) = path.strip_prefix(root) else {
         return Reach::Outside;
@@ -138,9 +142,11 @@ pub fn reach(root: &Path, path: &Path) -> Reach {
         };
         at.push(name);
         match std::fs::symlink_metadata(&at) {
+            // The rest of the way does not exist: a write may make the leaf;
+            // a missing folder on the way makes that write fail by itself.
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Reach::Missing,
             Err(_) => return Reach::Outside,
-            Ok(meta) if is_redirection(&meta) => return Reach::Outside,
+            Ok(meta) if is_link(meta.file_type()) => return Reach::Outside,
             Ok(_) => {}
         }
     }
@@ -150,17 +156,12 @@ pub fn reach(root: &Path, path: &Path) -> Reach {
     }
 }
 
-/// Whether a file or folder is a link, a junction or another redirection.
-fn is_redirection(meta: &std::fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const REPARSE_POINT: u32 = 0x400;
-        if meta.file_attributes() & REPARSE_POINT != 0 {
-            return true;
-        }
-    }
-    meta.file_type().is_symlink()
+/// A link is a symbolic link or a junction, as the standard library tells
+/// them apart from other files: on Windows a reparse point whose tag names
+/// another place. Files and folders a cloud service keeps in sync carry
+/// reparse points of other kinds and are ordinary files and folders.
+fn is_link(file_type: std::fs::FileType) -> bool {
+    file_type.is_symlink()
 }
 
 /// Makes a new, empty folder with a name that has not been used, under the
@@ -224,6 +225,53 @@ mod tests {
             .unwrap();
         let name = temporary.path().file_name().unwrap().to_str().unwrap();
         assert!(is_leftover_temp(name), "{name}");
+    }
+
+    #[test]
+    fn only_a_symbolic_link_or_a_junction_is_a_link() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("a.md");
+        std::fs::write(&file, "x").unwrap();
+        let inner = folder.path().join("inner");
+        std::fs::create_dir(&inner).unwrap();
+        for ordinary in [&file, &inner] {
+            let kind = std::fs::symlink_metadata(ordinary).unwrap().file_type();
+            assert!(!super::is_link(kind), "{}", ordinary.display());
+            assert_eq!(super::reach(folder.path(), ordinary), super::Reach::Inside);
+        }
+        assert_eq!(
+            super::reach(folder.path(), &folder.path().join("none.md")),
+            super::Reach::Missing
+        );
+        let link = folder.path().join("link");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&inner, &link).unwrap();
+        #[cfg(windows)]
+        {
+            let native = |path: &std::path::Path| path.to_string_lossy().replace('/', "\\");
+            let made = std::process::Command::new("cmd")
+                .arg("/c")
+                .arg("mklink")
+                .arg("/J")
+                .arg(native(&link))
+                .arg(native(&inner))
+                .output()
+                .unwrap();
+            assert!(
+                made.status.success(),
+                "LINK NOT MADE: a junction is needed here"
+            );
+        }
+        let kind = std::fs::symlink_metadata(&link).unwrap().file_type();
+        assert!(
+            super::is_link(kind),
+            "a junction or symbolic link is a link"
+        );
+        assert_eq!(super::reach(folder.path(), &link), super::Reach::Outside);
+        assert_eq!(
+            super::reach(folder.path(), &link.join("a.md")),
+            super::Reach::Outside
+        );
     }
 
     #[test]

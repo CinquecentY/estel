@@ -81,6 +81,20 @@ impl OpenedProject {
     pub fn workspace_file(&self) -> PathBuf {
         self.story_dir().join("workspace.json")
     }
+
+    /// What `.story/workspace.json` holds, or the defaults when it cannot be
+    /// read or is reached through a link.
+    pub fn read_session(&self) -> crate::session_file::WorkspaceFile {
+        let path = self.workspace_file();
+        if reach(&self.root, &path) == Reach::Outside {
+            eprintln!(
+                "estel: {} is a link and was not read; the page starts fresh",
+                path.display()
+            );
+            return Default::default();
+        }
+        crate::session_file::WorkspaceFile::read_or_default(&path)
+    }
 }
 
 /// Opens the project in `folder`.
@@ -92,12 +106,34 @@ pub fn open(folder: &Path) -> Result<OpenedProject, OpenError> {
     }
     let story = folder.join(STORY_DIR);
     let manifest_path = story.join("manifest.yaml");
-    if !std::fs::metadata(&manifest_path).is_ok_and(|meta| meta.is_file()) {
-        return Err(OpenError::NotProject {
+    // Nothing under the folder is touched before this says where it leads.
+    match reach(folder, &manifest_path) {
+        Reach::Missing => {
+            return Err(OpenError::NotProject {
+                path: folder.to_path_buf(),
+            });
+        }
+        Reach::Outside => {
+            return Err(OpenError::Damaged {
+                file: manifest_path,
+                reason: "it is reached through a link".to_owned(),
+            });
+        }
+        Reach::Inside if !std::fs::metadata(&manifest_path).is_ok_and(|meta| meta.is_file()) => {
+            return Err(OpenError::NotProject {
+                path: folder.to_path_buf(),
+            });
+        }
+        Reach::Inside => {}
+    }
+    let lock_path = story.join(".lock");
+    if reach(folder, &lock_path) == Reach::Outside {
+        return Err(OpenError::Unwritable {
             path: folder.to_path_buf(),
+            source: std::io::Error::other("the lock file is a link"),
         });
     }
-    let lock = ProjectLock::acquire(&story.join(".lock")).map_err(|error| match error {
+    let lock = ProjectLock::acquire(&lock_path).map_err(|error| match error {
         LockError::Held { .. } => OpenError::AlreadyOpen {
             path: folder.to_path_buf(),
         },

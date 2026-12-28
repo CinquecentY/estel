@@ -557,12 +557,14 @@ fn link_folder(target: &Path, link: &Path) {
     std::os::unix::fs::symlink(target, link).expect("a symbolic link to a folder");
     #[cfg(windows)]
     if std::os::windows::fs::symlink_dir(target, link).is_err() {
+        // `cmd` reads a `/` inside a path as the start of an option.
+        let native = |path: &Path| path.to_string_lossy().replace('/', "\\");
         let made = std::process::Command::new("cmd")
             .arg("/c")
             .arg("mklink")
             .arg("/J")
-            .arg(link)
-            .arg(target)
+            .arg(native(link))
+            .arg(native(target))
             .output()
             .expect("cmd runs");
         assert!(
