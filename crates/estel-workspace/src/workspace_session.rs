@@ -87,6 +87,9 @@ pub struct WorkspaceSession {
     outline: Outline,
     /// The document of each scene of the reading order that is open.
     scene_docs: HashMap<String, DocId>,
+    /// `.story/workspace.json` could not be read and could not be put aside:
+    /// it is left as it is and not written in this run.
+    keep_session_file: bool,
 }
 
 /// Where a page was, in documents of this session: the scene at the top of
@@ -141,6 +144,7 @@ impl WorkspaceSession {
                 }),
             }
         }
+        let mut keep_session_file = false;
         let restored = match project.read_session() {
             SessionRead::Read(file) => file,
             SessionRead::Fresh => WorkspaceFile::default(),
@@ -153,10 +157,13 @@ impl WorkspaceSession {
                         path.display(),
                         aside.display()
                     ),
-                    Err(error) => eprintln!(
-                        "estel: {} could not be read; the tabs start fresh ({error})",
-                        path.display()
-                    ),
+                    Err(error) => {
+                        keep_session_file = true;
+                        eprintln!(
+                            "estel: {} could not be read or moved aside ({error}); the tabs start fresh and the file is left as it is",
+                            path.display()
+                        );
+                    }
                 }
                 WorkspaceFile::default()
             }
@@ -176,6 +183,7 @@ impl WorkspaceSession {
                 restored,
                 outline: Outline::of(&project.manifest),
                 scene_docs,
+                keep_session_file,
             },
             skipped,
         ))
@@ -331,6 +339,9 @@ impl WorkspaceSession {
         let Some(folder) = &self.folder else {
             return Ok(());
         };
+        if self.keep_session_file {
+            return Ok(());
+        }
         let scene = |doc: DocId| self.store.get(doc)?.scene_id.clone();
         let file = workspace.to_file(
             |tab| {

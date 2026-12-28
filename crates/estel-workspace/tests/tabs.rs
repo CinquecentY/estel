@@ -218,3 +218,23 @@ async fn a_scene_tab_undoes_only_its_scene_and_the_chapter_tab_the_latest_of_its
     assert!(session.read_with(cx, |s, _| s.peek_redo(&[s2])).is_none());
     assert!(session.read_with(cx, |s, _| s.is_dirty(s2)));
 }
+
+#[test]
+fn a_damaged_session_file_that_cannot_be_put_aside_is_never_written_over() {
+    let dir = two_chapters();
+    let damaged = b"{ \"panes\": [ broken";
+    std::fs::write(dir.path().join(".story/workspace.json"), damaged).unwrap();
+    // A file where the folder for damaged files would go: the move fails.
+    std::fs::write(dir.path().join(".story/recovery"), b"in the way").unwrap();
+    let session = open(dir.path());
+    assert_eq!(session.restored_tabs().0, Workspace::default());
+    let mut workspace = Workspace::default();
+    workspace.split();
+    session
+        .write_workspace(&workspace, |_| PageState::default(), &ShellState::default())
+        .unwrap();
+    assert_eq!(
+        std::fs::read(dir.path().join(".story/workspace.json")).unwrap(),
+        damaged
+    );
+}
