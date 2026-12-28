@@ -291,7 +291,9 @@ async fn a_new_project_shows_one_pane_with_the_full_manuscript_under_a_34_px_str
 }
 
 #[gpui_kit::test]
-async fn tabs_are_called_by_the_reading_orders_labels_never_by_file_names(cx: &mut TestAppContext) {
+async fn tabs_are_called_by_the_reading_orders_labels_and_an_untitled_file_by_its_name(
+    cx: &mut TestAppContext,
+) {
     let win = open(
         cx,
         Some(
@@ -318,7 +320,8 @@ async fn tabs_are_called_by_the_reading_orders_labels_never_by_file_names(cx: &m
             "Chapter 1: The Gate",
             "Chapter 2",
             "01. Inside the Vault",
-            "02. Untitled Scene"
+            // No title in the file yet: its name without the extension.
+            "02. b"
         ]
     );
     // A chapter's tab shows that chapter's scenes; a scene's tab one scene.
