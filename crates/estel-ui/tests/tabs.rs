@@ -1479,3 +1479,37 @@ async fn muted_menu_rows_are_skipped_by_keys_and_the_pointer_and_told_as_disable
         assert_ne!(window.find(("menu-row", 3usize)).disabled(), Some(true));
     });
 }
+
+#[gpui_kit::test]
+async fn tabs_that_fit_beside_split_pane_are_not_clipped(cx: &mut TestAppContext) {
+    let win = open(cx, Some(&scene_tabs(&["s3", "s2", "s1"]))).await;
+    with(cx, &win, |window, cx| window.click("split-pane", cx));
+    focus_pane_page(cx, &win, 0);
+    let button = rect_of(cx, &win, "split-pane").unwrap();
+    let row = rect_of(cx, &win, "tabs").unwrap();
+    // The tab area runs right up to the button, with nothing kept beside it.
+    assert!(
+        (row.right() - button.x).abs() < 0.6,
+        "{row:?} then {button:?}"
+    );
+    let ids: Vec<TabId> = (0..3).map(|i| tab_id(cx, &win, 0, i)).collect();
+    let widths: f32 = ids
+        .iter()
+        .map(|id| rect_of(cx, &win, tab_element(*id)).map_or(0.0, |r| r.width))
+        .sum();
+    if widths <= row.width {
+        for id in ids {
+            let tab = rect_of(cx, &win, tab_element(id)).unwrap();
+            assert!(
+                tab.right() <= row.right() + 0.6,
+                "{tab:?} clipped in {row:?}"
+            );
+            assert!(rect_of(cx, &win, ("tab-close", id.0 as usize)).is_some());
+        }
+    }
+    let pane = rect_of(cx, &win, "pane").unwrap();
+    assert!(
+        (pane.right() - button.right() - 6.0).abs() < 0.6,
+        "6 px after the button"
+    );
+}

@@ -3,8 +3,8 @@
 //!
 //! The strip is 34 px high and fixed. Its tabs keep to one line and scroll
 //! sideways when they do not fit (the wheel scrolls them; the active tab is
-//! brought into view). At its right stands `Split Pane`, and room for the
-//! menu button that later milestones fill.
+//! brought into view). At its right stands `Split Pane`; the tabs run up
+//! to it.
 
 use std::rc::Rc;
 
@@ -307,9 +307,7 @@ impl MainWindow {
             .items_center()
             .gap(px(BUTTON_GAP))
             .pr(px(BUTTONS_RIGHT))
-            .child(self.split_button(pane, active.is_some(), window, cx))
-            // The menu button's place: its items come in later milestones.
-            .child(div().w(px(BUTTON)).h(px(BUTTON)).flex_none());
+            .child(self.split_button(pane, active.is_some(), window, cx));
         div()
             .id(numbered("tab-strip", pane))
             .role(Role::TabList)
@@ -537,7 +535,7 @@ impl MainWindow {
         let focused = self.panes.split_focus[pane].is_focused(window);
         let rect = self.layout.panes.get(pane).copied().unwrap_or_default();
         let spot = Rect::new(
-            rect.right() - BUTTONS_RIGHT - 2.0 * BUTTON - BUTTON_GAP,
+            rect.right() - BUTTONS_RIGHT - BUTTON,
             rect.y + (STRIP - BUTTON) / 2.0,
             BUTTON,
             BUTTON,
