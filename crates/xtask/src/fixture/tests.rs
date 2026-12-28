@@ -42,14 +42,15 @@ fn manifest(files: &[File]) -> Value {
     serde_saphyr::from_str(text).expect("the manifest is YAML")
 }
 
-/// Every scene entry of the manifest as `(id, path)`, and every container
-/// as `(id, label, folder)`, in reading order.
-fn entries(manifest: &Value) -> (Vec<(String, String)>, Vec<(String, String, String)>) {
-    fn visit(
-        nodes: &Value,
-        scenes: &mut Vec<(String, String)>,
-        containers: &mut Vec<(String, String, String)>,
-    ) {
+/// A scene of the manifest as `(id, path)`.
+type SceneEntry = (String, String);
+
+/// A container of the manifest as `(id, label, folder)`.
+type ContainerEntry = (String, String, String);
+
+/// Every scene and every container of the manifest, in reading order.
+fn entries(manifest: &Value) -> (Vec<SceneEntry>, Vec<ContainerEntry>) {
+    fn visit(nodes: &Value, scenes: &mut Vec<SceneEntry>, containers: &mut Vec<ContainerEntry>) {
         for node in nodes.as_array().unwrap() {
             let id = node["id"].as_str().unwrap().to_owned();
             if let Some(path) = node.get("path") {
