@@ -335,9 +335,7 @@ fn open_window_of(
             });
             let autosave = has_project.then(|| {
                 let page = prose.clone();
-                cx.new(|cx| {
-                    Autosave::new(session.clone(), move |cx| page.read(cx).is_composing(), cx)
-                })
+                cx.new(|cx| Autosave::new(session.clone(), move |cx| page.read(cx).composing(), cx))
             });
             let view = cx.new(|cx| MainWindow {
                 session,

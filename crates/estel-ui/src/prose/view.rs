@@ -503,11 +503,6 @@ impl ProseView {
         self.caret.selection = selection;
     }
 
-    /// Whether an input method is composing text on the page now.
-    pub fn is_composing(&self) -> bool {
-        self.composition.is_some()
-    }
-
     /// Where the page is: the scene at the top of the view and how far below
     /// its top, and the selection when both its ends are in one scene.
     pub fn page_state(&self, cx: &App) -> PageState {
