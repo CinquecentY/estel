@@ -39,8 +39,9 @@ pub struct Overlays {
     /// A menu that closed and still fades.
     pub fading: Option<OpenMenu>,
     pub toast: Entity<ToastSlot>,
-    /// The toast showing is the one after a paste.
+    /// The toast showing is the one after a paste, made through this page.
     paste_toast: bool,
+    pub(crate) paste_page: Option<gpui_kit::WeakEntity<ProseView>>,
     /// Where the focus was before `F6` gave it to the toast.
     pub(crate) toast_return: Option<FocusHandle>,
     /// The system's folder dialog is open for `Choose Another…`.
@@ -75,6 +76,7 @@ impl Overlays {
             fading: None,
             toast,
             paste_toast: false,
+            paste_page: None,
             toast_return: None,
             choosing: false,
             dialog: DialogFocus::new(cx),
@@ -109,13 +111,19 @@ impl MainWindow {
     /// A scene changed: the paste toast's links no longer speak of the last
     /// step, and a pin menu may no longer fit its marker.
     fn scene_changed(&mut self, cx: &mut Context<Self>) {
+        self.dismiss_paste_toast(cx);
+        self.close_menu(cx);
+    }
+
+    /// The paste toast goes, when it is up.
+    pub(crate) fn dismiss_paste_toast(&mut self, cx: &mut Context<Self>) {
         if self.overlays.paste_toast {
             self.overlays.paste_toast = false;
+            self.overlays.paste_page = None;
             self.overlays
                 .toast
                 .update(cx, |toast, cx| toast.dismiss(cx));
         }
-        self.close_menu(cx);
     }
 
     /// Closes the open menu without a choice.
@@ -273,16 +281,23 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) {
         let (line, make) = shown::paste_toast(words, breaks.len());
+        // The links hold the page weakly: a page whose tab closed is gone,
+        // and they then do nothing.
+        let page = prose.downgrade();
         let convert = {
-            let prose = prose.clone();
+            let page = page.clone();
             Rc::new(move |_: &mut Window, cx: &mut gpui_kit::App| {
-                prose.update(cx, |page, cx| page.make_scene_breaks(doc, &breaks, cx));
+                if let Some(prose) = page.upgrade() {
+                    prose.update(cx, |page, cx| page.make_scene_breaks(doc, &breaks, cx));
+                }
             })
         };
         let undo = {
-            let prose = prose.clone();
+            let page = page.clone();
             Rc::new(move |_: &mut Window, cx: &mut gpui_kit::App| {
-                prose.update(cx, |page, cx| page.undo_now(cx));
+                if let Some(prose) = page.upgrade() {
+                    prose.update(cx, |page, cx| page.undo_now(cx));
+                }
             })
         };
         let content = ToastContent {
@@ -303,6 +318,7 @@ impl MainWindow {
             .toast
             .update(cx, |toast, cx| toast.show(content, window, cx));
         self.overlays.paste_toast = true;
+        self.overlays.paste_page = Some(page);
         cx.notify();
     }
 

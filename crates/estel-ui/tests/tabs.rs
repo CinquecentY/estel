@@ -1293,3 +1293,40 @@ async fn the_paragraph_style_reaches_every_tab_and_every_tab_opened_later(
     with(cx, &win, |window, cx| window.click("split-pane", cx));
     assert_eq!(styles(cx), [ParagraphStyle::BookIndent; 3]);
 }
+
+#[gpui_kit::test]
+async fn the_paste_toast_goes_with_the_tab_it_speaks_of_and_its_links_edit_nothing_after(
+    cx: &mut TestAppContext,
+) {
+    use estel_io::clipboard::{ClipboardRead, MemoryClipboard};
+    use gpui_kit::base::ToastTransitionStatus;
+    let win = open(cx, Some(&scene_tabs(&["s1", "s2"]))).await;
+    let clipboard = std::rc::Rc::new(MemoryClipboard::new());
+    clipboard.set_read(ClipboardRead {
+        text: Some("One.\n***\nTwo.".to_owned()),
+        html: None,
+    });
+    cx.update(|cx| cx.set_global(estel_ui::ClipboardGlobal(clipboard)));
+    focus_pane_page(cx, &win, 0);
+    press(cx, &win, "end ctrl-v");
+    let status = |cx: &mut TestAppContext| {
+        win.view.read_with(cx, |main, cx| main.overlays.toast.read(cx).state().status())
+    };
+    assert!(status(cx).is_some_and(|s| s != ToastTransitionStatus::Ending));
+    let pasted = text_of(cx, &win, "s2");
+    // Closing the tab of the paste: the toast goes.
+    press(cx, &win, "ctrl-w");
+    cx.run_until_parked();
+    assert!(
+        status(cx).is_none_or(|s| s == ToastTransitionStatus::Ending),
+        "{:?}",
+        status(cx)
+    );
+    // A link still on the screen while it fades does nothing.
+    with(cx, &win, |window, cx| {
+        if window.try_find(("toast-link", 1usize)).is_some() {
+            window.click(("toast-link", 1usize), cx);
+        }
+    });
+    assert_eq!(text_of(cx, &win, "s2"), pasted);
+}

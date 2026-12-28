@@ -222,6 +222,16 @@ impl MainWindow {
             }
         }
         self.panes.forget_closed();
+        // The paste toast speaks of one page: it goes when that page's tab
+        // closed.
+        let paste_page_open = self.overlays.paste_page.as_ref().is_some_and(|page| {
+            self.panes
+                .views()
+                .any(|(_, view)| view.entity_id() == page.entity_id())
+        });
+        if !paste_page_open {
+            self.dismiss_paste_toast(cx);
+        }
         let active = self.panes.workspace.active_pane();
         if let Some(view) = self.panes.shown(active) {
             self.prose = view.clone();
