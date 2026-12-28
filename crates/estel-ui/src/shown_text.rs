@@ -1,72 +1,74 @@
-//! Every piece of wording the program itself shows or speaks, gathered in
-//! one place so that a test can read it all: the notices, the window's name
-//! and the spoken labels and tooltips of its controls. What the writer types,
-//! the names of their folders and stories, file contents and lines written
-//! to standard error are not the program's wording and are not here.
+//! Every piece of wording the program itself shows or speaks: notices,
+//! names, spoken labels and tooltips. The code uses these constants, so the
+//! list below is the only place the wording lives, and a test reads all of
+//! it. What the writer types, the names of their folders and stories, file
+//! contents and lines written to standard error are not the program's
+//! wording and are not here.
 //!
-//! A string the program shows and that is not listed here is not checked.
+//! A shown string written anywhere else is not checked.
 
-use std::path::PathBuf;
+/// The name of the program, as the title bar and the system show it.
+pub const ESTEL: &str = "Estel";
 
-use estel_io::project::OpenError;
+/// Where a notice puts the name of a folder.
+pub const FOLDER: &str = "{folder}";
 
-use crate::notice::Notice;
+pub const NOT_FOUND_TITLE: &str = "Folder not found";
+pub const NOT_PROJECT_TITLE: &str = "This folder isn’t an Estel project";
+pub const NOT_PROJECT_BODY: &str =
+    "“{folder}” has no story in it. Start a new project, or choose another folder.";
+pub const ALREADY_OPEN_TITLE: &str = "This project is already open";
+pub const ALREADY_OPEN_BODY: &str = "“{folder}” is open in another Estel window.";
+pub const CANNOT_OPEN_TITLE: &str = "This story can’t be opened";
+pub const DAMAGED_BODY: &str =
+    "Its reading order can’t be read. The file .story/manifest.yaml was left untouched.";
+pub const UNWRITABLE_BODY: &str = "Its folder can’t be written to. Nothing was changed.";
 
-/// The program's own wording, as it is shown. Folder names in notices are
-/// filled with a plain sample name.
-pub fn all() -> Vec<String> {
-    let folder = PathBuf::from("Sample");
-    let errors = [
-        OpenError::NotFound {
-            path: folder.clone(),
-        },
-        OpenError::NotProject {
-            path: folder.clone(),
-        },
-        OpenError::AlreadyOpen {
-            path: folder.clone(),
-        },
-        OpenError::Unwritable {
-            path: folder.clone(),
-            source: std::io::Error::other("sample"),
-        },
-        OpenError::Damaged {
-            file: folder.join(".story/manifest.yaml"),
-            reason: "sample".into(),
-        },
-    ];
-    let mut texts = Vec::new();
-    for error in &errors {
-        let notice = Notice::of(error);
-        texts.push(notice.title);
-        texts.push(notice.body);
-    }
-    texts.extend(
-        [
-            crate::WINDOW_TITLE,
-            crate::title_bar::MINIMISE,
-            crate::title_bar::MAXIMISE,
-            crate::title_bar::RESTORE,
-            crate::title_bar::CLOSE,
-        ]
-        .map(str::to_owned),
-    );
-    texts
-}
+/// What the window buttons are called aloud.
+pub const MINIMISE: &str = "Minimise";
+pub const MAXIMISE: &str = "Maximise";
+pub const RESTORE: &str = "Restore";
+pub const CLOSE: &str = "Close";
+
+/// Every constant above.
+#[cfg(test)]
+const ALL: &[&str] = &[
+    ESTEL,
+    NOT_FOUND_TITLE,
+    NOT_PROJECT_TITLE,
+    NOT_PROJECT_BODY,
+    ALREADY_OPEN_TITLE,
+    ALREADY_OPEN_BODY,
+    CANNOT_OPEN_TITLE,
+    DAMAGED_BODY,
+    UNWRITABLE_BODY,
+    MINIMISE,
+    MAXIMISE,
+    RESTORE,
+    CLOSE,
+];
 
 #[cfg(test)]
 mod tests {
-    use super::all;
+    use super::ALL;
 
     #[test]
     fn the_programs_own_wording_uses_typographic_quotes_and_apostrophes() {
-        let texts = all();
-        assert!(texts.len() > 10, "{texts:?}");
-        for text in texts {
+        for text in ALL {
             assert!(
                 !text.contains(['\'', '"']),
                 "straight quote or apostrophe in shown text: {text}"
             );
         }
+    }
+
+    #[test]
+    fn every_constant_of_the_module_is_in_the_list() {
+        let source = include_str!("shown_text.rs");
+        let declared = source
+            .lines()
+            .filter(|line| line.starts_with("pub const ") && !line.contains("FOLDER:"))
+            .count();
+        assert_eq!(declared, ALL.len());
     }
 }

@@ -10,8 +10,7 @@ pub mod mark;
 mod notice;
 mod options;
 pub mod prose;
-#[cfg(test)]
-mod shown_text;
+pub mod shown_text;
 pub mod theme;
 pub mod title_bar;
 
@@ -43,7 +42,7 @@ pub use options::Options;
 use theme::{ActiveTheme, Theme, ThemeName, Token};
 
 /// The title the system shows for the main window.
-pub const WINDOW_TITLE: &str = "Estel";
+pub const WINDOW_TITLE: &str = shown_text::ESTEL;
 
 /// The family all interface text is set in.
 pub const UI_FONT: &str = "Inter";

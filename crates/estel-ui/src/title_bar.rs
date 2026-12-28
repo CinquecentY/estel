@@ -38,10 +38,7 @@ const ICON: f32 = 16.0;
 const SQUARE_ICON: f32 = 13.0;
 
 /// What a window button is called aloud.
-pub const MINIMISE: &str = "Minimise";
-pub const MAXIMISE: &str = "Maximise";
-pub const RESTORE: &str = "Restore";
-pub const CLOSE: &str = "Close";
+pub use crate::shown_text::{CLOSE, MAXIMISE, MINIMISE, RESTORE};
 
 /// What closes the window when the bar's own close button is pressed.
 pub type CloseWindow = Rc<dyn Fn(&mut Window, &mut App)>;

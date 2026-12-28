@@ -6,6 +6,7 @@ use std::path::Path;
 use estel_io::project::OpenError;
 use gpui_kit::{FontWeight, InteractiveElement, IntoElement, ParentElement, Styled, div, px};
 
+use crate::shown_text as shown;
 use crate::theme::{Theme, Token};
 
 /// The sizes of the two lines and the space between them, in pixels.
@@ -23,30 +24,26 @@ pub struct Notice {
 impl Notice {
     /// The words for a folder that did not open.
     pub fn of(error: &OpenError) -> Self {
+        let named = |text: &str, path: &Path| text.replace(shown::FOLDER, &folder_name(path));
         let (title, body) = match error {
-            OpenError::NotFound { path } => ("Folder not found".to_owned(), path.display().to_string()),
+            OpenError::NotFound { path } => (shown::NOT_FOUND_TITLE, path.display().to_string()),
             OpenError::NotProject { path } => (
-                "This folder isn’t an Estel project".to_owned(),
-                format!(
-                    "“{}” has no story in it. Start a new project, or choose another folder.",
-                    folder_name(path)
-                ),
+                shown::NOT_PROJECT_TITLE,
+                named(shown::NOT_PROJECT_BODY, path),
             ),
             OpenError::AlreadyOpen { path } => (
-                "This project is already open".to_owned(),
-                format!("“{}” is open in another Estel window.", folder_name(path)),
+                shown::ALREADY_OPEN_TITLE,
+                named(shown::ALREADY_OPEN_BODY, path),
             ),
-            OpenError::Damaged { .. } => (
-                "This story can’t be opened".to_owned(),
-                "Its reading order can’t be read. The file .story/manifest.yaml was left untouched."
-                    .to_owned(),
-            ),
-            OpenError::Unwritable { .. } => (
-                "This story can’t be opened".to_owned(),
-                "Its folder can’t be written to. Nothing was changed.".to_owned(),
-            ),
+            OpenError::Damaged { .. } => (shown::CANNOT_OPEN_TITLE, shown::DAMAGED_BODY.to_owned()),
+            OpenError::Unwritable { .. } => {
+                (shown::CANNOT_OPEN_TITLE, shown::UNWRITABLE_BODY.to_owned())
+            }
         };
-        Self { title, body }
+        Self {
+            title: title.to_owned(),
+            body,
+        }
     }
 
     /// The two lines, in the middle of the window.
