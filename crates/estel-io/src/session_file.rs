@@ -98,7 +98,12 @@ impl WorkspaceFile {
         let Ok(text) = std::fs::read_to_string(path) else {
             return Self::default();
         };
-        serde_json::from_str(&text).unwrap_or_default()
+        Self::parse(&text).unwrap_or_default()
+    }
+
+    /// Reads the text of a file; `None` when it is not a session.
+    pub fn parse(text: &str) -> Option<Self> {
+        serde_json::from_str(text).ok()
     }
 
     /// The file's text.

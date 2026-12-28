@@ -258,14 +258,18 @@ fn a_tab_whose_scene_is_gone_is_skipped_and_the_rest_restored() {
 }
 
 #[test]
-fn a_damaged_session_file_means_a_fresh_start_and_stays_as_it_is() {
+fn a_damaged_session_file_means_a_fresh_start_and_is_put_aside_as_it_is() {
     let (dir, session) = project(&[("a.md", "A.\n")]);
     drop(session);
     write(dir.path(), ".story/workspace.json", "{ not json");
     let (again, _) = WorkspaceSession::open_project(dir.path()).unwrap();
     assert_eq!(again.restored_page(), PageState::default());
+    assert!(!dir.path().join(".story/workspace.json").exists());
+    let corrupt = dir.path().join(".story/recovery/corrupt");
+    let kept: Vec<_> = std::fs::read_dir(&corrupt).unwrap().collect();
+    assert_eq!(kept.len(), 1);
     assert_eq!(
-        std::fs::read_to_string(dir.path().join(".story/workspace.json")).unwrap(),
+        std::fs::read_to_string(kept[0].as_ref().unwrap().path()).unwrap(),
         "{ not json"
     );
 }

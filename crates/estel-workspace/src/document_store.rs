@@ -63,16 +63,21 @@ impl OpenDoc {
     /// `.md`. A line break or a tab inside a title counts as a space, so the
     /// name always fits on one line.
     pub fn title(&self) -> String {
-        let from_file = self.doc.frontmatter.as_ref().and_then(|frontmatter| {
-            let title = frontmatter.meta.title.as_deref()?;
-            (!is_blank(title)).then(|| title.replace("\r\n", " ").replace(['\r', '\n', '\t'], " "))
-        });
-        from_file.unwrap_or_else(|| {
+        self.own_title().unwrap_or_else(|| {
             self.path
                 .file_stem()
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned()
+        })
+    }
+
+    /// The `title` of the frontmatter on one line, when there is one that
+    /// is not blank.
+    pub fn own_title(&self) -> Option<String> {
+        self.doc.frontmatter.as_ref().and_then(|frontmatter| {
+            let title = frontmatter.meta.title.as_deref()?;
+            (!is_blank(title)).then(|| title.replace("\r\n", " ").replace(['\r', '\n', '\t'], " "))
         })
     }
 }
@@ -185,6 +190,32 @@ impl DocumentStore {
         self.check(path)?;
         write_atomic(path, text)?;
         Ok(())
+    }
+
+    /// Moves the file at `from` to `to`, making the folders on the way, with
+    /// the same guards as [`Self::write`]: nothing once the project is
+    /// closed, nothing reached through a link at either end. The bytes are
+    /// moved as they are.
+    pub fn move_aside(&self, from: &Path, to: &Path) -> Result<(), StoreError> {
+        if self.closed {
+            return Err(StoreError::Closed {
+                path: from.to_path_buf(),
+            });
+        }
+        self.check(from)?;
+        self.check(to)?;
+        let failed = |source: std::io::Error| {
+            StoreError::File(FileError::Write {
+                path: to.to_path_buf(),
+                source,
+            })
+        };
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent).map_err(failed)?;
+        }
+        // The folders just made are checked again before the move.
+        self.check(to)?;
+        std::fs::rename(from, to).map_err(failed)
     }
 
     /// Opens a scene file, or returns the document that already holds it.

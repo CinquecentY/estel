@@ -82,19 +82,55 @@ impl OpenedProject {
         self.story_dir().join("workspace.json")
     }
 
-    /// What `.story/workspace.json` holds, or the defaults when it cannot be
-    /// read or is reached through a link.
-    pub fn read_session(&self) -> crate::session_file::WorkspaceFile {
+    /// What `.story/workspace.json` holds. A file reached through a link is
+    /// not read.
+    pub fn read_session(&self) -> SessionRead {
         let path = self.workspace_file();
-        if reach(&self.root, &path) == Reach::Outside {
-            eprintln!(
-                "estel: {} is a link and was not read; the page starts fresh",
-                path.display()
-            );
-            return Default::default();
+        match reach(&self.root, &path) {
+            Reach::Outside => {
+                eprintln!(
+                    "estel: {} is a link and was not read; the page starts fresh",
+                    path.display()
+                );
+                SessionRead::Fresh
+            }
+            Reach::Missing => SessionRead::Fresh,
+            Reach::Inside => match std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|text| crate::session_file::WorkspaceFile::parse(&text))
+            {
+                Some(file) => SessionRead::Read(file),
+                None => SessionRead::Unreadable(path),
+            },
         }
-        crate::session_file::WorkspaceFile::read_or_default(&path)
     }
+
+    /// Where a project file that cannot be read is put aside:
+    /// `.story/recovery/corrupt/<stem>-<time>.<extension>`, with ` (2)`,
+    /// ` (3)` when that name is taken.
+    pub fn corrupt_place(&self, stem: &str, extension: &str) -> PathBuf {
+        let folder = self.story_dir().join("recovery").join("corrupt");
+        let time = jiff::Timestamp::now()
+            .strftime("%Y%m%dT%H%M%SZ")
+            .to_string();
+        let mut name = format!("{stem}-{time}.{extension}");
+        let mut count = 1;
+        while folder.join(&name).exists() {
+            count += 1;
+            name = format!("{stem}-{time} ({count}).{extension}");
+        }
+        folder.join(name)
+    }
+}
+
+/// What reading `.story/workspace.json` gave.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SessionRead {
+    Read(crate::session_file::WorkspaceFile),
+    /// No file, or one reached through a link: the default tabs.
+    Fresh,
+    /// A file that is not a session: put aside, then the default tabs.
+    Unreadable(PathBuf),
 }
 
 /// Opens the project in `folder`.

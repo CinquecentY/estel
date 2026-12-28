@@ -6,8 +6,10 @@ mod document_store;
 mod height_map;
 mod history;
 mod multibuffer;
+pub mod outline;
 pub mod overlay;
 pub mod shell;
+pub mod tabs;
 mod workspace_session;
 
 pub use autosave::{AUTOSAVE_DELAY, Autosave};

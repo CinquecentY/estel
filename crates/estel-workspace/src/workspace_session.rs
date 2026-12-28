@@ -9,8 +9,13 @@ use estel_core::edit::{Change, Edit};
 use estel_core::{BlockKind, SceneDoc};
 use estel_io::fs::new_temp_folder;
 use estel_io::lock::ProjectLock;
+use estel_io::project::SessionRead;
 use estel_io::project::{OpenError, write_plain_project};
 use estel_io::session_file::{Caret, LeftDock, Scroll, WorkspaceFile};
+use std::collections::HashMap;
+
+use crate::outline::{Outline, Scope};
+use crate::tabs::{TabId, Workspace};
 
 use crate::shell::{ShellState, clamp_left_width};
 use estel_io::text::normalize;
@@ -74,6 +79,10 @@ pub struct WorkspaceSession {
     lock: Option<ProjectLock>,
     /// What `.story/workspace.json` held when the project was opened.
     restored: WorkspaceFile,
+    /// The reading order's levels, numbers and labels.
+    outline: Outline,
+    /// The document of each scene of the reading order that is open.
+    scene_docs: HashMap<String, DocId>,
 }
 
 /// Where a page was, in documents of this session: the scene at the top of
@@ -128,7 +137,31 @@ impl WorkspaceSession {
                 }),
             }
         }
-        let restored = project.read_session();
+        let restored = match project.read_session() {
+            SessionRead::Read(file) => file,
+            SessionRead::Fresh => WorkspaceFile::default(),
+            SessionRead::Unreadable(path) => {
+                // Put aside, under the lock, as it is; the tabs start fresh.
+                let aside = project.corrupt_place("workspace", "json");
+                match store.move_aside(&path, &aside) {
+                    Ok(()) => eprintln!(
+                        "estel: {} could not be read and was moved to {}; the tabs start fresh",
+                        path.display(),
+                        aside.display()
+                    ),
+                    Err(error) => eprintln!(
+                        "estel: {} could not be read; the tabs start fresh ({error})",
+                        path.display()
+                    ),
+                }
+                WorkspaceFile::default()
+            }
+        };
+        let scene_docs = store
+            .ids()
+            .iter()
+            .filter_map(|&doc| Some((store.get(doc)?.scene_id.clone()?, doc)))
+            .collect();
         Ok((
             Self {
                 store,
@@ -137,6 +170,8 @@ impl WorkspaceSession {
                 history: EditHistory::default(),
                 lock: Some(project.lock),
                 restored,
+                outline: Outline::of(&project.manifest),
+                scene_docs,
             },
             skipped,
         ))
@@ -183,21 +218,90 @@ impl WorkspaceSession {
         self.folder.as_deref()
     }
 
-    /// Where the page was when the project was last closed, in documents of
-    /// this session. A scene that is no longer open is skipped.
-    pub fn restored_page(&self) -> PageState {
-        let Some(tab) = self.restored.manuscript_tab() else {
-            return PageState::default();
-        };
-        PageState {
-            scroll: tab
-                .scroll
-                .as_ref()
-                .and_then(|scroll| Some((self.store.of_scene(&scroll.scene)?, scroll.offset))),
-            caret: tab.caret.as_ref().and_then(|caret| {
-                Some((self.store.of_scene(&caret.scene)?, caret.anchor, caret.head))
-            }),
+    /// The reading order's levels and numbers.
+    pub fn outline(&self) -> &Outline {
+        &self.outline
+    }
+
+    /// Whether the project has what `scope` names: the manuscript; a
+    /// container of the reading order; a scene that is open.
+    pub fn holds(&self, scope: &Scope) -> bool {
+        match scope {
+            Scope::Manuscript => true,
+            Scope::Container(_) => self.outline.holds(scope),
+            Scope::Scene(id) => self.scene_docs.contains_key(id),
         }
+    }
+
+    /// The open documents `scope` shows, in reading order. The manuscript is
+    /// every open document.
+    pub fn docs_of(&self, scope: &Scope) -> Vec<DocId> {
+        match scope {
+            Scope::Manuscript => self.store.ids().to_vec(),
+            Scope::Container(id) => self
+                .outline
+                .container(id)
+                .map(|entry| {
+                    entry
+                        .scenes
+                        .iter()
+                        .filter_map(|scene| self.scene_docs.get(scene).copied())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            Scope::Scene(id) => self.scene_docs.get(id).copied().into_iter().collect(),
+        }
+    }
+
+    /// The label `scope` is shown by: a scene by its number and the title
+    /// in its file.
+    pub fn label_of(&self, scope: &Scope) -> String {
+        let title = match scope {
+            Scope::Scene(id) => self
+                .scene_docs
+                .get(id)
+                .and_then(|doc| self.store.get(*doc))
+                .and_then(|open| open.own_title()),
+            _ => None,
+        };
+        self.outline.label(scope, title.as_deref())
+    }
+
+    /// The tabs as they were when the project was last closed, with where
+    /// each tab's page was, in documents of this session. A tab whose scene
+    /// or container is gone is skipped; a place in a scene that is gone is
+    /// left out, so that tab opens at its top.
+    pub fn restored_tabs(&self) -> (Workspace, HashMap<TabId, PageState>) {
+        let (workspace, places) = Workspace::restore(&self.restored, |scope| self.holds(scope));
+        let pages = places
+            .into_iter()
+            .map(|(tab, (scroll, caret))| {
+                let page = PageState {
+                    scroll: scroll.and_then(|scroll| {
+                        Some((*self.scene_docs.get(&scroll.scene)?, scroll.offset))
+                    }),
+                    caret: caret.and_then(|caret| {
+                        Some((
+                            *self.scene_docs.get(&caret.scene)?,
+                            caret.anchor,
+                            caret.head,
+                        ))
+                    }),
+                };
+                (tab, page)
+            })
+            .collect();
+        (workspace, pages)
+    }
+
+    /// Where the page was in the active tab of the active pane, when the
+    /// project was last closed.
+    pub fn restored_page(&self) -> PageState {
+        let (workspace, pages) = self.restored_tabs();
+        workspace
+            .active_tab()
+            .and_then(|tab| pages.get(&tab.id).copied())
+            .unwrap_or_default()
     }
 
     /// The shell as it was when the project was last closed: the left dock
@@ -210,42 +314,53 @@ impl WorkspaceSession {
         shell
     }
 
-    /// Writes `.story/workspace.json` with `page` and the left dock of
-    /// `shell`. A session without a project writes nothing; one whose
-    /// project was closed refuses.
-    pub fn write_page(&self, page: PageState, shell: &ShellState) -> Result<(), StoreError> {
+    /// Writes `.story/workspace.json`: the panes and tabs of `workspace`,
+    /// each tab's page as `page_of` gives it, and the left dock of `shell`.
+    /// A session without a project writes nothing; one whose project was
+    /// closed refuses.
+    pub fn write_workspace(
+        &self,
+        workspace: &Workspace,
+        page_of: impl Fn(TabId) -> PageState,
+        shell: &ShellState,
+    ) -> Result<(), StoreError> {
         let Some(folder) = &self.folder else {
             return Ok(());
         };
         let scene = |doc: DocId| self.store.get(doc)?.scene_id.clone();
-        let scroll = page.scroll.and_then(|(doc, offset)| {
-            Some(Scroll {
-                scene: scene(doc)?,
-                offset,
-            })
-        });
-        let caret = page.caret.and_then(|(doc, anchor, head)| {
-            Some(Caret {
-                scene: scene(doc)?,
-                anchor,
-                head,
-            })
-        });
+        let file = workspace.to_file(
+            |tab| {
+                let page = page_of(tab);
+                let scroll = page.scroll.and_then(|(doc, offset)| {
+                    Some(Scroll {
+                        scene: scene(doc)?,
+                        offset,
+                    })
+                });
+                let caret = page.caret.and_then(|(doc, anchor, head)| {
+                    Some(Caret {
+                        scene: scene(doc)?,
+                        anchor,
+                        head,
+                    })
+                });
+                (scroll, caret)
+            },
+            LeftDock {
+                open: shell.left.open,
+                width: f64::from(shell.left.size),
+            },
+        );
         let path = folder
             .join(estel_io::project::STORY_DIR)
             .join("workspace.json");
-        self.store.write(
-            &path,
-            &WorkspaceFile::of_manuscript(
-                scroll,
-                caret,
-                LeftDock {
-                    open: shell.left.open,
-                    width: f64::from(shell.left.size),
-                },
-            )
-            .to_text(),
-        )
+        self.store.write(&path, &file.to_text())
+    }
+
+    /// Writes `.story/workspace.json` with one pane showing the manuscript
+    /// at `page`.
+    pub fn write_page(&self, page: PageState, shell: &ShellState) -> Result<(), StoreError> {
+        self.write_workspace(&Workspace::default(), |_| page, shell)
     }
 
     /// Whether this session's project was closed: its lock is let go of and
