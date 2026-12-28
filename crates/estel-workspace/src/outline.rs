@@ -142,9 +142,8 @@ impl Outline {
             },
             Scope::Scene(id) => {
                 let title = scene_title
-                    .map(str::trim)
-                    .filter(|title| !title.is_empty())
-                    .unwrap_or(UNTITLED_SCENE);
+                    .and_then(one_line)
+                    .unwrap_or_else(|| UNTITLED_SCENE.to_owned());
                 match self.scene_numbers.get(id) {
                     Some(number) => format!("{number:02}. {title}"),
                     None => title.to_owned(),
@@ -154,6 +153,14 @@ impl Outline {
     }
 }
 
+/// A title on one line: a line break or a tab counts as a space, and the
+/// ends are trimmed. `None` for a title that is blank.
+pub fn one_line(title: &str) -> Option<String> {
+    let line = title.replace("\r\n", " ").replace(['\r', '\n', '\t'], " ");
+    let line = line.trim();
+    (!line.is_empty()).then(|| line.to_owned())
+}
+
 fn container_label(entry: &ContainerEntry) -> String {
     let number = if entry.roman {
         roman(entry.number)
@@ -161,9 +168,9 @@ fn container_label(entry: &ContainerEntry) -> String {
         entry.number.to_string()
     };
     let named = format!("{} {number}", entry.word);
-    match entry.title.as_deref().map(str::trim) {
-        Some(title) if !title.is_empty() => format!("{named}: {title}"),
-        _ => named,
+    match entry.title.as_deref().and_then(one_line) {
+        Some(title) => format!("{named}: {title}"),
+        None => named,
     }
 }
 
@@ -333,6 +340,29 @@ manuscript:
         assert_eq!(label("p1"), "Part I");
         assert_eq!(label("p2"), "Part II");
         assert_eq!(label("e3"), "Episode 3");
+    }
+
+    #[test]
+    fn a_title_with_line_breaks_or_tabs_is_shown_on_one_line() {
+        let outline = Outline::of(&manifest(
+            "title: T
+manuscript:
+  - id: c1
+    label: Chapter
+    title: \"The\\r\\nDeep\\tVault\\n\"
+    folder: manuscript/One
+    children:
+      - { id: s1, path: manuscript/One/a.md }
+",
+        ));
+        assert_eq!(
+            outline.label(&Scope::Container("c1".into()), None),
+            "Chapter 1: The Deep Vault"
+        );
+        assert_eq!(
+            outline.label(&Scope::Scene("s1".into()), Some("Two\nLines")),
+            "01. Two Lines"
+        );
     }
 
     #[test]
