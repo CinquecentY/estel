@@ -5,9 +5,11 @@ extern crate gpui_kit as gpui;
 
 mod actions;
 mod assets;
+mod keys;
 pub mod kit;
 pub mod mark;
 mod notice;
+mod opening;
 mod options;
 pub mod overlays;
 pub mod panes;
@@ -23,15 +25,13 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use estel_io::clipboard::{Clipboard, SystemClipboard};
-use estel_io::config::{self, GlobalConfig, Rect, WindowPlace};
+use estel_io::config::{self, GlobalConfig, WindowPlace};
 use estel_workspace::shell::{ShellLayout, ShellState, solve_shell_layout};
 use estel_workspace::{Autosave, WorkspaceSession};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Bounds, Context, Entity, FocusHandle, Global,
-    InteractiveElement, IntoElement, KeyBinding, ParentElement, QuitMode, Render, Styled, Task,
-    TaskExt, Window, WindowBounds, div, point, px, size,
+    AnyWindowHandle, App, AppContext, Context, Entity, FocusHandle, Global, InteractiveElement,
+    IntoElement, ParentElement, QuitMode, Render, Styled, Task, TaskExt, Window, WindowBounds, div,
 };
-use prose::nav::Step;
 use prose::typography::ParagraphStyle;
 use prose::view::ProseView;
 use title_bar::TitleBar;
@@ -67,108 +67,8 @@ pub struct ClipboardGlobal(pub Rc<dyn Clipboard>);
 impl Global for ClipboardGlobal {}
 
 /// The key context of the page, in which the caret keys are bound.
-const EDITOR_CONTEXT: &str = "ProseEditor";
-const WINDOW_CONTEXT: &str = "EstelWindow";
-
-/// The caret keys: each of the steps with its key, with and without Shift,
-/// and the keys for select-all and copy. Nothing is bound for Escape, Tab,
-/// cut, paste or kill-line.
-fn bind_caret_keys(cx: &mut App) {
-    const STEPS: [(&str, &str, Step); 14] = [
-        ("left", "shift-left", Step::Left),
-        ("right", "shift-right", Step::Right),
-        ("ctrl-left", "ctrl-shift-left", Step::WordStart),
-        ("ctrl-right", "ctrl-shift-right", Step::WordEnd),
-        ("home", "shift-home", Step::RowStart),
-        ("end", "shift-end", Step::RowEnd),
-        ("ctrl-up", "ctrl-shift-up", Step::ParagraphUp),
-        ("ctrl-down", "ctrl-shift-down", Step::ParagraphDown),
-        ("up", "shift-up", Step::RowUp),
-        ("down", "shift-down", Step::RowDown),
-        ("pageup", "shift-pageup", Step::PageUp),
-        ("pagedown", "shift-pagedown", Step::PageDown),
-        ("ctrl-home", "ctrl-shift-home", Step::SceneOrPageStart),
-        ("ctrl-end", "ctrl-shift-end", Step::SceneOrPageEnd),
-    ];
-    let mut bindings = Vec::with_capacity(2 * STEPS.len() + 2);
-    for (key, shifted, step) in STEPS {
-        bindings.push(KeyBinding::new(
-            key,
-            MoveCaret {
-                step,
-                extend: false,
-            },
-            Some(EDITOR_CONTEXT),
-        ));
-        bindings.push(KeyBinding::new(
-            shifted,
-            MoveCaret { step, extend: true },
-            Some(EDITOR_CONTEXT),
-        ));
-    }
-    bindings.push(KeyBinding::new("ctrl-a", SelectAll, Some(EDITOR_CONTEXT)));
-    bindings.push(KeyBinding::new(
-        "escape",
-        CollapseMarker,
-        Some(EDITOR_CONTEXT),
-    ));
-    bindings.push(KeyBinding::new(
-        "shift-f10",
-        OpenContextMenu,
-        Some(EDITOR_CONTEXT),
-    ));
-    bindings.push(KeyBinding::new(
-        "menu",
-        OpenContextMenu,
-        Some(EDITOR_CONTEXT),
-    ));
-    bindings.push(KeyBinding::new(
-        "ctrl-c",
-        CopySelection,
-        Some(EDITOR_CONTEXT),
-    ));
-    cx.bind_keys(bindings);
-}
-
-/// The editing keys, and the key that saves. The page's own keys are in the
-/// context of the editor; saving is in the window's, so it works wherever the
-/// focus is in the window.
-fn bind_edit_keys(cx: &mut App) {
-    fn editor(key: &'static str, action: impl gpui_kit::Action) -> KeyBinding {
-        KeyBinding::new(key, action, Some(EDITOR_CONTEXT))
-    }
-    cx.bind_keys([
-        editor("enter", InsertNewline),
-        editor("shift-enter", InsertSoftBreak),
-        editor("backspace", DeleteBackward),
-        editor("delete", DeleteForward),
-        editor("ctrl-backspace", DeleteWordBackward),
-        editor("ctrl-delete", DeleteWordForward),
-        editor("tab", IndentItem),
-        editor("shift-tab", OutdentItem),
-        editor("ctrl-b", ToggleBold),
-        editor("ctrl-i", ToggleItalic),
-        editor("ctrl-shift-x", ToggleStrike),
-        editor("ctrl-x", CutSelection),
-        editor("ctrl-v", Paste),
-        editor("ctrl-shift-v", PasteAsPlainText),
-        editor("ctrl-z", Undo),
-        editor("ctrl-y", Redo),
-        editor("ctrl-shift-z", Redo),
-        // `ctrl-k` has an action of its own, which does nothing, so that the
-        // toolkit gives the first stroke of the chord its time limit.
-        editor("ctrl-k", StartChord),
-        editor("ctrl-k m", ToggleMarkerNotes),
-        KeyBinding::new("ctrl-s", SaveAll, Some(WINDOW_CONTEXT)),
-        // The shell's keys work wherever the focus is in the window.
-        KeyBinding::new("ctrl-k", StartChord, Some(WINDOW_CONTEXT)),
-        KeyBinding::new("ctrl-k b", ToggleLeftDock, Some(WINDOW_CONTEXT)),
-        KeyBinding::new("f6", FocusNextRegion, Some(WINDOW_CONTEXT)),
-        KeyBinding::new("shift-f6", FocusPreviousRegion, Some(WINDOW_CONTEXT)),
-        KeyBinding::new("enter", ToggleLeftDock, Some(shell::RAIL_CONTEXT)),
-        KeyBinding::new("space", ToggleLeftDock, Some(shell::RAIL_CONTEXT)),
-    ]);
-}
+pub(crate) const EDITOR_CONTEXT: &str = "ProseEditor";
+pub(crate) const WINDOW_CONTEXT: &str = "EstelWindow";
 
 /// The main window: the scenes of the folder as one page of prose. A folder
 /// without scenes shows the theme's background and nothing else.
@@ -750,45 +650,6 @@ pub fn open_notice_window(
     )
 }
 
-/// The visible area of each present display, and of the primary one.
-fn display_areas(cx: &App) -> (Vec<Rect>, Option<Rect>) {
-    let rect = |bounds: Bounds<gpui_kit::Pixels>| Rect {
-        x: f32::from(bounds.origin.x),
-        y: f32::from(bounds.origin.y),
-        width: f32::from(bounds.size.width),
-        height: f32::from(bounds.size.height),
-    };
-    let all = cx
-        .displays()
-        .iter()
-        .map(|display| rect(display.visible_bounds()))
-        .collect();
-    let primary = cx
-        .primary_display()
-        .map(|display| rect(display.visible_bounds()));
-    (all, primary)
-}
-
-/// Where the window opens, from what `config` kept, on the displays there
-/// are now.
-fn opening_bounds(config: &ConfigFile, cx: &App) -> Option<WindowBounds> {
-    let (displays, primary) = display_areas(cx);
-    let primary = primary.or_else(|| displays.first().copied())?;
-    let saved = config.window();
-    let rect = config::place_on(saved, &displays, primary);
-    let bounds = Bounds::new(
-        point(px(rect.x), px(rect.y)),
-        size(px(rect.width), px(rect.height)),
-    );
-    Some(
-        if saved.is_some_and(|place| place.maximized && place.is_real()) {
-            WindowBounds::Maximized(bounds)
-        } else {
-            WindowBounds::Windowed(bounds)
-        },
-    )
-}
-
 fn open_window_of(
     cx: &mut App,
     theme: ThemeName,
@@ -800,7 +661,7 @@ fn open_window_of(
     cx.set_global(ActiveTheme(Theme::new(theme)));
     let bounds = config
         .as_ref()
-        .and_then(|config| opening_bounds(config, cx));
+        .and_then(|config| opening::opening_bounds(config, cx));
     gpui_kit::open_window(
         kit::chrome::window_options(WINDOW_TITLE, bounds),
         cx,
@@ -968,8 +829,8 @@ fn bind_driver_chords(cx: &mut App) {
 pub fn prepare_app(cx: &mut App) {
     gpui_kit::init(cx);
     install_fonts(cx);
-    bind_caret_keys(cx);
-    bind_edit_keys(cx);
+    keys::bind_caret_keys(cx);
+    keys::bind_edit_keys(cx);
     kit::menu::bind_keys(cx);
     kit::toast::bind_keys(cx);
     tab_strip::bind_keys(cx, WINDOW_CONTEXT);
