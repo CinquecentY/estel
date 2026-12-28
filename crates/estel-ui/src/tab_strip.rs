@@ -750,7 +750,7 @@ impl MainWindow {
         entries.extend([
             item(
                 shown::OPEN_IN_OTHER_PANE,
-                Some("columns"),
+                None,
                 None,
                 false,
                 act(|main, pane, index, window, cx| {
