@@ -149,13 +149,16 @@ pub fn safe_name(title: &str) -> String {
     if name.is_empty() {
         return "Untitled".to_owned();
     }
-    let base = name.split('.').next().unwrap_or("").to_ascii_uppercase();
+    // Windows reserves these names with any extension, so the mark goes
+    // before the first dot.
+    let base_end = name.find('.').unwrap_or(name.len());
+    let base = name[..base_end].to_ascii_uppercase();
     let reserved = matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || ((base.starts_with("COM") || base.starts_with("LPT"))
             && base.len() == 4
             && matches!(base.as_bytes()[3], b'1'..=b'9'));
     if reserved {
-        name.push('_');
+        name.insert(base_end, '_');
     }
     name
 }

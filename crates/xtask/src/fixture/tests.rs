@@ -404,7 +404,9 @@ fn safe_names_drop_what_a_file_name_cannot_hold() {
     assert_eq!(safe_name("???"), "Untitled");
     assert_eq!(safe_name("CON"), "CON_");
     assert_eq!(safe_name("aux"), "aux_");
-    assert_eq!(safe_name("com7.notes"), "com7.notes_");
+    assert_eq!(safe_name("com7.notes"), "com7_.notes");
+    assert_eq!(safe_name("CON.txt"), "CON_.txt");
+    assert_eq!(safe_name("lpt1.a.b"), "lpt1_.a.b");
     assert_eq!(safe_name("Console"), "Console");
     assert_eq!(safe_name("“Run,” She Said"), "“Run,” She Said");
     let long = safe_name(&"é".repeat(100));
