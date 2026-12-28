@@ -39,6 +39,18 @@ async fn open_with_view(
         .update(|cx| open_main_window(cx, ThemeName::SlateDark, session))
         .await
         .expect("the main window opens");
+    // The window asks for a frame of its own. The test platform does not
+    // answer that request, so on Linux the tests give the window what a
+    // desktop that grants it would.
+    if cfg!(target_os = "linux") {
+        cx.simulate_window_decorations_change(
+            handle,
+            Decorations::Client {
+                tiling: Tiling::default(),
+            },
+        );
+        draw(cx, handle);
+    }
     (folder, handle, view)
 }
 
@@ -251,6 +263,34 @@ async fn the_bar_and_its_buttons_start_with_and_without_a_frame_of_the_composito
             "{decorations:?}"
         );
     }
+}
+
+/// Before a Linux desktop has answered the window's request for a frame of
+/// its own, the window counts as framed by the compositor: the bar shows no
+/// buttons and no resize bands. On Windows the system runs the buttons
+/// whatever the decorations say.
+#[gpui_kit::test]
+async fn a_window_shows_buttons_on_linux_only_once_it_draws_its_own_frame(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (_folder, session) = project("Iron & Rust");
+    let (handle, _) = cx
+        .update(|cx| open_main_window(cx, ThemeName::SlateDark, session))
+        .await
+        .expect("the main window opens");
+    let decorations = cx
+        .update_window(handle, |_, window, _| window.window_decorations())
+        .expect("the window is open");
+    assert_eq!(
+        decorations,
+        Decorations::Server,
+        "the test platform's default"
+    );
+    let linux = cfg!(target_os = "linux");
+    for id in BUTTONS {
+        assert_eq!(has(cx, handle, id), !linux, "{id}");
+    }
+    assert!(!has(cx, handle, "resize-top"));
+    assert!(has(cx, handle, "title-bar-wordmark"));
 }
 
 fn config_with(folder: &std::path::Path, text: &str) -> std::path::PathBuf {

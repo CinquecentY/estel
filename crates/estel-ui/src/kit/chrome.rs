@@ -5,8 +5,8 @@
 
 use gpui_kit::{
     AnyElement, CursorStyle, Decorations, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Pixels, ResizeEdge, Size, Styled, TitlebarOptions, Window, WindowBounds,
-    WindowControlArea, WindowDecorations, WindowOptions, div, px, size,
+    ParentElement, Pixels, ResizeEdge, Size, Styled, TestSupportExt, TitlebarOptions, Window,
+    WindowBounds, WindowControlArea, WindowDecorations, WindowOptions, div, px, size,
 };
 
 /// The smallest the window can be made.
@@ -111,13 +111,15 @@ pub fn resize_bands(window: &Window) -> Vec<AnyElement> {
     }
     let band = px(RESIZE_BAND);
     let edge = |id: &'static str, edge: ResizeEdge, cursor: CursorStyle| {
-        div().id(id).absolute().cursor(cursor).on_mouse_down(
-            MouseButton::Left,
-            move |_, window, cx| {
+        div()
+            .id(id)
+            .test_support()
+            .absolute()
+            .cursor(cursor)
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 cx.stop_propagation();
                 window.start_window_resize(edge);
-            },
-        )
+            })
     };
     vec![
         edge("resize-top", ResizeEdge::Top, CursorStyle::ResizeUpDown)
