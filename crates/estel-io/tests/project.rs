@@ -548,3 +548,171 @@ fn a_plain_project_lists_its_files_in_name_order() {
     assert_eq!(names, ["a.md", "b.md"]);
     assert_eq!(opened.manifest.title, "Sample");
 }
+
+/// Makes `link` point at the folder `target`: a symbolic link where the
+/// system allows one, else (on Windows) a junction. Panics, saying why, when
+/// neither can be made, so a link test never passes without a link.
+fn link_folder(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).expect("a symbolic link to a folder");
+    #[cfg(windows)]
+    if std::os::windows::fs::symlink_dir(target, link).is_err() {
+        let made = std::process::Command::new("cmd")
+            .arg("/c")
+            .arg("mklink")
+            .arg("/J")
+            .arg(link)
+            .arg(target)
+            .output()
+            .expect("cmd runs");
+        assert!(
+            made.status.success() && link.exists(),
+            "LINK NOT MADE: this machine can make neither a folder link nor a junction, so the link rule is not checked: {}",
+            String::from_utf8_lossy(&made.stderr)
+        );
+    }
+}
+
+/// Makes `link` point at the file `target`, or says loudly that this
+/// machine cannot and returns false.
+fn link_file(target: &Path, link: &Path) -> bool {
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(target, link);
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file(target, link);
+    if let Err(error) = &made {
+        eprintln!(
+            "LINK NOT MADE: this machine cannot make a link to a file ({error}); the linked-file case is NOT checked here"
+        );
+    }
+    made.is_ok()
+}
+
+fn stamp_of(path: &Path) -> (Vec<u8>, std::time::SystemTime) {
+    (
+        std::fs::read(path).unwrap(),
+        std::fs::metadata(path).unwrap().modified().unwrap(),
+    )
+}
+
+#[test]
+fn a_scene_reached_through_a_linked_folder_is_missing_and_never_read() {
+    let outside = tempfile::tempdir().unwrap();
+    write(
+        outside.path(),
+        "x.md",
+        "---\nid: scn_0000000a\n---\n\nOutside text.\n",
+    );
+    write(outside.path(), "y.md", "Untracked outside.\n");
+    let before = stamp_of(&outside.path().join("x.md"));
+    let dir = project();
+    let chapter = dir.path().join("manuscript/Arc One/Chapter One");
+    link_folder(outside.path(), &chapter.join("Link"));
+    let text = MANIFEST.replace(
+        "          - { id: scn_00000001, path: manuscript/Arc One/Chapter One/The Arrival.md }\n",
+        "          - { id: scn_00000001, path: manuscript/Arc One/Chapter One/The Arrival.md }\n          - { id: scn_0000000a, path: manuscript/Arc One/Chapter One/Link/x.md }\n",
+    );
+    write(dir.path(), ".story/manifest.yaml", &text);
+    let manifest_before = std::fs::read(dir.path().join(".story/manifest.yaml")).unwrap();
+    let opened = open(dir.path()).unwrap();
+    assert_eq!(opened.scenes.len(), 2);
+    assert!(!opened.scenes[0].missing, "the rest of the project opens");
+    assert!(opened.scenes[1].missing, "a linked scene counts as missing");
+    assert!(
+        !opened.manifest_written,
+        "the file behind the link is not listed as new"
+    );
+    drop(opened);
+    assert_eq!(
+        std::fs::read(dir.path().join(".story/manifest.yaml")).unwrap(),
+        manifest_before
+    );
+    assert_eq!(stamp_of(&outside.path().join("x.md")), before);
+}
+
+#[test]
+fn a_container_folder_that_is_a_link_holds_no_readable_scene() {
+    let outside = tempfile::tempdir().unwrap();
+    write(outside.path(), "Chapter One/The Arrival.md", "Outside.\n");
+    let before = stamp_of(&outside.path().join("Chapter One/The Arrival.md"));
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), ".story/manifest.yaml", MANIFEST);
+    std::fs::create_dir_all(dir.path().join("manuscript")).unwrap();
+    link_folder(outside.path(), &dir.path().join("manuscript/Arc One"));
+    let opened = open(dir.path()).unwrap();
+    assert!(opened.scenes[0].missing);
+    drop(opened);
+    assert_eq!(
+        stamp_of(&outside.path().join("Chapter One/The Arrival.md")),
+        before
+    );
+}
+
+#[test]
+fn a_scene_file_that_is_a_link_is_missing_and_never_read() {
+    let outside = tempfile::tempdir().unwrap();
+    write(outside.path(), "x.md", "Outside.\n");
+    let before = stamp_of(&outside.path().join("x.md"));
+    let dir = project();
+    let scene = dir
+        .path()
+        .join("manuscript/Arc One/Chapter One/The Arrival.md");
+    std::fs::remove_file(&scene).unwrap();
+    if !link_file(&outside.path().join("x.md"), &scene) {
+        return;
+    }
+    let opened = open(dir.path()).unwrap();
+    assert!(opened.scenes[0].missing);
+    drop(opened);
+    assert_eq!(stamp_of(&outside.path().join("x.md")), before);
+}
+
+#[test]
+fn a_project_reached_through_a_link_opens() {
+    let dir = project();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let link = elsewhere.path().join("Story Link");
+    link_folder(dir.path(), &link);
+    let opened = open(&link).unwrap();
+    assert!(!opened.scenes[0].missing);
+}
+
+#[test]
+fn an_untracked_file_goes_to_the_container_whose_folder_is_nearest() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        ".story/manifest.yaml",
+        "title: Nest\nmanuscript:\n  - id: con_00000001\n    folder: manuscript/Arc\n    children: []\n  - id: con_00000002\n    folder: manuscript/Arc/Chapter\n    children: []\n  - id: con_00000003\n    folder: manuscript/Chap\n    children: []\n  - id: con_00000004\n    folder: manuscript/Chapter\n    children: []\n  - id: con_00000005\n    folder: manuscript/Outer\n    children:\n      - id: con_00000006\n        folder: manuscript/Outer/Inner\n        children: []\n",
+    );
+    for path in [
+        "manuscript/Arc/Chapter/a.md",
+        "manuscript/Arc/b.md",
+        "manuscript/Chapter/c.md",
+        "manuscript/Chap/d.md",
+        "manuscript/Outer/Inner/deep/e.md",
+        "manuscript/Outer/f.md",
+    ] {
+        write(dir.path(), path, "Text.\n");
+    }
+    open(dir.path()).unwrap();
+    let manifest = manifest_of(dir.path());
+    let mut holder = std::collections::HashMap::new();
+    fn walk(nodes: &[Node], parent: &str, into: &mut std::collections::HashMap<String, String>) {
+        for node in nodes {
+            match node {
+                Node::Scene(scene) => {
+                    into.insert(scene.path.clone(), parent.to_owned());
+                }
+                Node::Container(container) => walk(&container.children, &container.id, into),
+            }
+        }
+    }
+    walk(&manifest.manuscript, "", &mut holder);
+    assert_eq!(holder["manuscript/Arc/Chapter/a.md"], "con_00000002");
+    assert_eq!(holder["manuscript/Arc/b.md"], "con_00000001");
+    assert_eq!(holder["manuscript/Chapter/c.md"], "con_00000004");
+    assert_eq!(holder["manuscript/Chap/d.md"], "con_00000003");
+    assert_eq!(holder["manuscript/Outer/Inner/deep/e.md"], "con_00000006");
+    assert_eq!(holder["manuscript/Outer/f.md"], "con_00000005");
+}

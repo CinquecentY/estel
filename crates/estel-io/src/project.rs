@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 use crate::frontmatter::{Frontmatter, split};
-use crate::fs::{FileError, hide, is_leftover_temp, read_text, write_atomic};
+use crate::fs::{FileError, Reach, hide, is_leftover_temp, reach, read_text, write_atomic};
 use crate::lock::{LockError, ProjectLock};
 use crate::manifest::{Container, Manifest, Node, SceneEntry};
 use crate::paths::folder_holds;
@@ -114,7 +114,7 @@ pub fn open(folder: &Path) -> Result<OpenedProject, OpenError> {
     let mut manifest =
         Manifest::parse(&normalize(&text)).map_err(|error| damaged(error.to_string()))?;
 
-    remove_leftover_temps(&story, &folder.join(MANUSCRIPT_DIR));
+    remove_leftover_temps(folder, &story);
     if let Err(error) = hide(&story) {
         eprintln!("estel: {error}");
     }
@@ -156,7 +156,7 @@ pub fn open(folder: &Path) -> Result<OpenedProject, OpenError> {
 /// Removes the temporary files a stopped write left: only files whose name
 /// is exactly the pattern of [`crate::fs::write_atomic`], directly in
 /// `.story/` and anywhere under `manuscript/`.
-fn remove_leftover_temps(story: &Path, manuscript: &Path) {
+fn remove_leftover_temps(root: &Path, story: &Path) {
     fn sweep(folder: &Path, deep: bool) {
         let Ok(entries) = std::fs::read_dir(folder) else {
             return;
@@ -173,7 +173,10 @@ fn remove_leftover_temps(story: &Path, manuscript: &Path) {
         }
     }
     sweep(story, false);
-    sweep(manuscript, true);
+    let manuscript = root.join(MANUSCRIPT_DIR);
+    if reach(root, &manuscript) == Reach::Inside {
+        sweep(&manuscript, true);
+    }
 }
 
 /// What the pass over the manuscript found.
@@ -221,7 +224,10 @@ fn markdown_files(root: &Path) -> Vec<String> {
         }
     }
     let mut files = Vec::new();
-    walk(root, &root.join(MANUSCRIPT_DIR), &mut files);
+    let manuscript = root.join(MANUSCRIPT_DIR);
+    if reach(root, &manuscript) == Reach::Inside {
+        walk(root, &manuscript, &mut files);
+    }
     files
 }
 
@@ -354,7 +360,17 @@ fn listed_scenes(
             continue;
         }
         let path = relative_path(root, on_disk);
-        let missing = !std::fs::metadata(&path).is_ok_and(|meta| meta.is_file());
+        let missing = match reach(root, &path) {
+            Reach::Inside => !std::fs::metadata(&path).is_ok_and(|meta| meta.is_file()),
+            Reach::Missing => true,
+            Reach::Outside => {
+                eprintln!(
+                    "estel: {} is reached through a link and is neither read nor written",
+                    path.display()
+                );
+                true
+            }
+        };
         scenes.push(ListedScene {
             id: scene.id.clone(),
             path,

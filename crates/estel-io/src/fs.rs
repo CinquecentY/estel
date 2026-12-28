@@ -110,6 +110,59 @@ pub fn hide(path: &Path) -> Result<(), FileError> {
     Ok(())
 }
 
+/// Where a path inside a project leads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// An ordinary file or folder of the project.
+    Inside,
+    /// Nothing is there; every part of the way that is there is ordinary.
+    Missing,
+    /// A link, a junction or another redirection is on the way, or the path
+    /// ends outside the project. Estel never reads or writes it.
+    Outside,
+}
+
+/// Where `path`, a path under the project folder `root`, leads. Estel never
+/// follows a link inside a project: a symbolic link, a junction or any other
+/// redirection between `root` and the end of `path` makes it
+/// [`Reach::Outside`], as does a path whose real place is not under the real
+/// place of `root`. The project folder itself may be reached through a link.
+pub fn reach(root: &Path, path: &Path) -> Reach {
+    let Ok(rest) = path.strip_prefix(root) else {
+        return Reach::Outside;
+    };
+    let mut at = root.to_path_buf();
+    for part in rest.components() {
+        let std::path::Component::Normal(name) = part else {
+            return Reach::Outside;
+        };
+        at.push(name);
+        match std::fs::symlink_metadata(&at) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Reach::Missing,
+            Err(_) => return Reach::Outside,
+            Ok(meta) if is_redirection(&meta) => return Reach::Outside,
+            Ok(_) => {}
+        }
+    }
+    match (std::fs::canonicalize(root), std::fs::canonicalize(path)) {
+        (Ok(root), Ok(path)) if path.starts_with(&root) => Reach::Inside,
+        _ => Reach::Outside,
+    }
+}
+
+/// Whether a file or folder is a link, a junction or another redirection.
+fn is_redirection(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const REPARSE_POINT: u32 = 0x400;
+        if meta.file_attributes() & REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    meta.file_type().is_symlink()
+}
+
 /// Makes a new, empty folder with a name that has not been used, under the
 /// system's temporary folder, and keeps it after the program ends.
 pub fn new_temp_folder(prefix: &str) -> Result<PathBuf, FileError> {
