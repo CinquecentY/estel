@@ -247,13 +247,20 @@ impl MainWindow {
         let colour = |token| theme.color(token).rgba();
         let tabs = self.panes.workspace.panes()[pane].tabs().to_vec();
         let active = self.panes.workspace.panes()[pane].active();
-        // The active tab is brought into view when it changes.
+        // The active tab is brought into view when it changes or the strip
+        // changes width, over the next frames, once the tabs are measured.
         let active_id = active.map(|index| tabs[index].id);
-        if self.panes.in_view[pane] != active_id {
-            self.panes.in_view[pane] = active_id;
+        let width = self.layout.panes.get(pane).map_or(0.0, |rect| rect.width);
+        let seen = &mut self.panes.in_view[pane];
+        if seen.0 != active_id || seen.1 != width {
+            *seen = (active_id, width, 2);
+        }
+        if seen.2 > 0 {
+            seen.2 -= 1;
             if let Some(index) = active {
                 self.panes.scroll[pane].scroll_to_item(index);
             }
+            window.request_animation_frame();
         }
         let elements: Vec<AnyElement> = tabs
             .iter()
@@ -292,7 +299,8 @@ impl MainWindow {
                 scroll.set_offset(point(x, offset.y));
                 cx.stop_propagation();
             })
-            .children(elements);
+            .children(elements)
+            .test_support();
         let buttons = div()
             .flex()
             .flex_none()
@@ -702,10 +710,15 @@ impl MainWindow {
             |run: fn(&mut MainWindow, usize, usize, &mut Window, &mut Context<MainWindow>)| {
                 let this = this.clone();
                 Rc::new(move |window: &mut Window, cx: &mut App| {
-                    let _ = this.update(cx, |main, cx| {
-                        if let Some((pane, index)) = main.panes.workspace.find(id) {
-                            run(main, pane, index, window, cx);
-                        }
+                    // The window is busy with the menu's close; the row acts
+                    // right after.
+                    let this = this.clone();
+                    window.defer(cx, move |window, cx| {
+                        let _ = this.update(cx, |main, cx| {
+                            if let Some((pane, index)) = main.panes.workspace.find(id) {
+                                run(main, pane, index, window, cx);
+                            }
+                        });
                     });
                 }) as crate::kit::menu::MenuAction
             };
@@ -794,5 +807,33 @@ impl MainWindow {
             width: TAB_MENU_WIDTH,
         };
         self.open_menu(menu, anchor, by_key, window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TabKey, tab_keys};
+
+    fn key_of(mac: bool, what: TabKey) -> &'static str {
+        tab_keys(mac)
+            .into_iter()
+            .find(|(_, of)| *of == what)
+            .map(|(key, _)| key)
+            .expect("every tab key is bound")
+    }
+
+    #[test]
+    fn on_macos_tab_switching_stays_on_ctrl_and_the_others_move_to_cmd() {
+        assert_eq!(key_of(true, TabKey::NextRecent), "ctrl-tab");
+        assert_eq!(key_of(true, TabKey::PreviousRecent), "ctrl-shift-tab");
+        assert_eq!(key_of(true, TabKey::Close), "cmd-w");
+        assert_eq!(key_of(true, TabKey::Next), "cmd-pagedown");
+        assert_eq!(key_of(true, TabKey::FirstPane), "cmd-1");
+        assert_eq!(key_of(false, TabKey::NextRecent), "ctrl-tab");
+        assert_eq!(key_of(false, TabKey::PreviousRecent), "ctrl-shift-tab");
+        assert_eq!(key_of(false, TabKey::Close), "ctrl-w");
+        assert_eq!(key_of(false, TabKey::Previous), "ctrl-pageup");
+        assert_eq!(key_of(false, TabKey::SecondPane), "ctrl-2");
+        assert_eq!(tab_keys(true).len(), tab_keys(false).len());
     }
 }

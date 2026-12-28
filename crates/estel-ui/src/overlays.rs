@@ -201,6 +201,8 @@ impl MainWindow {
             // The old menu goes at once; the new one takes its place.
             drop(old);
         }
+        // A menu that still fades out goes at once: one menu shows at a time.
+        self.overlays.fading = None;
         gpui_kit::base::apply_system_reduce_motion(cx);
         let reduced = cx.reduce_motion();
         let view = cx.new(|cx| MenuView::new(menu, anchor, by_key, reduced, window, cx));

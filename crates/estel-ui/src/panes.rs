@@ -42,8 +42,9 @@ pub struct Panes {
     /// Pane 1 with no tab: one stop of the focus.
     pub empty_focus: FocusHandle,
     pub scroll: [ScrollHandle; 2],
-    /// The active tab of each pane as last brought into view.
-    pub in_view: [Option<TabId>; 2],
+    /// The active tab of each pane and the pane's width as last brought
+    /// into view, and how many frames still bring it.
+    pub in_view: [(Option<TabId>, f32, u8); 2],
     /// Every page, for what asks all of them (the autosave's wait for a
     /// composition).
     pub pages: Rc<RefCell<Vec<WeakEntity<ProseView>>>>,
@@ -69,7 +70,7 @@ impl Panes {
             split_focus: [cx.focus_handle(), cx.focus_handle()],
             empty_focus: cx.focus_handle(),
             scroll: [ScrollHandle::new(), ScrollHandle::new()],
-            in_view: [None, None],
+            in_view: [(None, 0.0, 0); 2],
             pages: Rc::default(),
         };
         for pane in panes.workspace.panes().to_vec() {
