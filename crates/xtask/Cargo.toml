@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+estel-assets = { path = "../estel-assets" }
 estel-io = { path = "../estel-io" }
 
 [dev-dependencies]
