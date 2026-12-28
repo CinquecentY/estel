@@ -16,6 +16,10 @@ use gpui_kit::{
 /// above it. The page tests size the window so that the page itself has the
 /// size they ask for, and read what is painted from the page's own corner.
 pub const PANE_TOP: f32 = estel_ui::title_bar::HEIGHT;
+/// How far right of the window's left edge the page starts: the rail is to
+/// the left of it. The page tests close the left dock, so that a narrow page
+/// does not narrow the dock too.
+pub const PANE_LEFT: f32 = estel_workspace::shell::RAIL;
 
 pub struct Page {
     pub cx: TestAppContext,
@@ -25,8 +29,9 @@ pub struct Page {
     pub folder: tempfile::TempDir,
 }
 
-/// A project of one chapter holding `files`, in a new throwaway folder. The
-/// project lists them in name order when it opens.
+/// A project of one chapter holding `files`, in a new throwaway folder, last
+/// closed with the left dock closed. The project lists them in name order
+/// when it opens.
 pub fn project_of(files: &[(String, String)]) -> tempfile::TempDir {
     let folder = tempfile::tempdir().expect("a temporary folder");
     let files: Vec<(&str, &str)> = files
@@ -34,6 +39,11 @@ pub fn project_of(files: &[(String, String)]) -> tempfile::TempDir {
         .map(|(name, text)| (name.as_str(), text.as_str()))
         .collect();
     estel_io::project::write_plain_project(folder.path(), "Test", &files).expect("a project");
+    std::fs::write(
+        folder.path().join(".story").join("workspace.json"),
+        r#"{ "left_dock": { "open": false, "width": 244 } }"#,
+    )
+    .expect("a session file");
     folder
 }
 
@@ -133,9 +143,12 @@ impl Page {
     }
 
     /// Makes the page `width` by `height`; the window is as much taller as
-    /// the title bar is high.
+    /// the title bar is high, and as much wider as the rail and dock are.
     pub fn resize(&mut self, width: f32, height: f32) {
-        let new: Size<Pixels> = size(Pixels::from(width), Pixels::from(height + PANE_TOP));
+        let new: Size<Pixels> = size(
+            Pixels::from(width + PANE_LEFT),
+            Pixels::from(height + PANE_TOP),
+        );
         VisualTestContext::from_window(self.handle, &self.cx).simulate_resize(new);
         self.frame();
     }

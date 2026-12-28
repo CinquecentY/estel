@@ -7,7 +7,7 @@ use estel_ui::prose::typography::{ParagraphStyle, Typography};
 use estel_ui::theme::{Theme, ThemeName, Token};
 use gpui_kit::{AppContext, Bounds, Hsla, Quad, Underline, VisualTestContext, fill};
 
-use super::page::{PANE_TOP, Page};
+use super::page::{PANE_LEFT, PANE_TOP, Page};
 
 /// The window the headless platform opens, in logical pixels, drawn at a
 /// scale factor of 2.
@@ -33,18 +33,21 @@ fn colour(theme: ThemeName, token: Token) -> Hsla {
 }
 
 /// What the page painted, from the page's own top-left corner: the title
-/// bar above it is left out.
+/// bar above it and the rail and dock beside it are left out.
 fn quads(page: &mut Page) -> Vec<Quad> {
     page.cx
         .update_window(page.handle, |_, window, _| {
             let top = PANE_TOP * window.scale_factor();
+            let left = PANE_LEFT * window.scale_factor();
             window
                 .painted_quads()
                 .into_iter()
-                .filter(|quad| quad.bounds.origin.y.0 >= top)
+                .filter(|quad| quad.bounds.origin.y.0 >= top && quad.bounds.origin.x.0 >= left)
                 .map(|mut quad| {
                     quad.bounds.origin.y.0 -= top;
                     quad.content_mask.bounds.origin.y.0 -= top;
+                    quad.bounds.origin.x.0 -= left;
+                    quad.content_mask.bounds.origin.x.0 -= left;
                     quad
                 })
                 .collect()
@@ -56,11 +59,13 @@ fn underlines(page: &mut Page) -> Vec<Underline> {
     page.cx
         .update_window(page.handle, |_, window, _| {
             let top = PANE_TOP * window.scale_factor();
+            let left = PANE_LEFT * window.scale_factor();
             window
                 .painted_underlines()
                 .into_iter()
                 .map(|mut line| {
                     line.bounds.origin.y.0 -= top;
+                    line.bounds.origin.x.0 -= left;
                     line
                 })
                 .collect()

@@ -10,6 +10,7 @@ pub mod mark;
 mod notice;
 mod options;
 pub mod prose;
+mod shell;
 pub mod shown_text;
 pub mod theme;
 pub mod title_bar;
@@ -20,6 +21,7 @@ use std::rc::Rc;
 
 use estel_io::clipboard::{Clipboard, SystemClipboard};
 use estel_io::config::{self, GlobalConfig, Rect, WindowPlace};
+use estel_workspace::shell::{ShellLayout, ShellState, solve_shell_layout};
 use estel_workspace::{Autosave, WorkspaceSession};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Bounds, Context, Entity, FocusHandle, Global,
@@ -33,9 +35,10 @@ use title_bar::TitleBar;
 
 pub use actions::{
     CollapseMarker, CopySelection, CutSelection, DeleteBackward, DeleteForward, DeleteWordBackward,
-    DeleteWordForward, IndentItem, InsertNewline, InsertSoftBreak, MoveCaret, OutdentItem, Paste,
-    PasteAsPlainText, Redo, SaveAll, SelectAll, SetParagraphStyle, SetTheme, StartChord,
-    ToggleBold, ToggleItalic, ToggleMarkerNotes, ToggleStrike, Undo,
+    DeleteWordForward, FocusNextRegion, FocusPreviousRegion, IndentItem, InsertNewline,
+    InsertSoftBreak, MoveCaret, OutdentItem, Paste, PasteAsPlainText, Redo, SaveAll, SelectAll,
+    SetParagraphStyle, SetTheme, StartChord, ToggleBold, ToggleItalic, ToggleLeftDock,
+    ToggleMarkerNotes, ToggleStrike, Undo,
 };
 pub use notice::Notice;
 pub use options::Options;
@@ -139,6 +142,13 @@ fn bind_edit_keys(cx: &mut App) {
         editor("ctrl-k", StartChord),
         editor("ctrl-k m", ToggleMarkerNotes),
         KeyBinding::new("ctrl-s", SaveAll, Some(WINDOW_CONTEXT)),
+        // The shell's keys work wherever the focus is in the window.
+        KeyBinding::new("ctrl-k", StartChord, Some(WINDOW_CONTEXT)),
+        KeyBinding::new("ctrl-k b", ToggleLeftDock, Some(WINDOW_CONTEXT)),
+        KeyBinding::new("f6", FocusNextRegion, Some(WINDOW_CONTEXT)),
+        KeyBinding::new("shift-f6", FocusPreviousRegion, Some(WINDOW_CONTEXT)),
+        KeyBinding::new("enter", ToggleLeftDock, Some(shell::RAIL_CONTEXT)),
+        KeyBinding::new("space", ToggleLeftDock, Some(shell::RAIL_CONTEXT)),
     ]);
 }
 
@@ -162,6 +172,18 @@ pub struct MainWindow {
     autosave: Option<Entity<Autosave>>,
     /// The bar across the top of the window.
     title_bar: Entity<TitleBar>,
+    /// What the writer set for the shell: the left dock open or closed and
+    /// its width. The layout never changes it.
+    shell: ShellState,
+    /// Where every region was put in the last frame.
+    layout: ShellLayout,
+    rail_focus: FocusHandle,
+    dock_focus: FocusHandle,
+    /// The window's tooltips.
+    tooltips: Entity<gpui_kit::base::TooltipOverlay>,
+    /// How far right of the pointer the dock's edge was when a drag took
+    /// hold of it; `None` between drags.
+    edge_grab: Option<f32>,
     /// Where the size and place of the window are kept, when they are.
     config: Option<ConfigFile>,
     /// The window's last size and place when not minimised or full screen.
@@ -272,7 +294,7 @@ impl MainWindow {
     /// Writes where the page is into the project's session file.
     fn write_page(&mut self, cx: &mut Context<Self>) {
         let page = self.prose.read(cx).page_state(cx);
-        if let Err(error) = self.session.read(cx).write_page(page) {
+        if let Err(error) = self.session.read(cx).write_page(page, &self.shell) {
             eprintln!("estel: {error}");
         }
     }
@@ -351,6 +373,109 @@ impl MainWindow {
     fn has_page(&self, cx: &App) -> bool {
         !self.session.read(cx).store().ids().is_empty()
     }
+
+    /// Whether the window shows a project, and with it the shell.
+    fn has_project(&self, cx: &App) -> bool {
+        self.session.read(cx).folder().is_some()
+    }
+
+    /// What the writer set for the shell.
+    pub fn shell(&self) -> &ShellState {
+        &self.shell
+    }
+
+    /// Where every region was put in the last frame.
+    pub fn layout(&self) -> &ShellLayout {
+        &self.layout
+    }
+
+    /// The keyboard focus of the rail and of the left dock's body.
+    pub fn rail_focus(&self) -> &FocusHandle {
+        &self.rail_focus
+    }
+
+    pub fn dock_focus(&self) -> &FocusHandle {
+        &self.dock_focus
+    }
+
+    /// Lays the shell out for a window `width` by `height` and gives the
+    /// page its place.
+    fn lay_out(&mut self, width: f32, height: f32, cx: &mut App) {
+        self.layout = solve_shell_layout(width, height, &self.shell);
+        let pane = self.layout.panes[0];
+        self.prose.update(cx, |prose, _| {
+            prose.set_area(pane.x, pane.y, pane.width, pane.height);
+        });
+    }
+
+    /// Opens or closes the left dock, at once. When it closes with the
+    /// focus in it, the page takes the focus, its caret where it was.
+    fn toggle_left_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.has_project(cx) {
+            return;
+        }
+        let closing = self.shell.left.open;
+        if closing && self.dock_focus.contains_focused(window, cx) {
+            self.focus_page(window, cx);
+        }
+        self.shell.left.open = !closing;
+        cx.notify();
+    }
+
+    /// Gives the left dock `width`, already inside its limits.
+    fn set_left_width(&mut self, width: f32, _: &mut Window, cx: &mut Context<Self>) {
+        if self.shell.left.size != width {
+            self.shell.left.size = width;
+            cx.notify();
+        }
+    }
+
+    /// The page takes the focus, or the window when there is no page.
+    fn focus_page(&self, window: &mut Window, cx: &mut App) {
+        let focus = if self.has_page(cx) {
+            self.prose.read(cx).focus_handle().clone()
+        } else {
+            self.focus.clone()
+        };
+        window.focus(&focus, cx);
+    }
+
+    /// The regions the keyboard focus goes through, in order: the rail, the
+    /// left dock when it is open, the page.
+    fn regions(&self, cx: &App) -> Vec<FocusHandle> {
+        let mut regions = Vec::new();
+        if self.has_project(cx) {
+            regions.push(self.rail_focus.clone());
+            if self.shell.left.open {
+                regions.push(self.dock_focus.clone());
+            }
+        }
+        if self.has_page(cx) {
+            regions.push(self.prose.read(cx).focus_handle().clone());
+        }
+        regions
+    }
+
+    /// Moves the keyboard focus to the next region, or with `back` to the
+    /// one before, round the end.
+    fn cycle_focus(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let regions = self.regions(cx);
+        if regions.is_empty() {
+            return;
+        }
+        let count = regions.len();
+        let current = regions
+            .iter()
+            .position(|region| region.contains_focused(window, cx));
+        let next = match (current, back) {
+            (Some(at), false) => (at + 1) % count,
+            (Some(at), true) => (at + count - 1) % count,
+            (None, false) => 0,
+            (None, true) => count - 1,
+        };
+        window.focus(&regions[next], cx);
+        cx.notify();
+    }
 }
 
 impl Render for MainWindow {
@@ -360,6 +485,9 @@ impl Render for MainWindow {
             self.frames += 1;
         }
         let has_page = self.has_page(cx);
+        let has_project = self.has_project(cx);
+        let viewport = window.viewport_size();
+        self.lay_out(f32::from(viewport.width), f32::from(viewport.height), cx);
         let token = if has_page {
             Token::BgCanvas
         } else {
@@ -382,20 +510,54 @@ impl Render for MainWindow {
             .on_action(cx.listener(|this, _: &SaveAll, _, cx| {
                 this.save_changes(cx);
             }))
+            .on_action(cx.listener(|this, _: &ToggleLeftDock, window, cx| {
+                this.toggle_left_dock(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FocusNextRegion, window, cx| {
+                this.cycle_focus(false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FocusPreviousRegion, window, cx| {
+                this.cycle_focus(true, window, cx);
+            }))
+            .on_drag_move(cx.listener(Self::drag_edge))
+            .on_mouse_up(
+                gpui_kit::MouseButton::Left,
+                cx.listener(|this, _, _, _| this.edge_grab = None),
+            )
+            .relative()
             .size_full()
             .flex()
             .flex_col()
             .font_family(UI_FONT)
             .bg(background)
             .child(self.title_bar.clone());
-        let mut content = div().id("window-content").flex_1().min_h_0().w_full();
-        if has_page {
-            content = content.child(self.prose.clone());
-        } else if let Some(notice) = &self.notice {
-            let theme = &cx.global::<ActiveTheme>().0;
-            content = content.child(notice.render(theme));
+        if has_project {
+            let layout = self.layout.clone();
+            let pane = layout.panes[0];
+            let page = div()
+                .id("window-content")
+                .absolute()
+                .left(px(pane.x))
+                .top(px(pane.y))
+                .w(px(pane.width))
+                .h(px(pane.height))
+                .children(has_page.then(|| self.prose.clone()));
+            root = root.child(self.rail(layout.rail, window, cx)).child(page);
+            if let Some(dock) = layout.left_dock {
+                root = root
+                    .child(self.left_dock(dock, window, cx))
+                    .child(self.dock_edge(dock, cx));
+            }
+            root = root.child(self.tooltips.clone());
+        } else {
+            let mut content = div().id("window-content").flex_1().min_h_0().w_full();
+            if let Some(notice) = &self.notice {
+                let theme = &cx.global::<ActiveTheme>().0;
+                content = content.child(notice.render(theme));
+            }
+            root = root.child(content);
         }
-        root = root.child(content).children(frame_counter(self, cx));
+        root = root.children(frame_counter(self, cx));
         kit::chrome::with_resize_bands(root, window)
     }
 }
@@ -534,12 +696,12 @@ fn open_window_of(
         cx,
         move |window, cx| {
             let restored = session.restored_page();
+            let shell = session.restored_shell();
             let has_project = session.folder().is_some();
             let title = session.title().map(|title| title.to_owned().into());
             let session = cx.new(|_| session);
             let prose = cx.new(|cx| ProseView::new(cx, session.clone(), style));
             prose.update(cx, |prose, cx| {
-                prose.set_top(title_bar::HEIGHT);
                 prose.attach(window, cx);
                 prose.restore_page(restored, cx);
             });
@@ -567,6 +729,12 @@ fn open_window_of(
                     notice,
                     autosave,
                     title_bar: cx.new(|_| TitleBar::new(title, close)),
+                    shell,
+                    layout: solve_shell_layout(0.0, 0.0, &shell),
+                    rail_focus: cx.focus_handle(),
+                    dock_focus: cx.focus_handle(),
+                    tooltips: kit::tooltip::layer(cx),
+                    edge_grab: None,
                     config,
                     place: None,
                     #[cfg(feature = "driver")]

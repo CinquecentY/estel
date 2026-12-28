@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 
 use super::common::activate;
-use super::page::{PANE_TOP, Page};
+use super::page::{PANE_LEFT, PANE_TOP, Page};
 
 const T: Typography = Typography::STANDARD;
 
@@ -150,7 +150,11 @@ fn the_editor_node_names_the_folder_and_holds_the_visible_rows() {
         let bounds = editor.bounds();
         assert_eq!(f32::from(bounds.size.width), WINDOW_WIDTH);
         assert_eq!(f32::from(bounds.size.height), WINDOW_HEIGHT);
-        assert_eq!(f32::from(bounds.origin.x), 0.0);
+        assert_eq!(
+            f32::from(bounds.origin.x),
+            PANE_LEFT,
+            "the page is right of the rail and the dock"
+        );
         assert_eq!(
             f32::from(bounds.origin.y),
             PANE_TOP,

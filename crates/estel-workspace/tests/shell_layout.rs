@@ -8,18 +8,22 @@ use estel_workspace::shell::{
 const HEIGHT: f32 = 900.0;
 
 fn state(left: Option<f32>, right: Option<f32>, bottom: bool, split: bool) -> ShellState {
-    let mut state = ShellState::default();
-    state.left = Dock {
-        open: left.is_some(),
-        size: left.unwrap_or(LEFT_DOCK),
-    };
-    state.right = Dock {
-        open: right.is_some(),
-        size: right.unwrap_or(280.0),
-    };
-    state.bottom.open = bottom;
-    state.split = split;
-    state
+    let defaults = ShellState::default();
+    ShellState {
+        left: Dock {
+            open: left.is_some(),
+            size: left.unwrap_or(LEFT_DOCK),
+        },
+        right: Dock {
+            open: right.is_some(),
+            size: right.unwrap_or(280.0),
+        },
+        bottom: Dock {
+            open: bottom,
+            ..defaults.bottom
+        },
+        split,
+    }
 }
 
 fn width_of(rect: Option<Rect>) -> f32 {

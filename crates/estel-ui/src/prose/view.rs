@@ -307,8 +307,9 @@ pub struct ProseView {
     pub(super) column_left: f32,
     pub(super) column: f32,
     pub(super) pane: (f32, f32),
-    /// How much of the window's height is above the page.
-    top: f32,
+    /// Where the page is in the window and how big: left, top, width and
+    /// height. `None` fills the window.
+    area: Option<(f32, f32, f32, f32)>,
     /// The text system of the window, kept for the keys and the pointer, which
     /// lay scenes out between frames.
     pub(super) text: Option<std::rc::Rc<WindowTextSystem>>,
@@ -404,7 +405,7 @@ impl ProseView {
             column_left: 0.0,
             column: 0.0,
             pane: (0.0, 0.0),
-            top: 0.0,
+            area: None,
             text: None,
             composition: None,
             absorb: None,
@@ -468,10 +469,10 @@ impl ProseView {
             }));
     }
 
-    /// Puts the page below `top` pixels of the window's own chrome: the page
-    /// takes the rest of the window's height.
-    pub fn set_top(&mut self, top: f32) {
-        self.top = top;
+    /// Puts the page at `left`, `top` in the window, `width` by `height`.
+    /// Until it is given a place the page fills the window.
+    pub fn set_area(&mut self, left: f32, top: f32, width: f32, height: f32) {
+        self.area = Some((left, top, width, height));
     }
 
     /// How often the caret has turned on or off since the page was made.
@@ -1061,14 +1062,20 @@ impl Render for ProseView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<ActiveTheme>().0;
         let viewport = window.viewport_size();
+        let (left, top, width, height) = self.area.unwrap_or((
+            0.0,
+            0.0,
+            f32::from(viewport.width),
+            f32::from(viewport.height),
+        ));
         let text = window.text_system().clone();
         let session = self.session.clone();
         self.prepare(
             session.read(cx),
             &text,
             &theme,
-            f32::from(viewport.width),
-            (f32::from(viewport.height) - self.top).max(0.0),
+            width.max(0.0),
+            height.max(0.0),
             cx.background_executor().now(),
         );
         if self.animating {
@@ -1091,7 +1098,7 @@ impl Render for ProseView {
             selection_ends(&self.frame, selection)
         });
         let value = self.frame.rows_text();
-        let runs = rows_for(&self.frame, window.scale_factor(), (0.0, self.top));
+        let runs = rows_for(&self.frame, window.scale_factor(), (left, top));
         let pin_nodes = pin_nodes(&self.frame);
         let ring = (self.ring && self.focus.is_focused(window)).then(|| Ring {
             width: Typography::STANDARD.focus_ring_width,

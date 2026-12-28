@@ -30,6 +30,14 @@ pub const MAXIMISE: &str = "Maximise";
 pub const RESTORE: &str = "Restore";
 pub const CLOSE: &str = "Close";
 
+/// The column of view icons down the left edge, as it is called aloud.
+pub const ACTIVITY_RAIL: &str = "Activity rail";
+/// The Manuscript view: its rail icon, its tooltip and its dock's title.
+pub const MANUSCRIPT: &str = "Manuscript";
+/// A dock's edge: its spoken name and its tooltip.
+pub const RESIZE_PANEL: &str = "Resize panel";
+pub const RESIZE_HINT: &str = "Drag to resize · double-click to reset";
+
 /// Every constant above.
 #[cfg(test)]
 const ALL: &[&str] = &[
@@ -46,6 +54,10 @@ const ALL: &[&str] = &[
     MAXIMISE,
     RESTORE,
     CLOSE,
+    ACTIVITY_RAIL,
+    MANUSCRIPT,
+    RESIZE_PANEL,
+    RESIZE_HINT,
 ];
 
 #[cfg(test)]

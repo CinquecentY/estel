@@ -50,5 +50,8 @@ gpui_kit::actions!(
         CollapseMarker,
         ToggleMarkerNotes,
         StartChord,
+        ToggleLeftDock,
+        FocusNextRegion,
+        FocusPreviousRegion,
     ]
 );
