@@ -86,3 +86,109 @@ fn neither_action_works_on_an_escaped_marker_or_on_plain_brackets() {
     assert!(edit::keep_as_text(&doc.blocks, 7, escaped).is_none());
     assert!(edit::delete_marker(&doc.blocks, 7, escaped).is_none());
 }
+
+/// Each action on the marker at `start` of block `index`: the file it writes
+/// reads back to what the page shows, and writes the same again.
+fn round_trip(source: &str, index: usize, find: &str, keep: bool) -> String {
+    let mut doc = scene(source);
+    let start = doc.blocks[index].text().find(find).expect("the marker");
+    let edit = if keep {
+        edit::keep_as_text(&doc.blocks, index, start)
+    } else {
+        edit::delete_marker(&doc.blocks, index, start)
+    }
+    .expect("an edit");
+    let before: Vec<Block> = doc.blocks.clone();
+    let _ = apply(&mut doc, edit.clone());
+    let file = written(&doc);
+    let again = scene(&file);
+    assert_eq!(again.blocks.len(), doc.blocks.len(), "{file:?}");
+    for (read, shown) in again.blocks.iter().zip(&doc.blocks) {
+        assert_eq!(read.kind(), shown.kind(), "{file:?}");
+        assert_eq!(read.text(), shown.text(), "{file:?}");
+        assert_eq!(read.marks(), shown.marks(), "{file:?}");
+        assert_eq!(read.escaped(), shown.escaped(), "{file:?}");
+    }
+    assert_eq!(written(&again), file, "a second save writes the same");
+    // Only the marker's block changed.
+    for (index_now, (now, was)) in doc.blocks.iter().zip(&before).enumerate() {
+        if index_now != index {
+            assert_eq!(now.text(), was.text());
+        }
+    }
+    edit.change.unapply(&mut doc.blocks).expect("unapplies");
+    assert_eq!(doc.blocks, before);
+    file
+}
+
+#[test]
+fn a_marker_alone_in_bold_or_italic_reloads_as_the_page_shows_it() {
+    for keep in [false, true] {
+        let file = round_trip("A **[TODO]** b.\n", 0, "[TODO]", keep);
+        assert!(!file.contains("****"), "{file:?}");
+        let file = round_trip("A *[TODO: x]* b.\n", 0, "[TODO", keep);
+        assert!(!file.contains("**"), "{file:?}");
+    }
+    assert_eq!(
+        round_trip("A **[TODO]** b.\n", 0, "[TODO]", false),
+        "A  b.\n"
+    );
+    assert_eq!(
+        round_trip("A *[TODO: x]* b.\n", 0, "[TODO", false),
+        "A  b.\n"
+    );
+}
+
+#[test]
+fn two_markers_side_by_side_change_one_at_a_time() {
+    assert_eq!(
+        round_trip("a [TODO][RETCON] b\n", 0, "[RETCON]", false),
+        "a [TODO] b\n"
+    );
+    assert_eq!(
+        round_trip("a [TODO][RETCON] b\n", 0, "[TODO]", true),
+        // The writer escapes the `]` too, so the two never read as a link.
+        "a \\[TODO\\][RETCON] b\n"
+    );
+}
+
+#[test]
+fn a_marker_in_a_list_item_or_a_quote_keeps_its_block() {
+    assert_eq!(
+        round_trip("- one [TODO] two\n- three\n", 0, "[TODO]", false),
+        "- one  two\n- three\n"
+    );
+    assert_eq!(
+        round_trip("- one [TODO] two\n- three\n", 0, "[TODO]", true),
+        "- one \\[TODO] two\n- three\n"
+    );
+    assert_eq!(
+        round_trip("> said [RETCON: no] so\n", 0, "[RETCON", false),
+        "> said  so\n"
+    );
+    assert_eq!(
+        round_trip("> said [RETCON: no] so\n", 0, "[RETCON", true),
+        "> said \\[RETCON: no] so\n"
+    );
+}
+
+#[test]
+fn a_marker_next_to_an_escaped_one_leaves_the_escaped_one_as_it_is() {
+    let source = "x \\[TODO][TODO] y\n";
+    let doc = scene(source);
+    let live = doc.blocks[0]
+        .markers()
+        .into_iter()
+        .find(|marker| !marker.escaped)
+        .expect("a live marker")
+        .found
+        .range
+        .start;
+    let text = doc.blocks[0].text().to_owned();
+    let find = &text[live..];
+    assert_eq!(round_trip(source, 0, find, false), "x \\[TODO] y\n");
+    assert_eq!(
+        round_trip(source, 0, find, true),
+        "x \\[TODO\\]\\[TODO] y\n"
+    );
+}
