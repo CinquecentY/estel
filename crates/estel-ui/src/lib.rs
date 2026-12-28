@@ -466,10 +466,7 @@ impl Render for MainWindow {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, action: &SetParagraphStyle, _, cx| {
-                this.prose.update(cx, |prose, cx| {
-                    prose.set_style(action.0);
-                    cx.notify();
-                });
+                this.set_style(action.0, cx);
             }))
             .on_action(cx.listener(|this, _: &SaveAll, _, cx| {
                 this.save_changes(cx);

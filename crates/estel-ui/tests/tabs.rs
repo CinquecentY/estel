@@ -1274,3 +1274,22 @@ async fn a_split_and_a_join_above_the_other_caret_leave_it_on_its_text(cx: &mut 
     assert_eq!(texts(cx, &win), ["no no", "no no"]);
     assert_eq!(caret_of(cx, &win, 0), (0, 5));
 }
+
+#[gpui_kit::test]
+async fn the_paragraph_style_reaches_every_tab_and_every_tab_opened_later(
+    cx: &mut TestAppContext,
+) {
+    use estel_ui::SetParagraphStyle;
+    use estel_ui::prose::typography::ParagraphStyle;
+    let win = open(cx, Some(&scene_tabs(&["s1", "s2"]))).await;
+    cx.dispatch_action(win.handle, SetParagraphStyle(ParagraphStyle::BookIndent));
+    draw(cx, &win);
+    let styles = |cx: &mut TestAppContext| -> Vec<ParagraphStyle> {
+        win.view.read_with(cx, |main, cx| {
+            main.panes.views().map(|(_, page)| page.read(cx).style()).collect()
+        })
+    };
+    assert_eq!(styles(cx), [ParagraphStyle::BookIndent; 2]);
+    with(cx, &win, |window, cx| window.click("split-pane", cx));
+    assert_eq!(styles(cx), [ParagraphStyle::BookIndent; 3]);
+}

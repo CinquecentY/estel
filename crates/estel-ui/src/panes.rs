@@ -247,6 +247,20 @@ impl MainWindow {
         result
     }
 
+    /// Shows every tab's page, and every page made later, in `style`: the
+    /// window's style is the one source.
+    pub(crate) fn set_style(&mut self, style: ParagraphStyle, cx: &mut Context<Self>) {
+        self.style = style;
+        let pages: Vec<_> = self.panes.views().map(|(_, page)| page.clone()).collect();
+        for page in pages.into_iter().chain([self.prose.clone()]) {
+            page.update(cx, |page, cx| {
+                page.set_style(style);
+                cx.notify();
+            });
+        }
+        cx.notify();
+    }
+
     /// `Split Pane`.
     pub(crate) fn split_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.change_tabs(Then::FocusPage, window, cx, |w| w.split());
