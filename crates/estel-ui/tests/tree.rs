@@ -367,6 +367,19 @@ async fn a_double_click_on_the_row_or_the_tab_or_typing_makes_the_tab_stay(
 #[gpui_kit::test]
 async fn a_click_on_a_caret_folds_only_and_a_click_on_the_row_opens_only(cx: &mut TestAppContext) {
     let win = open(cx).await;
+    // Hovering a row moves nothing.
+    let layout: Vec<_> = ["arc_1", "ch_1", "arc_2"]
+        .iter()
+        .map(|id| rect_of(cx, &win, row(&Scope::Container((*id).into()))))
+        .collect();
+    with(cx, &win, |window, cx| {
+        window.hover(row(&Scope::Container("ch_1".into())), cx)
+    });
+    let hovered: Vec<_> = ["arc_1", "ch_1", "arc_2"]
+        .iter()
+        .map(|id| rect_of(cx, &win, row(&Scope::Container((*id).into()))))
+        .collect();
+    assert_eq!(layout, hovered);
     let before = tabs(cx, &win);
     click(cx, &win, caret_id("arc_2"));
     assert_eq!(tabs(cx, &win), before);
@@ -544,6 +557,16 @@ async fn the_filter_keeps_matches_says_no_matches_and_esc_brings_the_folds_back(
     assert!(tree_focused(cx, &win));
     assert_eq!(rows(cx, &win), folded);
     assert!(rect_of(cx, &win, "tree-no-matches").is_none());
+    // Esc with the focus on a filtered row clears it too.
+    press(cx, &win, "/");
+    with(cx, &win, |window, cx| window.input("ash", cx));
+    press(cx, &win, "down escape");
+    assert!(
+        win.view
+            .read_with(cx, |main, _| main.tree.filter().is_none())
+    );
+    assert!(tree_focused(cx, &win));
+    assert_eq!(rows(cx, &win), folded);
 }
 
 #[gpui_kit::test]
