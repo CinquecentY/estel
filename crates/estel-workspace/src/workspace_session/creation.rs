@@ -7,12 +7,13 @@
 //! creation is no step of the text's history and touches no open scene.
 
 use std::collections::HashSet;
+use std::path::Path;
 
 use estel_io::creation::{self, Creation, Kind, Origin, PlanError, Write};
 use estel_io::fs::already_there;
 
 use super::WorkspaceSession;
-use crate::document_store::{DocId, StoreError};
+use crate::document_store::{DocId, StoreError, log_path};
 use crate::outline::{Outline, UNTITLED_SCENE};
 
 /// The reading order as it will be with a new node, while it is named.
@@ -42,6 +43,42 @@ pub enum CreateError {
     Manifest(String),
     #[error(transparent)]
     Store(#[from] StoreError),
+    #[error("the new scene was made and listed, but could not be opened: {0}")]
+    Unopened(StoreError),
+}
+
+impl CreateError {
+    /// The line the log keeps for a new `kind` this stopped: a fixed reason
+    /// and the path concerned inside `root`, never a typed name.
+    pub fn log_line(&self, kind: Kind, root: &Path) -> String {
+        let kind = match kind {
+            Kind::Scene => "scene",
+            Kind::Chapter => "chapter",
+            Kind::Arc => "arc",
+        };
+        let store = |error: &StoreError| {
+            let (reason, path) = error.logged();
+            match path {
+                Some(path) => format!("{} {reason}", log_path(root, path)),
+                None => reason.to_owned(),
+            }
+        };
+        match self {
+            Self::NoPlace => format!("a new {kind} was not made: it had no place"),
+            Self::Outside(path) => format!(
+                "a new {kind} was not made: {} is reached through a link",
+                log_path(root, Path::new(path))
+            ),
+            Self::Manifest(_) => {
+                format!("a new {kind} was not made: the reading order could not be written as text")
+            }
+            Self::Store(error) => format!("a new {kind} was not made: {}", store(error)),
+            Self::Unopened(error) => format!(
+                "a new {kind} was made and listed, but could not be opened: {}",
+                store(error)
+            ),
+        }
+    }
 }
 
 impl From<PlanError> for CreateError {
@@ -152,7 +189,7 @@ impl WorkspaceSession {
                     self.scene_docs.insert(made.id.clone(), doc);
                     Ok(Some(doc))
                 }
-                Err(error) => Err(error),
+                Err(error) => Err(CreateError::Unopened(error)),
             },
             None => Ok(None),
         };
@@ -169,7 +206,21 @@ impl WorkspaceSession {
     /// (see [`Self::title_for`]): plans it, makes its writes in order and
     /// stops at the first that fails, then takes it in. A name taken on disk
     /// between planning and writing is planned again.
+    /// What stops it goes into the log as well.
     pub fn create(
+        &mut self,
+        kind: Kind,
+        origin: &Origin,
+        typed: Option<&str>,
+    ) -> Result<Created, CreateError> {
+        let made = self.create_unlogged(kind, origin, typed);
+        if let (Err(error), Some(root)) = (&made, self.folder.as_deref()) {
+            estel_io::log::line(root, &error.log_line(kind, root));
+        }
+        made
+    }
+
+    fn create_unlogged(
         &mut self,
         kind: Kind,
         origin: &Origin,

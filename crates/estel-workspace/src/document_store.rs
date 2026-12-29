@@ -123,6 +123,43 @@ pub struct SkippedFile {
     pub reason: StoreError,
 }
 
+impl SkippedFile {
+    /// The line the log keeps for it: its path inside `root` and a fixed
+    /// reason, never the text of an error that may quote the file.
+    pub fn log_line(&self, root: &Path) -> String {
+        let (reason, _) = self.reason.logged();
+        format!(
+            "{} {reason}; the scene was not opened and is left as it is",
+            log_path(root, &self.path)
+        )
+    }
+}
+
+impl StoreError {
+    /// A fixed reason for the log and the file it concerns.
+    pub fn logged(&self) -> (&'static str, Option<&Path>) {
+        match self {
+            Self::File(FileError::Read { path, .. }) => ("could not be read", Some(path)),
+            Self::File(FileError::NotUtf8 { path }) => ("is not UTF-8 text", Some(path)),
+            Self::File(FileError::Write { path, .. }) => ("could not be written", Some(path)),
+            Self::Damaged { path, .. } => ("has damaged frontmatter", Some(path)),
+            Self::Unwritable { path, .. } => ("could not be turned into text", Some(path)),
+            Self::NotOpen(_) => ("is not open", None),
+            Self::Closed { path } => ("was not written: the project is closed", Some(path)),
+            Self::Outside { path } => ("is reached through a link", Some(path)),
+            Self::Label { path, .. } => ("did not take its day label", Some(path)),
+        }
+    }
+}
+
+/// `path` as the log shows it: inside `root` when it is, with `/`.
+pub fn log_path(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
 /// How a document was written to its file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Saved {

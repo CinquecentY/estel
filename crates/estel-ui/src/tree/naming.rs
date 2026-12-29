@@ -364,7 +364,7 @@ impl MainWindow {
                 }
             }
             Err(error) => {
-                eprintln!("estel: nothing was made: {error}");
+                eprintln!("estel: {}", stopped(&error));
                 self.tree.model.set_focus(None);
                 if refocus {
                     window.focus(&self.dock_focus, cx);
@@ -387,7 +387,7 @@ impl MainWindow {
             session.create(naming.kind, &naming.origin, name.as_deref())
         });
         if let Err(error) = made {
-            eprintln!("estel: nothing was made: {error}");
+            eprintln!("estel: {}", stopped(&error));
         }
     }
 
@@ -475,5 +475,28 @@ impl MainWindow {
                 .test_support()
                 .into_any_element(),
         )
+    }
+}
+
+/// What standard error says of a creation that stopped: a new scene that
+/// was made but not opened is on disk and in the reading order.
+fn stopped(error: &estel_workspace::CreateError) -> String {
+    match error {
+        estel_workspace::CreateError::Unopened(_) => error.to_string(),
+        _ => format!("nothing was made: {error}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use estel_workspace::{CreateError, StoreError};
+
+    #[test]
+    fn standard_error_says_a_scene_made_but_not_opened_was_made() {
+        let unopened = CreateError::Unopened(StoreError::Outside {
+            path: "x.md".into(),
+        });
+        assert!(!super::stopped(&unopened).contains("nothing was made"));
+        assert!(super::stopped(&CreateError::NoPlace).starts_with("nothing was made"));
     }
 }

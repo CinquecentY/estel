@@ -176,6 +176,9 @@ impl WorkspaceSession {
                 }),
             }
         }
+        for file in &skipped {
+            estel_io::log::line(&project.root, &file.log_line(&project.root));
+        }
         let mut keep_session_file = false;
         let restored = match project.read_session() {
             SessionRead::Read(file) => file,

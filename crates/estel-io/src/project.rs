@@ -225,10 +225,9 @@ pub fn open(folder: &Path) -> Result<OpenedProject, OpenError> {
         })?;
     }
     for file in &pass.unlisted {
-        eprintln!(
-            "estel: {} is in no chapter or arc of the reading order and was left as it is",
-            file.display()
-        );
+        let line = unlisted_line(folder, file);
+        eprintln!("estel: {line}");
+        crate::log::line(folder, &line);
     }
     let scene_ids = manifest.scenes().iter().map(|s| s.id.clone()).collect();
     let scenes = listed_scenes(folder, &manifest, &pass.found_as, &pass.on_disk);
@@ -324,6 +323,18 @@ fn markdown_files(root: &Path) -> Vec<String> {
 }
 
 /// Lists the untracked scene files and gives every scene an id of its own.
+/// The line for a file no chapter or arc lists, by its path inside the
+/// project at `root`.
+fn unlisted_line(root: &Path, file: &Path) -> String {
+    format!(
+        "{} is in no chapter or arc of the reading order and was left as it is",
+        file.strip_prefix(root)
+            .unwrap_or(file)
+            .to_string_lossy()
+            .replace('\\', "/")
+    )
+}
+
 fn startup_pass(root: &Path, manifest: &mut Manifest) -> Pass {
     let mut pass = Pass::default();
     let on_disk = markdown_files(root);
