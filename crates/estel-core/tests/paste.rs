@@ -2,8 +2,8 @@
 
 mod common;
 
-use common::{Page, at, show};
-use estel_core::edit::{self, Selection};
+use common::{DIALOGUE, Page, at, show};
+use estel_core::edit::{self, OpenQuotes, Selection};
 use estel_core::paste::{BreakLine, PasteSource, Tidy, blocks, break_lines, for_raw, text_of};
 use estel_core::{Block, BlockId, BlockKind, Mark, MarkFlags, SceneDoc};
 
@@ -15,7 +15,7 @@ fn plain(text: &str) -> Vec<String> {
 }
 
 fn tidy(text: &str) -> Vec<String> {
-    blocks(PasteSource::Plain(text), Tidy::On { before: None })
+    blocks(PasteSource::Plain(text), edit::tidy_at(&[], at(0, 0)))
         .iter()
         .map(show)
         .collect()
@@ -98,10 +98,16 @@ fn tidying_curls_quotes_and_makes_an_em_dash_of_exactly_two_hyphens() {
 #[test]
 fn the_first_quote_is_read_by_the_character_before_the_caret() {
     let tidied = |before: Option<char>| {
-        blocks(PasteSource::Plain("\"x\""), Tidy::On { before })
-            .iter()
-            .map(show)
-            .collect::<Vec<_>>()
+        blocks(
+            PasteSource::Plain("\"x\""),
+            Tidy::On {
+                before,
+                open: OpenQuotes::default(),
+            },
+        )
+        .iter()
+        .map(show)
+        .collect::<Vec<_>>()
     };
     assert_eq!(tidied(None), ["p:\u{201C}x\u{201D}"]);
     assert_eq!(tidied(Some(' ')), ["p:\u{201C}x\u{201D}"]);
@@ -110,7 +116,10 @@ fn the_first_quote_is_read_by_the_character_before_the_caret() {
     // Only the first block has a character before it.
     let two = blocks(
         PasteSource::Plain("\"x\"\n\"y\""),
-        Tidy::On { before: Some('a') },
+        Tidy::On {
+            before: Some('a'),
+            open: OpenQuotes::default(),
+        },
     );
     assert_eq!(show(&two[0]), "p:\u{201D}x\u{201D}");
     assert_eq!(show(&two[1]), "p:\u{201C}y\u{201D}");
@@ -127,7 +136,7 @@ fn without_tidying_straight_characters_stay() {
 #[test]
 fn a_fenced_code_block_and_a_table_become_raw_blocks_with_their_exact_text() {
     let text = "before\n\n```rust\nlet x = \"a\" -- 1;\n\n    indented\n```\n\nbetween\n\n| a | b |\n|---|---|\n| \"1\" | 2 |\n\nafter";
-    let shown = blocks(PasteSource::Plain(text), Tidy::On { before: None });
+    let shown = blocks(PasteSource::Plain(text), edit::tidy_at(&[], at(0, 0)));
     let kinds: Vec<_> = shown.iter().map(show).collect();
     assert_eq!(kinds[0], "p:before");
     assert_eq!(
@@ -160,7 +169,7 @@ fn a_pasted_table_and_fence_keep_their_bytes_through_save_reload_and_save() {
     for source in [table, fence] {
         let mut page = Page::paragraphs(&["one", ""]);
         page.caret(1, 0);
-        let pasted = blocks(PasteSource::Plain(source), Tidy::On { before: None });
+        let pasted = blocks(PasteSource::Plain(source), edit::tidy_at(&[], at(0, 0)));
         assert!(page.paste(&pasted, &for_raw(source)));
         // An edit elsewhere.
         page.caret(0, 3);
@@ -183,7 +192,10 @@ fn a_pasted_table_and_fence_keep_their_bytes_through_save_reload_and_save() {
 fn a_pasted_fence_with_no_closing_line_is_verbatim_and_a_save_adds_only_the_closing_line() {
     let mut page = Page::paragraphs(&["one", ""]);
     page.caret(1, 0);
-    let pasted = blocks(PasteSource::Plain("```\ncode"), Tidy::On { before: None });
+    let pasted = blocks(
+        PasteSource::Plain("```\ncode"),
+        edit::tidy_at(&[], at(0, 0)),
+    );
     assert_eq!(pasted.len(), 1);
     assert_eq!(pasted[0].text(), "```\ncode");
     page.paste(&pasted, "```\ncode");
@@ -572,4 +584,101 @@ fn char_before_reads_the_text_before_the_place() {
     assert_eq!(edit::char_before(&blocks, at(0, 0)), None);
     assert_eq!(edit::char_before(&blocks, at(1, 2)), None);
     assert_eq!(edit::char_before(&blocks, at(5, 0)), None);
+}
+
+#[test]
+fn a_pasted_quote_after_a_dash_closes_when_one_is_open_and_opens_otherwise() {
+    assert_eq!(tidy("\"Wait--\""), ["p:\u{201C}Wait\u{2014}\u{201D}"]);
+    assert_eq!(
+        tidy("She said--\"never\""),
+        ["p:She said\u{2014}\u{201C}never\u{201D}"]
+    );
+    assert_eq!(tidy("'Wait--'"), ["p:\u{2018}Wait\u{2014}\u{2019}"]);
+    assert_eq!(
+        tidy("I don't--'no'"),
+        ["p:I don\u{2019}t\u{2014}\u{2018}no\u{2019}"]
+    );
+    // Each pasted paragraph starts with no quote open.
+    assert_eq!(
+        tidy("\"Days--\n--\"nights\""),
+        ["p:\u{201C}Days\u{2014}", "p:\u{2014}\u{201C}nights\u{201D}"]
+    );
+    let html = blocks(
+        PasteSource::Html("<p>\"Wait--\" she said--\"now.\"</p>"),
+        edit::tidy_at(&[], at(0, 0)),
+    );
+    assert_eq!(
+        show(&html[0]),
+        "p:\u{201C}Wait\u{2014}\u{201D} she said\u{2014}\u{201C}now.\u{201D}"
+    );
+}
+
+#[test]
+fn pasted_dialogue_reads_as_the_same_dialogue_typed() {
+    let source: Vec<&str> = DIALOGUE.iter().map(|(straight, _)| *straight).collect();
+    let expected: Vec<String> = DIALOGUE
+        .iter()
+        .map(|(_, curly)| format!("p:{curly}"))
+        .collect();
+    assert_eq!(tidy(&source.join("\n")), expected);
+    assert_eq!(tidy(&source.join("\r\n\r\n")), expected);
+}
+
+fn paste_tidied(page: &mut Page, text: &str) {
+    let tidy = edit::tidy_at(&page.blocks, page.selection.start());
+    let pasted = blocks(PasteSource::Plain(text), tidy);
+    assert!(page.paste(&pasted, text));
+}
+
+#[test]
+fn a_pasted_quote_after_a_dash_reads_the_paragraph_it_lands_in() {
+    let mut page = Page::paragraphs(&["\u{201C}Wait"]);
+    paste_tidied(&mut page, "--\" she said.");
+    assert_eq!(page.text(), "\u{201C}Wait\u{2014}\u{201D} she said.");
+
+    let mut page = Page::paragraphs(&["\u{201C}Wait\u{2014}"]);
+    paste_tidied(&mut page, "\"");
+    assert_eq!(page.text(), "\u{201C}Wait\u{2014}\u{201D}");
+
+    let mut page = Page::paragraphs(&["She said\u{2014}"]);
+    paste_tidied(&mut page, "\"never\"");
+    assert_eq!(page.text(), "She said\u{2014}\u{201C}never\u{201D}");
+
+    // Only the paragraph the paste lands in counts.
+    let mut page = Page::paragraphs(&["\u{201C}Open", "and\u{2014}"]);
+    paste_tidied(&mut page, "\"so\"");
+    assert_eq!(
+        page.texts(),
+        ["\u{201C}Open", "and\u{2014}\u{201C}so\u{201D}"]
+    );
+
+    // Pasted in the middle of a sentence, between a dash and the rest.
+    let mut page = Page::paragraphs(&["\u{2018}I don\u{2019}t\u{2014} and more"]);
+    page.caret(0, "\u{2018}I don\u{2019}t\u{2014}".len());
+    paste_tidied(&mut page, "'");
+    assert_eq!(
+        page.text(),
+        "\u{2018}I don\u{2019}t\u{2014}\u{2019} and more"
+    );
+}
+
+#[test]
+fn a_pasted_curly_quote_counts_before_a_pasted_quote_after_a_dash() {
+    assert_eq!(tidy("\u{201C}Wait--\""), ["p:\u{201C}Wait\u{2014}\u{201D}"]);
+    assert_eq!(tidy("\u{2018}Wait--'"), ["p:\u{2018}Wait\u{2014}\u{2019}"]);
+    assert_eq!(
+        tidy("\u{201C}Go\u{201D} and--\"now\""),
+        ["p:\u{201C}Go\u{201D} and\u{2014}\u{201C}now\u{201D}"]
+    );
+}
+
+#[test]
+fn the_words_of_a_paste_are_counted_as_the_app_counts_them() {
+    let pasted = blocks(
+        PasteSource::Plain("One two three.\n***\nFour [TODO: not counted] five.\n* * *\nSix."),
+        Tidy::Off,
+    );
+    assert_eq!(estel_core::paste::words_of(&pasted), 6);
+    assert_eq!(break_lines(&pasted).len(), 2);
+    assert_eq!(estel_core::paste::words_of(&[]), 0);
 }

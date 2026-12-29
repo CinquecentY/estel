@@ -1,0 +1,559 @@
+//! Every piece of wording the program itself shows or speaks: notices,
+//! names, spoken labels and tooltips. The code uses these constants, so the
+//! list below is the only place the wording lives, and a test reads all of
+//! it. What the writer types, the names of their folders and stories, file
+//! contents and lines written to standard error are not the program's
+//! wording and are not here.
+//!
+//! A shown string written anywhere else is not checked.
+
+/// The name of the program, as the title bar and the system show it.
+pub const ESTEL: &str = "Estel";
+
+/// Where a notice puts the name of a folder.
+pub const FOLDER: &str = "{folder}";
+
+/// Where a toast puts a number.
+pub const COUNT: &str = "{count}";
+
+pub const NOT_FOUND_TITLE: &str = "Folder not found";
+pub const NOT_PROJECT_TITLE: &str = "This folder isn’t an Estel project";
+pub const NOT_PROJECT_BODY: &str =
+    "“{folder}” has no story in it. Start a new project, or choose another folder.";
+pub const ALREADY_OPEN_TITLE: &str = "This project is already open";
+pub const ALREADY_OPEN_BODY: &str = "“{folder}” is open in another Estel window.";
+pub const CANNOT_OPEN_TITLE: &str = "This story can’t be opened";
+pub const DAMAGED_BODY: &str =
+    "Its reading order can’t be read. The file .story/manifest.yaml was left untouched.";
+pub const UNWRITABLE_BODY: &str = "Its folder can’t be written to. Nothing was changed.";
+
+/// The buttons of the dialog for a folder that did not open.
+pub const CANCEL: &str = "Cancel";
+pub const CHOOSE_ANOTHER: &str = "Choose Another…";
+/// The foreign folder's third button.
+pub const NEW_PROJECT_MORE: &str = "New Project…";
+
+/// The launcher: its two actions and the list of projects.
+pub const NEW_PROJECT: &str = "New Project";
+pub const OPEN_PROJECT: &str = "Open Project Folder";
+pub const RECENT_PROJECTS: &str = "Recent projects";
+/// The New Project dialog.
+pub const PROJECT_NAME: &str = "Project name";
+pub const LOCATION: &str = "Location";
+pub const CHOOSE: &str = "Choose…";
+pub const CREATES_IN: &str = "Creates the folder";
+pub const CREATE_PROJECT: &str = "Create Project";
+pub const NAME_TAKEN: &str = "A folder with this name already exists.";
+pub const CANNOT_CREATE: &str = "The project can’t be created here. Choose another location.";
+/// The page of a project without scenes, and its dock.
+pub const START_YOUR_STORY: &str = "Start your story";
+pub const START_SENTENCE: &str =
+    "Write in one continuous view. Estel splits it into scene files for you.";
+pub const BEGIN_WITH: &str = "Begin with";
+pub const NO_SCENES_YET: &str = "No scenes yet.";
+
+/// A pin's right-click menu, and its spoken name.
+pub const MARKER_MENU: &str = "Marker";
+pub const EDIT_NOTE: &str = "Edit Note";
+pub const KEEP_AS_TEXT: &str = "Keep as Text";
+pub const DELETE_MARKER: &str = "Delete Marker";
+
+/// The toast after a paste that holds scene-break lines.
+pub const PASTED_WORDS: &str = "Pasted {count} words";
+pub const PASTED_ONE_WORD: &str = "Pasted 1 word";
+pub const MAKE_SCENE_BREAKS: &str = "Make {count} Scene Breaks";
+pub const MAKE_ONE_SCENE_BREAK: &str = "Make 1 Scene Break";
+pub const UNDO: &str = "Undo";
+
+/// What the window buttons are called aloud.
+pub const MINIMISE: &str = "Minimise";
+pub const MAXIMISE: &str = "Maximise";
+pub const RESTORE: &str = "Restore";
+pub const CLOSE: &str = "Close";
+
+/// The column of view icons down the left edge, as it is called aloud.
+pub const ACTIVITY_RAIL: &str = "Activity rail";
+/// The Manuscript view: its rail icon, its tooltip and its dock's title.
+pub const MANUSCRIPT: &str = "Manuscript";
+/// A dock's edge: its spoken name and its tooltip.
+pub const RESIZE_PANEL: &str = "Resize panel";
+pub const RESIZE_HINT: &str = "Drag to resize · double-click to reset";
+
+/// The tab strip: its spoken name, the button at its right, the empty pane.
+pub const TABS: &str = "Tabs";
+pub const SPLIT_PANE: &str = "Split Pane";
+pub const NO_TAB_OPEN: &str = "No tab open";
+/// A tab's menu, its spoken name and its rows; `Close` is [`CLOSE`].
+pub const TAB_MENU: &str = "Tab";
+pub const KEEP_OPEN: &str = "Keep Open";
+pub const OPEN_IN_OTHER_PANE: &str = "Open in Other Pane";
+pub const MOVE_TO_OTHER_PANE: &str = "Move to Other Pane";
+pub const CLOSE_OTHERS: &str = "Close Others";
+pub const CLOSE_TO_THE_RIGHT: &str = "Close to the Right";
+/// The key that closes a tab, as menus show it on each system.
+pub const CLOSE_TAB_KEY: &str = "Ctrl+W";
+pub const CLOSE_TAB_KEY_MAC: &str = "⌘W";
+/// What the reading order's levels are called; the words live with the
+/// labels they make.
+pub const FULL_MANUSCRIPT: &str = estel_workspace::outline::FULL_MANUSCRIPT;
+pub const UNTITLED_SCENE: &str = estel_workspace::outline::UNTITLED_SCENE;
+pub const CHAPTER: &str = estel_workspace::outline::CHAPTER;
+pub const ARC: &str = estel_workspace::outline::ARC;
+
+// The Manuscript tree.
+pub const FILTER_MANUSCRIPT: &str = "Filter manuscript…";
+pub const NO_MATCHES: &str = "No matches";
+/// The dock header's `+`, aloud, and its menu: also the menu of a
+/// container row. A new container's name field opens holding the item's
+/// words.
+pub const ADD: &str = "Add";
+pub const NEW_MENU: &str = "New";
+pub const NEW_SCENE: &str = "New Scene";
+pub const NEW_CHAPTER: &str = "New Chapter";
+pub const NEW_ARC: &str = "New Arc";
+/// The field a new row is named in, aloud.
+pub const NAME: &str = "Name";
+
+/// The bar above the page that names where the caret is, aloud.
+pub const BREADCRUMB: &str = "Breadcrumb";
+/// The day-label picker: its spoken name and what an unset one reads.
+pub const CHRONOLOGY: &str = "Chronology";
+/// The formatting bar, aloud, and its controls with their keys.
+pub const FORMATTING: &str = "Formatting";
+pub const PARAGRAPH_STYLE: &str = "Paragraph Style";
+pub const BODY: &str = "Body";
+pub const HEADING_1: &str = "Heading 1";
+pub const HEADING_2: &str = "Heading 2";
+pub const HEADING_3: &str = "Heading 3";
+pub const QUOTE: &str = "Quote";
+pub const BOLD: &str = "Bold";
+pub const BOLD_KEY: &str = "Ctrl+B";
+pub const ITALIC: &str = "Italic";
+pub const ITALIC_KEY: &str = "Ctrl+I";
+pub const STRIKETHROUGH: &str = "Strikethrough";
+pub const STRIKETHROUGH_KEY: &str = "Ctrl+Shift+X";
+pub const BULLET_LIST: &str = "Bullet List";
+pub const NUMBERED_LIST: &str = "Numbered List";
+pub const SCENE_BREAK: &str = "Scene Break";
+/// The rail at the right edge of the page, aloud, and its menus.
+/// What stands for the parts of the breadcrumb's path that do not fit, and
+/// what goes between the parts when the path is read aloud.
+pub const PATH_CUT: &str = "…";
+pub const PATH_SEPARATOR: &str = " › ";
+/// A formatting button that is on, aloud.
+pub const PRESSED: &str = "pressed";
+pub const STORY_TIMELINE: &str = "Story Timeline";
+pub const HIDE_TIMELINE: &str = "Hide Story Timeline";
+pub const SHOW_TIMELINE: &str = "Show Story Timeline";
+/// The status bar, aloud, and its counts: “Manuscript: 64,280 w”.
+pub const STATUS_BAR: &str = "Status bar";
+pub const SCENE: &str = "Scene";
+pub const SELECTION: &str = "Selection";
+pub const WORDS: &str = "w";
+pub const COUNT_DOT: &str = "·";
+
+/// The window that offers unsaved text back after a crash.
+pub const RECOVER_TITLE: &str = "Recover Unsaved Text";
+pub const DECIDE_LATER: &str = "Decide later";
+pub const DECIDE_LATER_HINT: &str = "Decide later (Esc) — recovery copies are kept";
+pub const RECOVERED_FILES: &str = "Recovered files";
+pub const FILES_HEADING: &str = "Files ({count})";
+pub const TEXT_EDITED: &str = "Text edited";
+pub const CLOSED_UNEXPECTEDLY: &str = "Estel closed unexpectedly";
+pub const NOTHING_CHANGES: &str = "Nothing changes until you choose.";
+pub const RECOVERED_AT: &str = "Recovered";
+pub const VS_SAVED: &str = "vs saved";
+pub const SCENE_NOT_FOUND: &str = "Scene not found";
+pub const ADDED_WORDS: &str = "+";
+pub const REMOVED_WORDS: &str = "−";
+pub const WORDS_BETWEEN: &str = " / ";
+pub const RESTORE_RECOVERED: &str = "Restore Recovered Text";
+pub const DISCARD: &str = "Discard";
+pub const DISCARD_HINT: &str = "Discard deletes the recovered copy.";
+pub const ESC_TO_DECIDE_LATER: &str = "Esc to decide later";
+pub const RECOVERED_TEXT: &str = "Recovered text";
+/// The toast after journal files that could not be read were set aside.
+pub const DAMAGED_ONE: &str = "Couldn’t read the recovered text of “{title}”. It was set aside.";
+pub const DAMAGED_UNKNOWN: &str = "Couldn’t read the recovered text of a scene. It was set aside.";
+pub const DAMAGED_MANY: &str =
+    "Couldn’t read the recovered text of {count} scenes. It was set aside.";
+
+/// The save state at the right of the status bar.
+pub const SAVING: &str = "Saving…";
+pub const COULDNT_SAVE: &str = "Couldn’t save";
+pub const RETRY: &str = "Retry";
+pub const COULDNT_SAVE_TITLES: &str = "Couldn’t save: {titles}";
+pub const AND_MORE: &str = "and {count} more";
+pub const RECOVERY_PENDING: &str = "Recovery pending";
+pub const REVIEW: &str = "Review";
+/// The prompt when a close, a switch or a new project finds unsaved files.
+pub const COULDNT_SAVE_FILES: &str = "Estel couldn’t save {count} files.";
+pub const COULDNT_SAVE_ONE_FILE: &str = "Estel couldn’t save 1 file.";
+pub const KEPT_IN_JOURNAL: &str = "Your unsaved text is kept in the recovery journal.";
+pub const CLOSE_ANYWAY: &str = "Close Anyway";
+pub const RETRY_SAVE: &str = "Retry Save";
+
+/// Every constant above.
+#[cfg(test)]
+const ALL: &[&str] = &[
+    ESTEL,
+    NOT_FOUND_TITLE,
+    NOT_PROJECT_TITLE,
+    NOT_PROJECT_BODY,
+    ALREADY_OPEN_TITLE,
+    ALREADY_OPEN_BODY,
+    CANNOT_OPEN_TITLE,
+    DAMAGED_BODY,
+    UNWRITABLE_BODY,
+    CANCEL,
+    CHOOSE_ANOTHER,
+    NEW_PROJECT_MORE,
+    NEW_PROJECT,
+    OPEN_PROJECT,
+    RECENT_PROJECTS,
+    PROJECT_NAME,
+    LOCATION,
+    CHOOSE,
+    CREATES_IN,
+    CREATE_PROJECT,
+    NAME_TAKEN,
+    CANNOT_CREATE,
+    START_YOUR_STORY,
+    START_SENTENCE,
+    BEGIN_WITH,
+    NO_SCENES_YET,
+    MARKER_MENU,
+    EDIT_NOTE,
+    KEEP_AS_TEXT,
+    DELETE_MARKER,
+    PASTED_WORDS,
+    PASTED_ONE_WORD,
+    MAKE_SCENE_BREAKS,
+    MAKE_ONE_SCENE_BREAK,
+    UNDO,
+    MINIMISE,
+    MAXIMISE,
+    RESTORE,
+    CLOSE,
+    ACTIVITY_RAIL,
+    MANUSCRIPT,
+    RESIZE_PANEL,
+    RESIZE_HINT,
+    TABS,
+    SPLIT_PANE,
+    NO_TAB_OPEN,
+    TAB_MENU,
+    KEEP_OPEN,
+    OPEN_IN_OTHER_PANE,
+    MOVE_TO_OTHER_PANE,
+    CLOSE_OTHERS,
+    CLOSE_TO_THE_RIGHT,
+    CLOSE_TAB_KEY,
+    CLOSE_TAB_KEY_MAC,
+    FILTER_MANUSCRIPT,
+    NO_MATCHES,
+    ADD,
+    NEW_MENU,
+    NEW_SCENE,
+    NEW_CHAPTER,
+    NEW_ARC,
+    NAME,
+    FULL_MANUSCRIPT,
+    UNTITLED_SCENE,
+    CHAPTER,
+    ARC,
+    BREADCRUMB,
+    CHRONOLOGY,
+    FORMATTING,
+    PARAGRAPH_STYLE,
+    BODY,
+    HEADING_1,
+    HEADING_2,
+    HEADING_3,
+    QUOTE,
+    BOLD,
+    BOLD_KEY,
+    ITALIC,
+    ITALIC_KEY,
+    STRIKETHROUGH,
+    STRIKETHROUGH_KEY,
+    BULLET_LIST,
+    NUMBERED_LIST,
+    SCENE_BREAK,
+    PATH_CUT,
+    PATH_SEPARATOR,
+    PRESSED,
+    STORY_TIMELINE,
+    HIDE_TIMELINE,
+    SHOW_TIMELINE,
+    STATUS_BAR,
+    SCENE,
+    SELECTION,
+    WORDS,
+    COUNT_DOT,
+    RECOVER_TITLE,
+    DECIDE_LATER,
+    DECIDE_LATER_HINT,
+    RECOVERED_FILES,
+    FILES_HEADING,
+    TEXT_EDITED,
+    CLOSED_UNEXPECTEDLY,
+    NOTHING_CHANGES,
+    RECOVERED_AT,
+    VS_SAVED,
+    SCENE_NOT_FOUND,
+    ADDED_WORDS,
+    REMOVED_WORDS,
+    WORDS_BETWEEN,
+    RESTORE_RECOVERED,
+    DISCARD,
+    DISCARD_HINT,
+    ESC_TO_DECIDE_LATER,
+    RECOVERED_TEXT,
+    DAMAGED_ONE,
+    DAMAGED_UNKNOWN,
+    DAMAGED_MANY,
+    SAVING,
+    COULDNT_SAVE,
+    RETRY,
+    COULDNT_SAVE_TITLES,
+    AND_MORE,
+    RECOVERY_PENDING,
+    REVIEW,
+    COULDNT_SAVE_FILES,
+    COULDNT_SAVE_ONE_FILE,
+    KEPT_IN_JOURNAL,
+    CLOSE_ANYWAY,
+    RETRY_SAVE,
+];
+
+/// `count` with a comma between thousands, as counts are shown.
+pub fn thousands(count: usize) -> String {
+    let digits = count.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
+/// `count` as a count of words: “64,280 w”.
+pub fn words(count: usize) -> String {
+    format!("{} {WORDS}", thousands(count))
+}
+
+/// The status bar's two counts: the manuscript's, or the selection's while
+/// text is selected, then the scene's.
+pub fn status_counts(
+    manuscript: usize,
+    selection: Option<usize>,
+    scene: usize,
+) -> (String, String) {
+    let first = match selection {
+        Some(count) => format!("{SELECTION}: {}", words(count)),
+        None => format!("{MANUSCRIPT}: {}", words(manuscript)),
+    };
+    (first, format!("{SCENE}: {}", words(scene)))
+}
+
+/// The count of a scene's container, shown over the status bar's counts:
+/// “Chapter 14: 4,120 w”.
+pub fn container_count(name: &str, count: usize) -> String {
+    format!("{name}: {}", words(count))
+}
+
+/// The paste toast's line and its first link, with the real counts.
+pub fn paste_toast(words: usize, breaks: usize) -> (String, String) {
+    let line = if words == 1 {
+        PASTED_ONE_WORD.to_owned()
+    } else {
+        PASTED_WORDS.replace(COUNT, &thousands(words))
+    };
+    let link = if breaks == 1 {
+        MAKE_ONE_SCENE_BREAK.to_owned()
+    } else {
+        MAKE_SCENE_BREAKS.replace(COUNT, &thousands(breaks))
+    };
+    (line, link)
+}
+
+/// How many words were added and removed: “+84 w / −6 w”, each part apart.
+pub fn word_changes(added: usize, removed: usize) -> (String, String) {
+    (
+        format!("{ADDED_WORDS}{}", words(added)),
+        format!("{REMOVED_WORDS}{}", words(removed)),
+    )
+}
+
+/// The line above the recovered text: “Recovered 18:51 vs saved 18:40 · ”,
+/// or with the scene gone “Recovered 18:51 · Scene not found · ”.
+pub fn recovered_line(recovered: &str, saved: Option<&str>) -> String {
+    match saved {
+        Some(saved) => format!("{RECOVERED_AT} {recovered} {VS_SAVED} {saved} {COUNT_DOT} "),
+        None => format!("{RECOVERED_AT} {recovered} {COUNT_DOT} {SCENE_NOT_FOUND} {COUNT_DOT} "),
+    }
+}
+
+/// What a row of the recovered files says under its name: “Text edited”,
+/// with the time when one scene has more than one copy.
+pub fn edited_line(time: Option<&str>) -> String {
+    match time {
+        Some(time) => format!("{TEXT_EDITED} {COUNT_DOT} {time}"),
+        None => TEXT_EDITED.to_owned(),
+    }
+}
+
+pub fn recovered_files(count: usize) -> String {
+    FILES_HEADING.replace(COUNT, &thousands(count))
+}
+
+/// The toast after damaged journal files were set aside: the scene's title
+/// when there is one, how many when there are more.
+pub fn damaged_toast(titles: &[Option<String>]) -> String {
+    match titles {
+        [Some(title)] => DAMAGED_ONE.replace("{title}", title),
+        [None] => DAMAGED_UNKNOWN.to_owned(),
+        _ => DAMAGED_MANY.replace(COUNT, &thousands(titles.len())),
+    }
+}
+
+/// The tooltip of “Couldn’t save”: the titles of up to five scenes, then
+/// how many more.
+pub fn couldnt_save_titles(titles: &[String]) -> String {
+    const SHOWN: usize = 5;
+    let mut list = titles
+        .iter()
+        .take(SHOWN)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if titles.len() > SHOWN {
+        list.push(' ');
+        list.push_str(&AND_MORE.replace(COUNT, &thousands(titles.len() - SHOWN)));
+    }
+    COULDNT_SAVE_TITLES.replace("{titles}", &list)
+}
+
+/// The heading of the prompt about files that could not be saved.
+pub fn couldnt_save_files(count: usize) -> String {
+    if count == 1 {
+        COULDNT_SAVE_ONE_FILE.to_owned()
+    } else {
+        COULDNT_SAVE_FILES.replace(COUNT, &thousands(count))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ALL, container_count, paste_toast, status_counts, thousands};
+
+    #[test]
+    fn the_status_bar_reads_manuscript_or_selection_then_scene() {
+        let read = |(a, b): (String, String)| format!("{a} · {b}");
+        assert_eq!(
+            read(status_counts(64_280, None, 1_842)),
+            "Manuscript: 64,280 w · Scene: 1,842 w"
+        );
+        assert_eq!(
+            read(status_counts(64_280, Some(17), 1_842)),
+            "Selection: 17 w · Scene: 1,842 w"
+        );
+        assert_eq!(
+            read(status_counts(0, None, 0)),
+            "Manuscript: 0 w · Scene: 0 w"
+        );
+        assert_eq!(container_count("Chapter 14", 4120), "Chapter 14: 4,120 w");
+    }
+
+    #[test]
+    fn counts_get_a_comma_between_thousands_and_the_toast_its_numbers() {
+        assert_eq!(thousands(0), "0");
+        assert_eq!(thousands(999), "999");
+        assert_eq!(thousands(2140), "2,140");
+        assert_eq!(thousands(1_234_567), "1,234,567");
+        assert_eq!(
+            paste_toast(2140, 3),
+            (
+                "Pasted 2,140 words".to_owned(),
+                "Make 3 Scene Breaks".to_owned()
+            )
+        );
+        assert_eq!(
+            paste_toast(1, 1),
+            ("Pasted 1 word".to_owned(), "Make 1 Scene Break".to_owned())
+        );
+    }
+
+    #[test]
+    fn the_recovery_wording_reads_as_the_design_writes_it() {
+        use super::*;
+        let (added, removed) = word_changes(84, 6);
+        assert_eq!(
+            format!(
+                "{}{added}{WORDS_BETWEEN}{removed}",
+                recovered_line("18:51", Some("18:40"))
+            ),
+            "Recovered 18:51 vs saved 18:40 · +84 w / −6 w"
+        );
+        assert_eq!(
+            recovered_line("18:51", None),
+            "Recovered 18:51 · Scene not found · "
+        );
+        assert_eq!(edited_line(Some("18:51")), "Text edited · 18:51");
+        assert_eq!(recovered_files(2), "Files (2)");
+        assert_eq!(
+            damaged_toast(&[Some("The Gate".into())]),
+            "Couldn’t read the recovered text of “The Gate”. It was set aside."
+        );
+        assert_eq!(
+            damaged_toast(&[None]),
+            "Couldn’t read the recovered text of a scene. It was set aside."
+        );
+        assert_eq!(
+            damaged_toast(&[None, Some("A".into()), None]),
+            "Couldn’t read the recovered text of 3 scenes. It was set aside."
+        );
+        let titles: Vec<String> = ["A", "B", "C", "D", "E", "F", "G", "H"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(couldnt_save_titles(&titles[..1]), "Couldn’t save: A");
+        assert_eq!(couldnt_save_titles(&titles[..2]), "Couldn’t save: A, B");
+        assert_eq!(
+            couldnt_save_titles(&titles[..6]),
+            "Couldn’t save: A, B, C, D, E and 1 more"
+        );
+        assert_eq!(
+            couldnt_save_titles(&titles),
+            "Couldn’t save: A, B, C, D, E and 3 more"
+        );
+        assert_eq!(couldnt_save_files(1), "Estel couldn’t save 1 file.");
+        assert_eq!(couldnt_save_files(2), "Estel couldn’t save 2 files.");
+    }
+
+    #[test]
+    fn the_programs_own_wording_uses_typographic_quotes_and_apostrophes() {
+        for text in ALL {
+            assert!(
+                !text.contains(['\'', '"']),
+                "straight quote or apostrophe in shown text: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_constant_of_the_module_is_in_the_list() {
+        let source = include_str!("shown_text.rs");
+        let declared = source
+            .lines()
+            .filter(|line| {
+                line.starts_with("pub const ")
+                    && !line.contains("FOLDER:")
+                    && !line.contains("COUNT:")
+            })
+            .count();
+        assert_eq!(declared, ALL.len());
+    }
+}

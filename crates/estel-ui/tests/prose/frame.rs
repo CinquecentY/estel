@@ -111,7 +111,9 @@ fn a_scene_after_the_first_shows_its_divider_with_two_lines_and_a_title() {
             | PaintItem::Fill { .. }
             | PaintItem::Pin { .. }
             | PaintItem::OpenPin { .. }
-            | PaintItem::Tint { .. } => None,
+            | PaintItem::Tint { .. }
+            | PaintItem::Glyphs { .. }
+            | PaintItem::Shape { .. } => None,
         })
         .collect();
     assert_eq!(lines.len(), 2);
@@ -141,7 +143,9 @@ fn a_quote_has_a_rule_over_all_its_rows_at_the_columns_left_edge() {
             | PaintItem::Fill { .. }
             | PaintItem::Pin { .. }
             | PaintItem::OpenPin { .. }
-            | PaintItem::Tint { .. } => None,
+            | PaintItem::Tint { .. }
+            | PaintItem::Glyphs { .. }
+            | PaintItem::Shape { .. } => None,
         })
         .collect();
     assert_eq!(rules.len(), 1);
@@ -199,7 +203,9 @@ fn glyph_starts(frame: &FrameRows) -> Vec<Vec<f32>> {
             | PaintItem::Fill { .. }
             | PaintItem::Pin { .. }
             | PaintItem::OpenPin { .. }
-            | PaintItem::Tint { .. } => None,
+            | PaintItem::Tint { .. }
+            | PaintItem::Glyphs { .. }
+            | PaintItem::Shape { .. } => None,
         })
         .collect()
 }
@@ -260,7 +266,9 @@ fn rows_of_left_to_right_text_are_drawn_exactly_where_they_always_were() {
             | PaintItem::Fill { .. }
             | PaintItem::Pin { .. }
             | PaintItem::OpenPin { .. }
-            | PaintItem::Tint { .. } => None,
+            | PaintItem::Tint { .. }
+            | PaintItem::Glyphs { .. }
+            | PaintItem::Shape { .. } => None,
         })
         .collect();
     for (row, x) in frame.rows().iter().zip(drawn) {

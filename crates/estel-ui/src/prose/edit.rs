@@ -5,13 +5,13 @@
 
 use std::time::Instant;
 
-use estel_core::edit::{self, Cursor, Edit, Point, Selection as Core, map_cursor, sanitize};
+use estel_core::edit::{self, Cursor, Edit, Point, Selection as Core, map_cursor_at, sanitize};
 use estel_core::{Block, BlockId, MarkFlags};
 use estel_workspace::{DocId, DocSelection, Intent, SessionEvent, Stamp};
 use gpui_kit::{App, Context};
 
 use super::caret::Pending;
-use super::marker_edit::{Settle, stopped_word_back, stopped_word_forward};
+use super::marker_edit::{stopped_word_back, stopped_word_forward};
 use super::nav::Page;
 use super::place::{Affinity, Place, Selection};
 use super::view::ProseView;
@@ -117,7 +117,7 @@ impl ProseView {
             anchor: place_of(at.doc, at.anchor),
             head: place_of(at.doc, at.head),
         });
-        self.settle_marker(Settle::Edited, cx);
+        self.settle_marker(cx);
         self.caret.goal_x = None;
         self.show_head(cx);
         self.touch_caret(cx);
@@ -344,6 +344,18 @@ impl ProseView {
             cx.notify();
             return;
         }
+        self.undo_step(cx);
+    }
+
+    /// Undoes the latest step of the scenes the page shows at once, wherever
+    /// it is, and shows its place. What a link that offers Undo does.
+    pub fn undo_now(&mut self, cx: &mut Context<Self>) {
+        self.begin_action(cx);
+        self.undo_step(cx);
+    }
+
+    fn undo_step(&mut self, cx: &mut Context<Self>) {
+        let visible = self.visible_docs();
         let origin = cx.entity_id();
         let done = self
             .session
@@ -392,12 +404,14 @@ impl ProseView {
 
     /// Another page of the session changed a scene: the caret and the
     /// selection of this one are carried through the change, each end on its
-    /// own. This page does not scroll.
+    /// own, by where the edit really began. This page does not scroll: it
+    /// keeps its place by its scenes and pixels, not by a place in the text.
     pub(super) fn on_session_event(&mut self, event: &SessionEvent, cx: &mut Context<Self>) {
         let SessionEvent::Changed {
             doc,
             change,
             origin,
+            place: began,
             ..
         } = event;
         // A motion belongs to the pin it was started for. The blocks a change
@@ -443,7 +457,7 @@ impl ProseView {
                             byte: 0,
                         };
                     }
-                } else if let Some(mapped) = map_cursor(change, cursor) {
+                } else if let Some(mapped) = map_cursor_at(change, cursor, *began) {
                     cursor = mapped;
                 }
                 Place {

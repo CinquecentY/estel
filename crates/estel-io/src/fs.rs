@@ -31,7 +31,7 @@ pub fn read_text(path: &Path) -> Result<String, FileError> {
 /// Replaces `path` in one step: the text goes to a temporary file in the same
 /// folder, is flushed to disk, and is then renamed over the target. If any
 /// step fails the target is as it was and the temporary file is removed.
-pub fn write_atomic(path: &Path, contents: &str) -> Result<(), FileError> {
+pub fn write_atomic(path: &Path, contents: impl AsRef<[u8]>) -> Result<(), FileError> {
     let fail = |source| FileError::Write {
         path: path.to_path_buf(),
         source,
@@ -40,9 +40,14 @@ pub fn write_atomic(path: &Path, contents: &str) -> Result<(), FileError> {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
     };
-    let mut temporary = tempfile::NamedTempFile::new_in(folder).map_err(fail)?;
+    let mut temporary = tempfile::Builder::new()
+        .prefix(TEMP_PREFIX)
+        .suffix(TEMP_SUFFIX)
+        .rand_bytes(TEMP_RANDOM)
+        .tempfile_in(folder)
+        .map_err(fail)?;
     temporary
-        .write_all(contents.as_bytes())
+        .write_all(contents.as_ref())
         .and_then(|()| temporary.flush())
         .and_then(|()| temporary.as_file().sync_all())
         .map_err(fail)?;
@@ -55,6 +60,157 @@ pub fn write_atomic(path: &Path, contents: &str) -> Result<(), FileError> {
     }
     temporary.persist(path).map_err(|error| fail(error.error))?;
     Ok(())
+}
+
+/// Writes a new file at `path` in one step, as [`write_atomic`] does, but
+/// never over a file that is there: when one is, nothing changes and the
+/// error is of the kind [`io::ErrorKind::AlreadyExists`].
+pub fn write_new(path: &Path, contents: impl AsRef<[u8]>) -> Result<(), FileError> {
+    let fail = |source| FileError::Write {
+        path: path.to_path_buf(),
+        source,
+    };
+    let folder = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let mut temporary = tempfile::Builder::new()
+        .prefix(TEMP_PREFIX)
+        .suffix(TEMP_SUFFIX)
+        .rand_bytes(TEMP_RANDOM)
+        .tempfile_in(folder)
+        .map_err(fail)?;
+    temporary
+        .write_all(contents.as_ref())
+        .and_then(|()| temporary.flush())
+        .and_then(|()| temporary.as_file().sync_all())
+        .map_err(fail)?;
+    temporary
+        .persist_noclobber(path)
+        .map_err(|error| fail(error.error))?;
+    Ok(())
+}
+
+/// Makes the new folder `path`, and every folder on the way to it that is
+/// not there yet. A folder already at `path` is an error of the kind
+/// [`io::ErrorKind::AlreadyExists`]: a new folder never takes over one that
+/// holds someone's files.
+pub fn make_folder(path: &Path) -> Result<(), FileError> {
+    let fail = |source| FileError::Write {
+        path: path.to_path_buf(),
+        source,
+    };
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(fail)?;
+    }
+    std::fs::create_dir(path).map_err(fail)
+}
+
+/// Whether a write failed because a file of that name is there.
+pub fn already_there(error: &FileError) -> bool {
+    matches!(error, FileError::Write { source, .. } if source.kind() == io::ErrorKind::AlreadyExists)
+}
+
+const TEMP_PREFIX: &str = ".estel-save-";
+const TEMP_SUFFIX: &str = ".tmp";
+const TEMP_RANDOM: usize = 6;
+
+/// Whether `name` is the name of a temporary file [`write_atomic`] makes:
+/// `.estel-save-`, six letters or digits, `.tmp`. A write that was stopped
+/// can leave one behind; no other name ever matches, and none ends in `.md`.
+pub fn is_leftover_temp(name: &str) -> bool {
+    name.strip_prefix(TEMP_PREFIX)
+        .and_then(|rest| rest.strip_suffix(TEMP_SUFFIX))
+        .is_some_and(|middle| {
+            middle.len() == TEMP_RANDOM && middle.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
+}
+
+/// Gives a folder the hidden attribute of Windows. Elsewhere a leading dot
+/// hides it and nothing is done.
+pub fn hide(path: &Path) -> Result<(), FileError> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use std::os::windows::fs::MetadataExt;
+        use windows::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_HIDDEN, FILE_FLAGS_AND_ATTRIBUTES, SetFileAttributesW,
+        };
+        let fail = |source| FileError::Write {
+            path: path.to_path_buf(),
+            source,
+        };
+        let attributes = std::fs::metadata(path).map_err(fail)?.file_attributes();
+        if attributes & FILE_ATTRIBUTE_HIDDEN.0 != 0 {
+            return Ok(());
+        }
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: `wide` is a NUL-terminated UTF-16 path that lives across the call.
+        unsafe {
+            SetFileAttributesW(
+                windows::core::PCWSTR(wide.as_ptr()),
+                FILE_FLAGS_AND_ATTRIBUTES(attributes | FILE_ATTRIBUTE_HIDDEN.0),
+            )
+        }
+        .map_err(|error| fail(std::io::Error::from_raw_os_error(error.code().0 & 0xFFFF)))?;
+    }
+    #[cfg(not(windows))]
+    let _ = path;
+    Ok(())
+}
+
+/// Where a path inside a project leads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// An ordinary file or folder of the project.
+    Inside,
+    /// Nothing is there yet, and every part of the way that is there is
+    /// ordinary. A write may make the file.
+    Missing,
+    /// A link is on the way, or the path ends outside the project. Estel
+    /// never reads, writes, locks, hides or deletes it.
+    Outside,
+}
+
+/// Where `path`, a path under the project folder `root`, leads. This is the
+/// one place that decides it, and every path Estel touches in a project
+/// passes here first.
+///
+/// Estel never follows a link below the project folder: a link at any part
+/// of the way from `root` to the end of `path` makes it [`Reach::Outside`].
+/// As a second guard, the real place of the path must lie under the real
+/// place of `root`. The project folder itself may be reached through links.
+pub fn reach(root: &Path, path: &Path) -> Reach {
+    let Ok(rest) = path.strip_prefix(root) else {
+        return Reach::Outside;
+    };
+    let mut at = root.to_path_buf();
+    for part in rest.components() {
+        let std::path::Component::Normal(name) = part else {
+            return Reach::Outside;
+        };
+        at.push(name);
+        match std::fs::symlink_metadata(&at) {
+            // The rest of the way does not exist: a write may make the leaf;
+            // a missing folder on the way makes that write fail by itself.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Reach::Missing,
+            Err(_) => return Reach::Outside,
+            Ok(meta) if is_link(meta.file_type()) => return Reach::Outside,
+            Ok(_) => {}
+        }
+    }
+    match (std::fs::canonicalize(root), std::fs::canonicalize(path)) {
+        (Ok(root), Ok(path)) if path.starts_with(&root) => Reach::Inside,
+        _ => Reach::Outside,
+    }
+}
+
+/// A link is a symbolic link or a junction, as the standard library tells
+/// them apart from other files: on Windows a reparse point whose tag names
+/// another place. Files and folders a cloud service keeps in sync carry
+/// reparse points of other kinds and are ordinary files and folders.
+fn is_link(file_type: std::fs::FileType) -> bool {
+    file_type.is_symlink()
 }
 
 /// Makes a new, empty folder with a name that has not been used, under the
@@ -70,9 +226,29 @@ pub fn new_temp_folder(prefix: &str) -> Result<PathBuf, FileError> {
         })
 }
 
+/// Makes `at` a link to the folder `to` for a test: a symbolic link on
+/// Unix, a junction on Windows, which needs no privilege. Panics when the
+/// link cannot be made, so that no test passes without it.
+#[cfg(test)]
+pub(crate) fn link_for_test(at: &Path, to: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, at).expect("a symbolic link to a folder");
+    #[cfg(windows)]
+    {
+        let native = |path: &Path| path.to_string_lossy().replace('/', "\\");
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(native(at))
+            .arg(native(to))
+            .output()
+            .expect("cmd runs");
+        assert!(made.status.success(), "a junction is needed here");
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{FileError, new_temp_folder, read_text, write_atomic};
+    use super::{FileError, is_leftover_temp, new_temp_folder, read_text, write_atomic};
 
     fn names(folder: &std::path::Path) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(folder)
@@ -91,6 +267,95 @@ mod tests {
         write_atomic(&path, "new text\n").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new text\n");
         assert_eq!(names(folder.path()), ["scene.md"]);
+    }
+
+    #[test]
+    fn the_temporary_file_has_the_one_name_a_leftover_is_known_by() {
+        assert!(is_leftover_temp(".estel-save-a1B2c3.tmp"));
+        for name in [
+            ".estel-save-a1B2c3.tmp.md",
+            ".estel-save-a1B2c.tmp",
+            ".estel-save-a1B2c3d.tmp",
+            ".estel-save-a1-2c3.tmp",
+            "estel-save-a1B2c3.tmp",
+            ".estel-save-a1B2c3.TMP",
+            "a.md",
+            ".tmpAbc123",
+        ] {
+            assert!(!is_leftover_temp(name), "{name}");
+        }
+        // While a write is on its way, the folder holds a file of that name.
+        let folder = tempfile::tempdir().unwrap();
+        let temporary = tempfile::Builder::new()
+            .prefix(super::TEMP_PREFIX)
+            .suffix(super::TEMP_SUFFIX)
+            .rand_bytes(super::TEMP_RANDOM)
+            .tempfile_in(folder.path())
+            .unwrap();
+        let name = temporary.path().file_name().unwrap().to_str().unwrap();
+        assert!(is_leftover_temp(name), "{name}");
+    }
+
+    #[test]
+    fn only_a_symbolic_link_or_a_junction_is_a_link() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("a.md");
+        std::fs::write(&file, "x").unwrap();
+        let inner = folder.path().join("inner");
+        std::fs::create_dir(&inner).unwrap();
+        for ordinary in [&file, &inner] {
+            let kind = std::fs::symlink_metadata(ordinary).unwrap().file_type();
+            assert!(!super::is_link(kind), "{}", ordinary.display());
+            assert_eq!(super::reach(folder.path(), ordinary), super::Reach::Inside);
+        }
+        assert_eq!(
+            super::reach(folder.path(), &folder.path().join("none.md")),
+            super::Reach::Missing
+        );
+        let link = folder.path().join("link");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&inner, &link).unwrap();
+        #[cfg(windows)]
+        {
+            let native = |path: &std::path::Path| path.to_string_lossy().replace('/', "\\");
+            let made = std::process::Command::new("cmd")
+                .arg("/c")
+                .arg("mklink")
+                .arg("/J")
+                .arg(native(&link))
+                .arg(native(&inner))
+                .output()
+                .unwrap();
+            assert!(
+                made.status.success(),
+                "LINK NOT MADE: a junction is needed here"
+            );
+        }
+        let kind = std::fs::symlink_metadata(&link).unwrap().file_type();
+        assert!(
+            super::is_link(kind),
+            "a junction or symbolic link is a link"
+        );
+        assert_eq!(super::reach(folder.path(), &link), super::Reach::Outside);
+        assert_eq!(
+            super::reach(folder.path(), &link.join("a.md")),
+            super::Reach::Outside
+        );
+    }
+
+    #[test]
+    fn hiding_a_folder_twice_is_fine() {
+        let folder = tempfile::tempdir().unwrap();
+        let story = folder.path().join(".story");
+        std::fs::create_dir(&story).unwrap();
+        super::hide(&story).unwrap();
+        super::hide(&story).unwrap();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            let attributes = std::fs::metadata(&story).unwrap().file_attributes();
+            assert_ne!(attributes & 0x2, 0, "the hidden attribute is set");
+        }
     }
 
     #[test]
@@ -134,6 +399,28 @@ mod tests {
         assert_eq!(std::fs::read_dir(&first).unwrap().count(), 0);
         std::fs::remove_dir(&first).unwrap();
         std::fs::remove_dir(&second).unwrap();
+    }
+
+    #[test]
+    fn a_new_file_never_replaces_one_that_is_there() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("Scene.md");
+        super::write_new(&path, "first").unwrap();
+        assert_eq!(read_text(&path).unwrap(), "first");
+        let error = super::write_new(&path, "second").unwrap_err();
+        assert!(super::already_there(&error), "{error}");
+        assert_eq!(read_text(&path).unwrap(), "first");
+        assert_eq!(names(folder.path()), ["Scene.md"]);
+    }
+
+    #[test]
+    fn a_folder_is_made_with_the_folders_on_the_way() {
+        let folder = tempfile::tempdir().unwrap();
+        let deep = folder.path().join("manuscript").join("Arc").join("Chapter");
+        super::make_folder(&deep).unwrap();
+        assert!(deep.is_dir());
+        let again = super::make_folder(&deep).unwrap_err();
+        assert!(super::already_there(&again), "{again}");
     }
 
     #[test]

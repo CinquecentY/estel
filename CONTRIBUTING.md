@@ -16,9 +16,14 @@ Before opening a pull request, run the full workspace check suite from the repos
 cargo fmt --all -- --check
 RUSTFLAGS="-D warnings" cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+cargo test -p estel-ui --features driver
 ```
 
 All checks must pass without warnings.
+
+## Large Test Project
+
+`cargo xtask build-500k-fixture` writes a generated story of about 500,000 words to `target/fixtures/`. Git ignores that folder. Use it to check speed and memory, and never commit it.
 
 ## Commits and Pull Requests
 

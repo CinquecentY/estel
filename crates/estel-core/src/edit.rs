@@ -7,6 +7,7 @@
 //! a selection and return the change and where the caret ends; they never
 //! touch the scene themselves.
 
+mod forms;
 mod map;
 mod markers;
 pub(crate) mod marks;
@@ -17,16 +18,17 @@ mod typed;
 
 use crate::scene::{Block, BlockId, BlockKind};
 
-pub use map::map_cursor;
-pub use markers::collapse_edit;
-pub use paste::{char_before, make_scene_breaks, paste};
+pub use forms::{Style, insert_scene_break, selection_has, set_style, toggle_list};
+pub use map::{map_cursor, map_cursor_at};
+pub use markers::{collapse_edit, delete_marker, keep_as_text};
+pub use paste::{char_before, make_scene_breaks, paste, tidy_at};
 pub use structure::{
     backspace, delete_forward, delete_word_back, delete_word_forward, enter, indent, outdent,
     soft_break, toggle_mark,
 };
 pub use text::{sanitize, splice};
-pub(crate) use typed::opens_quote;
-pub use typed::{Conversion, DashFact, Typed, Typing, type_char};
+pub(crate) use typed::quote_opens;
+pub use typed::{Conversion, DashFact, OpenQuotes, Typed, Typing, type_char};
 
 /// The marks that text typed at `byte` of `block` carries: those of the
 /// character before it, none at the start. A raw block and a scene break have
@@ -128,6 +130,25 @@ impl Change {
 
     /// The bytes of text and marks the change stores, for the size of a
     /// history.
+    /// The change that turns the blocks `before` into `after`: the run
+    /// between what the two have alike at their start and at their end.
+    pub fn between(before: &[Block], after: &[Block]) -> Self {
+        let start = before.iter().zip(after).take_while(|(a, b)| a == b).count();
+        let most = before.len().min(after.len()) - start;
+        let end = before
+            .iter()
+            .rev()
+            .zip(after.iter().rev())
+            .take(most)
+            .take_while(|(a, b)| a == b)
+            .count();
+        Self {
+            at: start,
+            removed: before[start..before.len() - end].to_vec(),
+            inserted: after[start..after.len() - end].to_vec(),
+        }
+    }
+
     pub fn size(&self) -> usize {
         const BLOCK: usize = 64;
         let of = |blocks: &[Block]| {
@@ -312,5 +333,137 @@ fn floor(text: &str, byte: usize) -> usize {
         byte
     } else {
         crate::text_breaks::grapheme_before(text, byte)
+    }
+}
+
+/// The edit that makes a scene's blocks those of `with`, as one change: the
+/// blocks alike at the start and at the end (written the same way, too)
+/// keep their ids, the run between
+/// is replaced by copies of `with`'s blocks under ids no block of the scene
+/// has. The caret goes to the start of the first block that changed. `None`
+/// when nothing would change.
+pub fn replace_all(blocks: &[Block], with: &[Block]) -> Option<Edit> {
+    // A scene is never left without a block: nothing is one empty paragraph.
+    let empty = [Block::created(
+        BlockId(0),
+        BlockKind::Paragraph,
+        String::new(),
+        Vec::new(),
+    )];
+    let with = if with.is_empty() { &empty[..] } else { with };
+    let alike = |a: &Block, b: &Block| a.same_as(b);
+    let start = blocks
+        .iter()
+        .zip(with)
+        .take_while(|(a, b)| alike(a, b))
+        .count();
+    let most = blocks.len().min(with.len()) - start;
+    let end = blocks
+        .iter()
+        .rev()
+        .zip(with.iter().rev())
+        .take(most)
+        .take_while(|(a, b)| alike(a, b))
+        .count();
+    if start == blocks.len() && start == with.len() {
+        return None;
+    }
+    let mut next = blocks
+        .iter()
+        .filter(|block| block.id != BlockId::VIRTUAL)
+        .map(|block| block.id.0 + 1)
+        .max()
+        .unwrap_or(0);
+    let inserted: Vec<Block> = with[start..with.len() - end]
+        .iter()
+        .map(|block| {
+            let id = BlockId(next);
+            next += 1;
+            block.renamed(id)
+        })
+        .collect();
+    let change = Change {
+        at: start,
+        removed: blocks[start..blocks.len() - end].to_vec(),
+        inserted,
+    };
+    let caret_block = change
+        .inserted
+        .first()
+        .or_else(|| blocks.get(start + change.removed.len()))
+        .or_else(|| start.checked_sub(1).and_then(|at| blocks.get(at)))?;
+    let caret = Cursor {
+        block: caret_block.id,
+        byte: 0,
+    };
+    Some(Edit {
+        change,
+        anchor: caret,
+        head: caret,
+    })
+}
+
+#[cfg(test)]
+mod replace_tests {
+    use super::replace_all;
+    use crate::SceneDoc;
+
+    #[test]
+    fn replacing_keeps_the_blocks_alike_and_gives_new_ones_fresh_ids() {
+        let old = SceneDoc::parse("One.\n\nTwo.\n\nThree.\n").unwrap();
+        let new = SceneDoc::parse("One.\n\nTwo and more.\n\nNew.\n\nThree.\n").unwrap();
+        let edit = replace_all(&old.blocks, &new.blocks).unwrap();
+        assert_eq!(edit.change.at, 1);
+        assert_eq!(edit.change.removed.len(), 1);
+        assert_eq!(edit.change.inserted.len(), 2);
+        let mut blocks = old.blocks.clone();
+        edit.change.apply(&mut blocks).unwrap();
+        let texts: Vec<&str> = blocks.iter().map(|b| b.text()).collect();
+        assert_eq!(texts, ["One.", "Two and more.", "New.", "Three."]);
+        let ids: std::collections::BTreeSet<u64> = blocks.iter().map(|b| b.id.0).collect();
+        assert_eq!(ids.len(), 4, "every block has its own id");
+        edit.change.unapply(&mut blocks).unwrap();
+        assert_eq!(blocks, old.blocks);
+        assert!(replace_all(&old.blocks, &old.blocks).is_none());
+        // Into an empty scene, and down to nothing.
+        let edit = replace_all(&[], &new.blocks).unwrap();
+        assert_eq!(edit.change.inserted.len(), 4);
+        assert!(replace_all(&old.blocks, &[]).is_some());
+    }
+
+    #[test]
+    fn repeated_blocks_alike_are_kept_and_a_new_one_gets_its_own_id() {
+        let old = SceneDoc::parse("Again.\n\nAgain.\n").unwrap();
+        let new = SceneDoc::parse("Again.\n\nAgain.\n\nAgain.\n").unwrap();
+        let edit = replace_all(&old.blocks, &new.blocks).unwrap();
+        assert!(edit.change.removed.is_empty());
+        assert_eq!(edit.change.inserted.len(), 1);
+        let mut blocks = old.blocks.clone();
+        edit.change.apply(&mut blocks).unwrap();
+        assert_eq!(blocks.len(), 3);
+        assert!(blocks.iter().all(|b| b.text() == "Again."));
+        let ids: std::collections::BTreeSet<u64> = blocks.iter().map(|b| b.id.0).collect();
+        assert_eq!(ids.len(), 3, "every block has its own id");
+        // And back down to two.
+        let edit = replace_all(&blocks, &old.blocks).unwrap();
+        assert!(edit.change.inserted.is_empty());
+        assert_eq!(edit.change.removed.len(), 1);
+    }
+
+    #[test]
+    fn the_same_words_written_another_way_are_replaced_as_written() {
+        let old = SceneDoc::parse(
+            "__Bold__ words.
+",
+        )
+        .unwrap();
+        let new = SceneDoc::parse(
+            "**Bold** words.
+",
+        )
+        .unwrap();
+        assert_eq!(old.blocks[0].text(), new.blocks[0].text());
+        let edit = replace_all(&old.blocks, &new.blocks).expect("written another way");
+        assert!(edit.change.inserted[0].same_as(&new.blocks[0]));
     }
 }

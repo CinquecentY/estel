@@ -12,7 +12,7 @@ use estel_ui::theme::ThemeName;
 use gpui_kit::AppContext;
 
 use super::common::{Cases, arabic, blocks_of, facts, hebrew, tofu};
-use super::page::Page;
+use super::page::{PANE_LEFT, Page};
 
 /// The widths of the window, in logical pixels, from wider than the column to
 /// narrower than a word of the text.
@@ -83,18 +83,22 @@ fn open_at(markdown: &str, width: f32, scale: Option<f32>) -> Drawn {
         assert_eq!(layouts.len(), 1, "the page is one block");
         (prose.rows().to_vec(), layouts.remove(0))
     });
-    let (scale, underlines) = page
+    // The page's top as laid out: each bar above it is rounded to whole
+    // device pixels on its own.
+    let (scale, underlines, top) = page
         .cx
         .update_window(page.handle, |_, window, _| {
-            (window.scale_factor(), window.painted_underlines())
+            use gpui_kit::test::TestWindowExt;
+            let top = f32::from(window.find("prose-editor").bounds().origin.y);
+            (window.scale_factor(), window.painted_underlines(), top)
         })
         .expect("the window is open");
     let lines = underlines
         .iter()
         .map(|line| Line {
-            from: line.bounds.origin.x.0 / scale,
-            to: (line.bounds.origin.x.0 + line.bounds.size.width.0) / scale,
-            y: line.bounds.origin.y.0 / scale,
+            from: line.bounds.origin.x.0 / scale - PANE_LEFT,
+            to: (line.bounds.origin.x.0 + line.bounds.size.width.0) / scale - PANE_LEFT,
+            y: line.bounds.origin.y.0 / scale - top,
             height: line.bounds.size.height.0 / scale,
         })
         .collect();

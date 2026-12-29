@@ -84,6 +84,8 @@ struct Piece {
     marks: Vec<Mark>,
     /// Where the escaped markers start in `text`.
     escaped: Vec<usize>,
+    /// The sign a list item is written with.
+    sign: Option<char>,
 }
 
 pub(super) fn body_blocks(body: &str) -> Vec<Block> {
@@ -118,7 +120,8 @@ fn read_blocks(body: &str, defined: &write::Defined, check: bool) -> Vec<Block> 
     let mut next_id = 0;
     let mut push = |blocks: &mut Vec<Block>, piece: Piece, verbatim: Option<String>| {
         let mut block = Block::from_parts(BlockId(next_id), piece.kind, piece.text, piece.marks)
-            .with_escaped(piece.escaped);
+            .with_escaped(piece.escaped)
+            .with_list_sign(piece.sign);
         if let Some(source) = verbatim {
             block.keep_source(source);
         }
@@ -130,6 +133,7 @@ fn read_blocks(body: &str, defined: &write::Defined, check: bool) -> Vec<Block> 
         text: source.to_owned(),
         marks: Vec::new(),
         escaped: Vec::new(),
+        sign: None,
     };
 
     let mut covered = 0;
@@ -166,7 +170,9 @@ fn read_blocks(body: &str, defined: &write::Defined, check: bool) -> Vec<Block> 
                 let items: Vec<Block> = pieces.iter().map(trial_block).collect();
                 // A list straight after a list is source text, unless the
                 // list before it was items of the other kind: then it is a
-                // list of its own, as the writer parts them.
+                // list of its own, as the writer parts them. (A list of the
+                // same kind straight after a list has another sign, and the
+                // writer runs items of one kind together.)
                 let follows_other_kind = previous_items == Some(!ordered);
                 if (previous_was_list && !follows_other_kind)
                     || !is_written_as(source, check, |tried| write::list(&items, tried, defined))
@@ -250,6 +256,7 @@ fn trial_block(piece: &Piece) -> Block {
         piece.marks.clone(),
     )
     .with_escaped(piece.escaped.clone())
+    .with_list_sign(piece.sign)
 }
 
 /// Drops the blank lines in front and behind; see `trim_trailing_blank_lines`.
@@ -314,6 +321,7 @@ fn convert(events: &Events, body: &str) -> Option<Vec<Piece>> {
             text: String::new(),
             marks: Vec::new(),
             escaped: Vec::new(),
+            sign: None,
         }]),
         Event::Start(Tag::Paragraph) => {
             let (text, marks, escaped) = inner(1, events.len() - 1)?;
@@ -322,6 +330,7 @@ fn convert(events: &Events, body: &str) -> Option<Vec<Piece>> {
                 text,
                 marks,
                 escaped,
+                sign: None,
             }])
         }
         Event::Start(Tag::Heading { level, .. }) => {
@@ -340,6 +349,7 @@ fn convert(events: &Events, body: &str) -> Option<Vec<Piece>> {
                 text,
                 marks,
                 escaped,
+                sign: None,
             }])
         }
         Event::Start(Tag::BlockQuote(_)) => {
@@ -361,6 +371,7 @@ fn convert(events: &Events, body: &str) -> Option<Vec<Piece>> {
                 text,
                 marks,
                 escaped,
+                sign: None,
             }])
         }
         Event::Start(Tag::List(_)) => {
@@ -393,6 +404,7 @@ fn list_at(
         if !matches!(events[at].0, Event::Start(Tag::Item)) {
             return None;
         }
+        let sign = sign_at(&body[events[at].1.start..], start.is_some());
         at += 1;
         let text_from = at;
         // The item's own text runs up to a nested list or the end of the item.
@@ -412,6 +424,7 @@ fn list_at(
             text,
             marks,
             escaped,
+            sign,
         });
         if matches!(events[at].0, Event::Start(Tag::List(_))) {
             at = list_at(events, body, at, depth + 1, pieces)? + 1;
@@ -423,6 +436,18 @@ fn list_at(
         number += 1;
     }
     Some(at)
+}
+
+/// The sign of the list item whose source starts `source`: `-`, `*` or `+`
+/// for a bullet, `.` or `)` after a number.
+fn sign_at(source: &str, ordered: bool) -> Option<char> {
+    let after_number = source.trim_start_matches(|c: char| c.is_ascii_digit());
+    match (ordered, source.chars().next(), after_number.chars().next()) {
+        (false, Some(sign @ ('-' | '*' | '+')), _) | (true, _, Some(sign @ ('.' | ')'))) => {
+            Some(sign)
+        }
+        _ => None,
+    }
 }
 
 /// The visible text, marks and escaped markers of inline events, or `None`

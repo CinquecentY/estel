@@ -249,6 +249,53 @@ pub const NIB_LEFT: [(f32, f32); 6] = [
     (0.0, 9.5),
 ];
 
+/// The openings of a page: the story's, an arc's and a chapter's.
+pub mod opening {
+    /// The family of the openings' titles.
+    pub const DISPLAY_FONT: &str = "Fraunces 72pt";
+
+    /// The label of an arc or a chapter: Inter 11 px, 600, tracked 0.14em.
+    pub const LABEL_SIZE: f32 = 11.0;
+    pub const LABEL_WEIGHT: f32 = 600.0;
+    /// The weight of every opening's title.
+    pub const TITLE_WEIGHT: f32 = 400.0;
+    pub const LABEL_TRACKING_EM: f32 = 0.14;
+
+    /// The story opening: the title in Fraunces 64/1.1 tracked -0.015em, the
+    /// 40 px mark 18 px below it, 72 px of space above and below.
+    pub const STORY_TITLE_SIZE: f32 = 64.0;
+    pub const STORY_TITLE_LINE: f32 = 1.1;
+    pub const STORY_TITLE_TRACKING_EM: f32 = -0.015;
+    pub const STORY_MARK_SIZE: f32 = 40.0;
+    pub const STORY_MARK_GAP: f32 = 18.0;
+    pub const STORY_SPACE_ABOVE: f32 = 72.0;
+    pub const STORY_SPACE_BELOW: f32 = 72.0;
+
+    /// The arc opening: the label in a 16 px row on a 1 px hairline that stays
+    /// 20 px clear of it, the title in Fraunces 44/1.15 tracked -0.01em 18 px
+    /// below, 88 px of space above and 72 px below.
+    pub const ARC_LABEL_LINE: f32 = 16.0;
+    pub const ARC_RULE_WIDTH: f32 = 1.0;
+    pub const ARC_RULE_CLEAR: f32 = 20.0;
+    pub const ARC_TITLE_SIZE: f32 = 44.0;
+    pub const ARC_TITLE_LINE: f32 = 1.15;
+    pub const ARC_TITLE_TRACKING_EM: f32 = -0.01;
+    pub const ARC_TITLE_GAP: f32 = 18.0;
+    pub const ARC_SPACE_ABOVE: f32 = 88.0;
+    pub const ARC_SPACE_BELOW: f32 = 72.0;
+
+    /// The chapter opening: the title in Fraunces 30/1.2 tracked -0.01em, 4 px
+    /// under the label and 22 px above the prose, left-aligned.
+    pub const CHAPTER_TITLE_SIZE: f32 = 30.0;
+    pub const CHAPTER_TITLE_LINE: f32 = 1.2;
+    pub const CHAPTER_TITLE_TRACKING_EM: f32 = -0.01;
+    pub const CHAPTER_TITLE_GAP: f32 = 4.0;
+    pub const CHAPTER_SPACE_BELOW: f32 = 22.0;
+    /// The space above a chapter opening that follows the text of the scene
+    /// before it.
+    pub const CHAPTER_OPENING_SPACE_ABOVE: f32 = 72.0;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

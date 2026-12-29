@@ -1,0 +1,451 @@
+//! `config.yaml`, the settings that belong to the program rather than to a
+//! project: the size and place of the window, and where the last new
+//! project was made.
+//!
+//! Every key Estel does not know is kept. A file that cannot be read is never
+//! written over, because a later version may keep the writer's settings in it.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::fs::{FileError, read_text, write_atomic};
+use crate::manifest::Extra;
+
+/// The name of the file in the config folder.
+pub const FILE_NAME: &str = "config.yaml";
+
+/// The smallest window Estel opens or restores, in logical pixels.
+pub const MIN_WIDTH: f32 = 1024.0;
+pub const MIN_HEIGHT: f32 = 680.0;
+
+/// The size of the window on a first start, before it is fitted to the screen.
+pub const FIRST_WIDTH: f32 = 1440.0;
+pub const FIRST_HEIGHT: f32 = 900.0;
+
+/// The folder the system gives Estel for its settings, when it gives one.
+pub fn system_folder() -> Option<PathBuf> {
+    directories::ProjectDirs::from("", "", "Estel").map(|dirs| dirs.config_dir().to_path_buf())
+}
+
+/// The folder the program people use keeps its log in: `logs` in the
+/// system's folder for the program's local data.
+pub fn system_log_folder() -> Option<PathBuf> {
+    directories::ProjectDirs::from("", "", "Estel").map(|dirs| dirs.data_local_dir().join("logs"))
+}
+
+/// The system's Documents folder, when it has one.
+pub fn documents_folder() -> Option<PathBuf> {
+    directories::UserDirs::new().and_then(|dirs| dirs.document_dir().map(Path::to_path_buf))
+}
+
+/// What `config.yaml` holds.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct GlobalConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<WindowPlace>,
+    /// The folder the last new project was made in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_parent_folder: Option<PathBuf>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+/// Where the window was and how big, in logical pixels on the screen.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WindowPlace {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub maximized: bool,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+impl WindowPlace {
+    /// A place with no other keys.
+    pub fn new(x: f32, y: f32, width: f32, height: f32, maximized: bool) -> Self {
+        Self {
+            x,
+            y,
+            width,
+            height,
+            maximized,
+            extra: Extra::new(),
+        }
+    }
+}
+
+/// The result of reading `config.yaml`.
+#[derive(Debug)]
+pub enum Read {
+    /// The file was read.
+    Readable(GlobalConfig),
+    /// There is no file yet.
+    Missing,
+    /// The file exists but is not a config Estel can read. It must be left
+    /// as it is.
+    Unreadable(String),
+}
+
+impl GlobalConfig {
+    /// Reads `path`.
+    pub fn read(path: &Path) -> Read {
+        match std::fs::metadata(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Read::Missing,
+            _ => {}
+        }
+        let text = match read_text(path) {
+            Ok(text) => text,
+            Err(error) => return Read::Unreadable(error.to_string()),
+        };
+        if text.trim().is_empty() {
+            return Read::Readable(Self::default());
+        }
+        match serde_saphyr::from_str::<Self>(&text) {
+            Ok(config) if config.window.as_ref().is_none_or(WindowPlace::is_real) => {
+                Read::Readable(config)
+            }
+            Ok(_) => Read::Unreadable(format!(
+                "{} holds a window that is not a rectangle",
+                path.display()
+            )),
+            Err(error) => Read::Unreadable(format!("{}: {error}", path.display())),
+        }
+    }
+
+    /// Writes the config to `path` in one step, making its folder first.
+    pub fn write(&self, path: &Path) -> Result<(), FileError> {
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder).map_err(|source| FileError::Write {
+                path: path.to_path_buf(),
+                source,
+            })?;
+        }
+        let text = serde_saphyr::to_string(self).map_err(|error| FileError::Write {
+            path: path.to_path_buf(),
+            source: std::io::Error::other(error.to_string()),
+        })?;
+        write_atomic(path, &text)
+    }
+}
+
+impl WindowPlace {
+    /// Whether every number is finite and the size is above nothing.
+    pub fn is_real(&self) -> bool {
+        [self.x, self.y, self.width, self.height]
+            .iter()
+            .all(|n| n.is_finite())
+            && self.width > 0.0
+            && self.height > 0.0
+    }
+}
+
+/// A rectangle on the screen, in logical pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Rect {
+    fn overlap(&self, other: &Rect) -> f32 {
+        let width = (self.x + self.width).min(other.x + other.width) - self.x.max(other.x);
+        let height = (self.y + self.height).min(other.y + other.height) - self.y.max(other.y);
+        width.max(0.0) * height.max(0.0)
+    }
+}
+
+/// Where the window opens: `saved` (the last place, if any) on one of
+/// `displays` (the visible area of each present display); `primary` is the
+/// visible area of the primary display. A saved place goes onto the display
+/// it overlaps most, or onto the primary display when it overlaps none. Its
+/// size is cut to that display, then raised to the minimum, so the minimum
+/// wins on a display smaller than it; then it is moved to lie inside the
+/// display, with its corner at the display's corner when it is still larger.
+/// Without a saved place the window is the first size, fitted to the primary
+/// display and centred on it.
+pub fn place_on(saved: Option<&WindowPlace>, displays: &[Rect], primary: Rect) -> Rect {
+    let Some(saved) = saved.filter(|place| place.is_real()) else {
+        let width = FIRST_WIDTH.min(primary.width).max(MIN_WIDTH);
+        let height = FIRST_HEIGHT.min(primary.height).max(MIN_HEIGHT);
+        return Rect {
+            x: primary.x + ((primary.width - width) / 2.0).max(0.0),
+            y: primary.y + ((primary.height - height) / 2.0).max(0.0),
+            width,
+            height,
+        };
+    };
+    let as_saved = Rect {
+        x: saved.x,
+        y: saved.y,
+        width: saved.width,
+        height: saved.height,
+    };
+    let display = displays
+        .iter()
+        .map(|display| (as_saved.overlap(display), *display))
+        .filter(|(overlap, _)| *overlap > 0.0)
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map_or(primary, |(_, display)| display);
+    let wanted = Rect {
+        width: saved.width.min(display.width).max(MIN_WIDTH),
+        height: saved.height.min(display.height).max(MIN_HEIGHT),
+        ..as_saved
+    };
+    let fit = |start: f32, length: f32, area_start: f32, area_length: f32| {
+        start.min(area_start + area_length - length).max(area_start)
+    };
+    Rect {
+        x: fit(wanted.x, wanted.width, display.x, display.width),
+        y: fit(wanted.y, wanted.height, display.y, display.height),
+        ..wanted
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SCREEN: Rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 1920.0,
+        height: 1040.0,
+    };
+    const RIGHT: Rect = Rect {
+        x: 1920.0,
+        y: 0.0,
+        width: 2560.0,
+        height: 1400.0,
+    };
+
+    fn place(x: f32, y: f32, width: f32, height: f32) -> WindowPlace {
+        WindowPlace::new(x, y, width, height, false)
+    }
+
+    #[test]
+    fn a_first_start_is_1440_by_900_in_the_middle_of_the_primary_display() {
+        let rect = place_on(None, &[SCREEN], SCREEN);
+        assert_eq!(
+            rect,
+            Rect {
+                x: 240.0,
+                y: 70.0,
+                width: 1440.0,
+                height: 900.0
+            }
+        );
+    }
+
+    #[test]
+    fn a_first_start_on_a_small_display_shrinks_but_not_below_the_minimum() {
+        let laptop = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 1280.0,
+            height: 760.0,
+        };
+        let rect = place_on(None, &[laptop], laptop);
+        assert_eq!((rect.width, rect.height), (1280.0, 760.0));
+        let tiny = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 800.0,
+            height: 600.0,
+        };
+        let rect = place_on(None, &[tiny], tiny);
+        assert_eq!(
+            (rect.x, rect.y, rect.width, rect.height),
+            (0.0, 0.0, 1024.0, 680.0)
+        );
+    }
+
+    #[test]
+    fn a_place_that_fits_comes_back_exactly() {
+        let saved = place(100.0, 50.0, 1200.0, 800.0);
+        let rect = place_on(Some(&saved), &[SCREEN, RIGHT], SCREEN);
+        assert_eq!(
+            (rect.x, rect.y, rect.width, rect.height),
+            (100.0, 50.0, 1200.0, 800.0)
+        );
+        let saved = place(2000.0, 100.0, 1600.0, 1000.0);
+        let rect = place_on(Some(&saved), &[SCREEN, RIGHT], SCREEN);
+        assert_eq!((rect.x, rect.y), (2000.0, 100.0));
+    }
+
+    #[test]
+    fn a_place_on_a_display_that_is_gone_moves_onto_the_primary_display() {
+        let saved = place(2400.0, 300.0, 1200.0, 800.0);
+        let rect = place_on(Some(&saved), &[SCREEN], SCREEN);
+        assert_eq!(
+            (rect.x, rect.y, rect.width, rect.height),
+            (720.0, 240.0, 1200.0, 800.0)
+        );
+    }
+
+    #[test]
+    fn a_place_half_off_the_display_is_moved_inside_it() {
+        let saved = place(-300.0, 600.0, 1200.0, 800.0);
+        let rect = place_on(Some(&saved), &[SCREEN], SCREEN);
+        assert_eq!((rect.x, rect.y), (0.0, 240.0));
+    }
+
+    #[test]
+    fn a_saved_size_below_the_minimum_grows_to_it() {
+        let saved = place(10.0, 10.0, 300.0, 200.0);
+        let rect = place_on(Some(&saved), &[SCREEN], SCREEN);
+        assert_eq!((rect.width, rect.height), (1024.0, 680.0));
+    }
+
+    #[test]
+    fn on_a_display_smaller_than_the_minimum_the_minimum_wins_at_the_corner() {
+        let small = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 900.0,
+            height: 600.0,
+        };
+        let saved = place(50.0, 50.0, 1000.0, 700.0);
+        let rect = place_on(Some(&saved), &[small], small);
+        assert_eq!(
+            (rect.x, rect.y, rect.width, rect.height),
+            (0.0, 0.0, 1024.0, 680.0)
+        );
+    }
+
+    #[test]
+    fn a_saved_window_larger_than_its_display_shrinks_to_fit_it() {
+        let saved = place(100.0, 100.0, 3000.0, 1800.0);
+        let rect = place_on(Some(&saved), &[SCREEN], SCREEN);
+        assert_eq!(
+            (rect.x, rect.y, rect.width, rect.height),
+            (0.0, 0.0, 1920.0, 1040.0)
+        );
+    }
+
+    #[test]
+    fn a_saved_window_too_tall_only_shrinks_its_height_and_keeps_its_x() {
+        let saved = place(100.0, 100.0, 1200.0, 1800.0);
+        let rect = place_on(Some(&saved), &[SCREEN], SCREEN);
+        assert_eq!(
+            (rect.x, rect.y, rect.width, rect.height),
+            (100.0, 0.0, 1200.0, 1040.0)
+        );
+    }
+
+    #[test]
+    fn a_second_display_left_of_the_primary_keeps_its_places() {
+        let left = Rect {
+            x: -1920.0,
+            y: 0.0,
+            width: 1920.0,
+            height: 1080.0,
+        };
+        let saved = place(-1500.0, 100.0, 1200.0, 800.0);
+        let rect = place_on(Some(&saved), &[SCREEN, left], SCREEN);
+        assert_eq!(
+            (rect.x, rect.y, rect.width, rect.height),
+            (-1500.0, 100.0, 1200.0, 800.0)
+        );
+        // Half off its left edge, it moves inside that display.
+        let saved = place(-2300.0, 100.0, 1200.0, 800.0);
+        let rect = place_on(Some(&saved), &[SCREEN, left], SCREEN);
+        assert_eq!((rect.x, rect.y), (-1920.0, 100.0));
+    }
+
+    #[test]
+    fn a_saved_window_as_large_as_its_display_keeps_its_size() {
+        let saved = place(0.0, 0.0, 1920.0, 1040.0);
+        let rect = place_on(Some(&saved), &[SCREEN], SCREEN);
+        assert_eq!(
+            (rect.x, rect.y, rect.width, rect.height),
+            (0.0, 0.0, 1920.0, 1040.0)
+        );
+    }
+
+    #[test]
+    fn a_place_that_is_not_a_rectangle_counts_as_none() {
+        let saved = place(f32::NAN, 0.0, 1200.0, 800.0);
+        assert_eq!(
+            place_on(Some(&saved), &[SCREEN], SCREEN),
+            place_on(None, &[SCREEN], SCREEN)
+        );
+    }
+
+    #[test]
+    fn the_window_and_every_unknown_key_survive_a_write() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("nested").join(FILE_NAME);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "theme: sepia-dark\nwindow:\n  x: 1\n  y: 2\n  width: 1300\n  height: 700\n  maximized: true\n  snapped: left\n").unwrap();
+        let Read::Readable(mut config) = GlobalConfig::read(&path) else {
+            panic!("the file reads");
+        };
+        let window = config.window.as_mut().expect("a window");
+        assert_eq!(
+            (window.x, window.y, window.width, window.height),
+            (1.0, 2.0, 1300.0, 700.0)
+        );
+        assert!(window.maximized);
+        (window.x, window.y, window.width, window.height) = (5.0, 6.0, 1400.0, 900.0);
+        window.maximized = false;
+        config.write(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("theme: sepia-dark"), "{text}");
+        let Read::Readable(again) = GlobalConfig::read(&path) else {
+            panic!("the file reads");
+        };
+        let window = again.window.expect("a window");
+        assert_eq!(
+            (window.x, window.y, window.width, window.height),
+            (5.0, 6.0, 1400.0, 900.0)
+        );
+        assert_eq!(window.extra["snapped"], serde_json::json!("left"));
+        assert_eq!(again.extra["theme"], serde_json::json!("sepia-dark"));
+        assert!(!text.contains("version"));
+    }
+
+    #[test]
+    fn a_missing_file_is_missing_and_a_write_makes_its_folder() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("Estel").join("config").join(FILE_NAME);
+        assert!(matches!(GlobalConfig::read(&path), Read::Missing));
+        let config = GlobalConfig {
+            window: Some(place(1.0, 2.0, 1100.0, 700.0)),
+            ..GlobalConfig::default()
+        };
+        config.write(&path).unwrap();
+        assert!(matches!(GlobalConfig::read(&path), Read::Readable(read) if read == config));
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_config_is_unreadable() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(FILE_NAME);
+        for text in [
+            "window: [1, 2]\n",
+            "- a list\n",
+            "window:\n  x: 1\n  y: 2\n  width: wide\n  height: 3\n  maximized: false\n",
+            "window:\n  x: 1\n  y: 2\n  width: -5\n  height: 3\n  maximized: false\n",
+        ] {
+            std::fs::write(&path, text).unwrap();
+            assert!(
+                matches!(GlobalConfig::read(&path), Read::Unreadable(_)),
+                "{text}"
+            );
+        }
+        std::fs::write(&path, [0xff_u8, 0xfe]).unwrap();
+        assert!(matches!(GlobalConfig::read(&path), Read::Unreadable(_)));
+    }
+
+    #[test]
+    fn the_system_folder_ends_in_estels_own_folder() {
+        let folder = system_folder().expect("a home folder");
+        let text = folder.to_string_lossy().to_lowercase();
+        assert!(text.contains("estel"), "{text}");
+    }
+}

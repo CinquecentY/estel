@@ -100,15 +100,6 @@ pub(super) fn stopped_word_forward(
     })
 }
 
-/// How the caret came to where `settle_marker` finds it.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Settle {
-    /// A key, a click or a drag moved it.
-    Moved,
-    /// An edit left it there.
-    Edited,
-}
-
 /// The marker that is being edited, followed through the changes of one
 /// edit: where its start is carried to and what its bytes were.
 pub(super) struct Carried {
@@ -272,7 +263,7 @@ impl ProseView {
 
     /// The pins of the laid-out rows, with the pane's place of each pin's hit
     /// area.
-    fn pins_in_pane(&self) -> Vec<(Hovered, f32, f32, f32, f32)> {
+    pub(super) fn pins_in_pane(&self) -> Vec<(Hovered, f32, f32, f32, f32)> {
         pins_among(
             &self.laid,
             &self.page,
@@ -580,15 +571,14 @@ impl ProseView {
     }
 
     /// Looks at where the caret is after a move or an edit. The marker that is
-    /// being edited stays open while the caret is inside it, strictly between
-    /// its brackets, or a selection is wholly in it. It goes back to a pin, and
+    /// being edited stays open while the caret is inside it, between its
+    /// brackets or right after the closing one (so that Backspace there takes
+    /// the bracket), or a selection is wholly in it. It goes back to a pin, and
     /// is normalised, when the caret rests before its opening bracket, however
-    /// it came there, or after its closing bracket by a move (a caret that an
-    /// edit left there is the one the typed `]` left, and that keeps it open
-    /// until a key or a move ends it). It goes back to a pin as well when the
-    /// selection leaves it, and it is forgotten when it is not a marker any
-    /// more.
-    pub(super) fn settle_marker(&mut self, how: Settle, cx: &mut Context<Self>) {
+    /// it came there; a key typed after the closing bracket ends it too. It
+    /// goes back to a pin as well when the selection leaves it, and it is
+    /// forgotten when it is not a marker any more.
+    pub(super) fn settle_marker(&mut self, cx: &mut Context<Self>) {
         let Some(editing) = self.editing else {
             self.keep_out_of_pins(cx);
             return;
@@ -604,10 +594,7 @@ impl ProseView {
         let here = |at: &Place| at.doc == editing.doc && at.block == editing.block;
         let within = |at: &Place| here(at) && range.start <= at.byte && at.byte <= range.end;
         if within(&selection.anchor) && within(&selection.head) {
-            let at = selection.head.byte;
-            let on_an_edge = selection.is_empty()
-                && (at == range.start || (at == range.end && how == Settle::Moved));
-            if on_an_edge {
+            if selection.is_empty() && selection.head.byte == range.start {
                 self.collapse_marker(cx);
             }
             return;
@@ -682,10 +669,12 @@ impl ProseView {
     }
 
     /// `Esc`: the marker being edited goes back to a pin and the caret is
-    /// after it. Nothing happens when no marker is being edited.
+    /// after it. With no marker being edited a selection collapses to its
+    /// head.
     pub fn collapse_marker_key(&mut self, cx: &mut Context<Self>) {
         self.begin_action(cx);
         let Some((editing, range)) = self.editing(cx) else {
+            self.collapse_selection(cx);
             return;
         };
         self.caret.selection = Some(Selection::caret(place(

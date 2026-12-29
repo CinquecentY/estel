@@ -1,0 +1,96 @@
+//! What the window says when a folder could not be opened: a heading and one
+//! sentence, shown in a dialog. Nothing in the folder was changed.
+
+use std::path::Path;
+
+use estel_io::project::OpenError;
+
+use crate::shown_text as shown;
+
+/// A heading and one sentence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub title: String,
+    pub body: String,
+    /// The folder holds no story: the dialog offers to start one.
+    pub offers_new_project: bool,
+}
+
+impl Notice {
+    /// The words for a folder that did not open.
+    pub fn of(error: &OpenError) -> Self {
+        let named = |text: &str, path: &Path| text.replace(shown::FOLDER, &folder_name(path));
+        let (title, body) = match error {
+            OpenError::NotFound { path } => (shown::NOT_FOUND_TITLE, path.display().to_string()),
+            OpenError::NotProject { path } => (
+                shown::NOT_PROJECT_TITLE,
+                named(shown::NOT_PROJECT_BODY, path),
+            ),
+            OpenError::AlreadyOpen { path } => (
+                shown::ALREADY_OPEN_TITLE,
+                named(shown::ALREADY_OPEN_BODY, path),
+            ),
+            OpenError::Damaged { .. } => (shown::CANNOT_OPEN_TITLE, shown::DAMAGED_BODY.to_owned()),
+            OpenError::Unwritable { .. } => {
+                (shown::CANNOT_OPEN_TITLE, shown::UNWRITABLE_BODY.to_owned())
+            }
+        };
+        Self {
+            title: title.to_owned(),
+            body,
+            offers_new_project: matches!(error, OpenError::NotProject { .. }),
+        }
+    }
+}
+
+/// The last part of a folder's path, as the writer named it.
+fn folder_name(path: &Path) -> String {
+    let named = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned());
+    named
+        .or_else(|| {
+            let full = std::fs::canonicalize(path).ok()?;
+            Some(full.file_name()?.to_string_lossy().into_owned())
+        })
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+
+    #[test]
+    fn each_kind_of_failure_has_its_words() {
+        let path = PathBuf::from("stories").join("Iron Road");
+        let notice = Notice::of(&OpenError::NotProject { path: path.clone() });
+        assert_eq!(notice.title, "This folder isn’t an Estel project");
+        assert_eq!(
+            notice.body,
+            "“Iron Road” has no story in it. Start a new project, or choose another folder."
+        );
+        let notice = Notice::of(&OpenError::AlreadyOpen { path: path.clone() });
+        assert_eq!(notice.title, "This project is already open");
+        assert_eq!(notice.body, "“Iron Road” is open in another Estel window.");
+        let notice = Notice::of(&OpenError::NotFound { path: path.clone() });
+        assert_eq!(notice.title, "Folder not found");
+        assert_eq!(notice.body, path.display().to_string());
+        let notice = Notice::of(&OpenError::Damaged {
+            file: path.join(".story/manifest.yaml"),
+            reason: "x".into(),
+        });
+        assert_eq!(notice.title, "This story can’t be opened");
+        assert!(notice.body.starts_with("Its reading order can’t be read."));
+        assert!(notice.body.contains(".story/manifest.yaml"));
+        let notice = Notice::of(&OpenError::Unwritable {
+            path,
+            source: std::io::Error::other("x"),
+        });
+        assert_eq!(
+            notice.body,
+            "Its folder can’t be written to. Nothing was changed."
+        );
+    }
+}

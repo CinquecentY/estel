@@ -32,6 +32,45 @@ pub fn collapse_edit(blocks: &[Block], index: usize, start: usize) -> Option<Edi
     splice(blocks, selection, "", None)
 }
 
+/// The bytes of the unescaped marker that starts at `start` of block `index`.
+fn live_marker(blocks: &[Block], index: usize, start: usize) -> Option<Range<usize>> {
+    let block = blocks.get(index)?;
+    block
+        .markers()
+        .into_iter()
+        .find(|marker| marker.found.range.start == start && !marker.escaped)
+        .map(|marker| marker.found.range)
+}
+
+/// The edit that keeps the marker at `start` of block `index` as plain text:
+/// it is escaped, as typing `\[` before it does, so the file holds `\[NAME…]`
+/// and the page shows the same characters as words. One edit; the caret stays
+/// after the marker. `None` when no unescaped marker starts there.
+pub fn keep_as_text(blocks: &[Block], index: usize, start: usize) -> Option<Edit> {
+    let range = live_marker(blocks, index, start)?;
+    let mut draft = super::Draft::window(blocks, index, index, false);
+    let w = draft.at(index);
+    let block = &mut draft.new[w];
+    let mut escaped = block.escaped().to_vec();
+    escaped.push(start);
+    block.set_escaped(escaped);
+    let caret = (w, range.end);
+    draft.finish(caret, caret)
+}
+
+/// The edit that deletes the marker at `start` of block `index`: its bytes
+/// from `[` to `]` go and nothing else. One edit; the caret ends where the
+/// marker was. `None` when no unescaped marker starts there.
+pub fn delete_marker(blocks: &[Block], index: usize, start: usize) -> Option<Edit> {
+    let range = live_marker(blocks, index, start)?;
+    let at = |byte| Point { index, byte };
+    let selection = Selection {
+        anchor: at(range.start),
+        head: at(range.end),
+    };
+    splice(blocks, selection, "", None)
+}
+
 /// What a marker's bytes carry: the flags of each run of them, from the start
 /// of the marker.
 type Carried = Vec<(Range<usize>, MarkFlags)>;

@@ -95,7 +95,7 @@ fn copying_changes_no_text_in_the_scenes() {
     let mut page = open(&scenes());
     let clipboard = with_clipboard(&mut page);
     let files = |page: &Page| -> Vec<String> {
-        std::fs::read_dir(page.folder.path())
+        std::fs::read_dir(page.scene_file(""))
             .expect("a folder")
             .map(|entry| std::fs::read_to_string(entry.expect("an entry").path()).expect("a file"))
             .collect()

@@ -189,7 +189,7 @@ fn a_pasted_fence_and_table_are_source_text_unchanged_by_an_edit_elsewhere_and_a
     key(&mut page, "ctrl-v");
     with_input(&mut page, |input, cx| input.commit_text("!", cx));
     key(&mut page, "ctrl-s");
-    let saved = std::fs::read_to_string(page.folder.path().join("a.md")).expect("the file");
+    let saved = page.saved("a.md").expect("the file");
     assert!(saved.contains("```\nlet a = \"x\" -- 1;\n```"), "{saved}");
     assert!(saved.contains("| a | b |\n|---|---|\n| 1 | 2 |"), "{saved}");
 }
@@ -277,7 +277,7 @@ fn each_recorded_page_goes_in_and_saves_as_a_file_that_reads_back() {
         key(&mut page, "ctrl-end enter ctrl-v");
         assert!(blocks(&page, 0).len() > 4, "{name}");
         key(&mut page, "ctrl-s");
-        let saved = std::fs::read_to_string(page.folder.path().join("a.md")).expect("the file");
+        let saved = page.saved("a.md").expect("the file");
         let again = estel_core::SceneDoc::parse(&saved).expect("a scene file");
         assert_eq!(again.to_markdown().expect("written"), saved, "{name}");
         for hidden in [
@@ -344,5 +344,27 @@ fn html_pasted_into_a_raw_block_puts_the_plain_text_in_as_it_is() {
     assert_eq!(
         blocks(&page, 0)[0],
         "raw:plain \"text\" -- here```\\ncode\\n```"
+    );
+}
+
+#[test]
+fn a_pasted_quote_after_a_dash_closes_when_the_paragraph_has_one_open() {
+    let (mut page, _) = page_with_clipboard(plain("\" she said."));
+    key(&mut page, "ctrl-end enter");
+    with_input(&mut page, |input, cx| {
+        for c in "\"Wait--".chars() {
+            input.commit_text(&c.to_string(), cx);
+        }
+    });
+    key(&mut page, "ctrl-v");
+    assert_eq!(
+        blocks(&page, 0).last().map(String::as_str),
+        Some("p:\u{201C}Wait\u{2014}\u{201D} she said.")
+    );
+    let (mut page, _) = page_with_clipboard(plain("She said--\"never\"--and meant it."));
+    key(&mut page, "ctrl-end enter ctrl-v");
+    assert_eq!(
+        blocks(&page, 0).last().map(String::as_str),
+        Some("p:She said\u{2014}\u{201C}never\u{201D}\u{2014}and meant it.")
     );
 }

@@ -7,6 +7,7 @@ use estel_core::BlockId;
 use estel_workspace::DocId;
 
 use super::layout::BlockLayout;
+use super::opening::{OpeningsKey, OpeningsLayout, SharedOpenings};
 
 /// What a laid-out block depends on. Two blocks with the same key look the
 /// same: the revision names the content, the width is the column, and the
@@ -40,6 +41,9 @@ pub(super) const WHOLE_LIFT: f32 = 1.0;
 pub struct LayoutCache {
     entries: HashMap<LayoutKey, Rc<BlockLayout>>,
     used: HashSet<LayoutKey>,
+    /// Laid-out openings, kept the same way.
+    openings: HashMap<OpeningsKey, SharedOpenings>,
+    openings_used: HashSet<OpeningsKey>,
     made: usize,
     /// How much of its lift a lifted row has while the lift slides, from 0
     /// to 1. The layouts kept are the fully lifted ones; the places of the
@@ -52,6 +56,8 @@ impl Default for LayoutCache {
         Self {
             entries: HashMap::new(),
             used: HashSet::new(),
+            openings: HashMap::new(),
+            openings_used: HashSet::new(),
             made: 0,
             lift_scale: WHOLE_LIFT,
         }
@@ -85,6 +91,23 @@ impl LayoutCache {
         laid
     }
 
+    /// The openings for `key`, laid out by `make` the first time.
+    pub fn get_or_lay_out_openings(
+        &mut self,
+        key: OpeningsKey,
+        make: impl FnOnce() -> OpeningsLayout,
+    ) -> SharedOpenings {
+        if let Some(found) = self.openings.get(&key) {
+            let found = found.clone();
+            self.openings_used.insert(key);
+            return found;
+        }
+        let laid = Rc::new(make());
+        self.openings.insert(key.clone(), laid.clone());
+        self.openings_used.insert(key);
+        laid
+    }
+
     /// How many layouts were made since the cache began, whether or not they
     /// are still kept.
     pub fn made(&self) -> usize {
@@ -95,6 +118,8 @@ impl LayoutCache {
     pub fn finish_frame(&mut self) {
         let used = std::mem::take(&mut self.used);
         self.entries.retain(|key, _| used.contains(key));
+        let used = std::mem::take(&mut self.openings_used);
+        self.openings.retain(|key, _| used.contains(key));
     }
 
     /// The layouts held, in no order.

@@ -515,12 +515,19 @@ pub(crate) fn canonical(block: &Block, check: bool, defined: &Defined) -> String
 
 /// A run of list items in canonical form. A nested item is indented to the
 /// text of the item above it.
+///
+/// Each list is written with its own sign: the one the first of its items
+/// that has a sign was read with (`-`, `*` or `+`; `.` or `)` after a number);
+/// when none has one, the sign of the list around it if it is of the same
+/// kind, else `-` and `.`. An item an edit made, and an item of a list that
+/// an edit ran into the list before it, takes the sign of its list.
 pub(crate) fn list(items: &[Block], check: bool, defined: &Defined) -> String {
     let mut content_columns: Vec<usize> = Vec::new();
     let mut numbers: Vec<Option<u64>> = Vec::new();
     let mut kinds: Vec<Option<bool>> = Vec::new();
+    let mut signs: Vec<char> = Vec::new();
     let mut lines: Vec<String> = Vec::new();
-    for item in items {
+    for (at, item) in items.iter().enumerate() {
         let BlockKind::ListItem {
             ordered,
             index,
@@ -531,7 +538,10 @@ pub(crate) fn list(items: &[Block], check: bool, defined: &Defined) -> String {
         };
         let labels = defined.labels(item.rev() != 0);
         let item = &*tidy(item);
-        let depth = usize::from(depth).min(content_columns.len());
+        // The depth the item has, and the one it is written at: no deeper
+        // than one below the item above it.
+        let own_depth = usize::from(depth);
+        let depth = own_depth.min(content_columns.len());
         if depth == 0
             && kinds
                 .first()
@@ -545,6 +555,7 @@ pub(crate) fn list(items: &[Block], check: bool, defined: &Defined) -> String {
             content_columns.clear();
             numbers.clear();
             kinds.clear();
+            signs.clear();
         }
         if item.text().is_empty() && depth > 0 && depth == content_columns.len() {
             // An item with nothing in it cannot start the list inside an item:
@@ -563,8 +574,23 @@ pub(crate) fn list(items: &[Block], check: bool, defined: &Defined) -> String {
         // is: a list of the other kind would be a second list.
         kinds.truncate(depth + 1);
         kinds.resize(depth + 1, None);
+        signs.truncate(depth + 1);
+        if kinds[depth].is_none() {
+            // A list inside an item with no sign of its own takes the sign of
+            // the list around it when it is of the same kind.
+            let around = depth
+                .checked_sub(1)
+                .filter(|&parent| kinds.get(parent).copied().flatten() == Some(ordered))
+                .and_then(|parent| signs.get(parent).copied());
+            signs.resize(depth, '-');
+            signs.push(
+                sign_of_list(&items[at..], own_depth, ordered)
+                    .unwrap_or(around.unwrap_or(if ordered { '.' } else { '-' })),
+            );
+        }
         let ordered = kinds[depth].unwrap_or(ordered);
         kinds[depth] = Some(ordered);
+        let sign = signs[depth];
         let first = if depth == 0 { index } else { 1 };
         let index = numbers[depth].map_or(first, |last| last + 1);
         numbers[depth] = Some(index);
@@ -572,9 +598,9 @@ pub(crate) fn list(items: &[Block], check: bool, defined: &Defined) -> String {
             .checked_sub(1)
             .map_or(0, |parent| content_columns[parent]);
         let marker = if ordered {
-            format!("{index}. ")
+            format!("{index}{sign} ")
         } else {
-            "- ".to_owned()
+            format!("{sign} ")
         };
         let continuation = " ".repeat(base + marker.len());
         for (number, line) in inline(item, false, check, labels).split('\n').enumerate() {
@@ -593,6 +619,34 @@ pub(crate) fn list(items: &[Block], check: bool, defined: &Defined) -> String {
         content_columns.push(base + marker.len());
     }
     lines.join("\n")
+}
+
+/// The sign of the list whose first item is the first of `items`, at that
+/// item's own `depth`: the sign of the first of its items that has one. The
+/// list ends at an item less deep and, at the top, at an item of the other
+/// kind.
+fn sign_of_list(items: &[Block], depth: usize, ordered: bool) -> Option<char> {
+    for (at, item) in items.iter().enumerate() {
+        let BlockKind::ListItem {
+            ordered: kind,
+            depth: its_depth,
+            ..
+        } = item.kind()
+        else {
+            break;
+        };
+        let its_depth = usize::from(its_depth);
+        if its_depth < depth || (depth == 0 && at > 0 && its_depth == 0 && kind != ordered) {
+            break;
+        }
+        if its_depth == depth
+            && kind == ordered
+            && let Some(sign) = item.list_sign()
+        {
+            return Some(sign);
+        }
+    }
+    None
 }
 
 const DELIMITERS: [(MarkFlags, &str); 3] = [

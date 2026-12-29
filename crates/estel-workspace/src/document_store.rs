@@ -4,8 +4,13 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use estel_core::{SceneDoc, SceneError};
-use estel_io::fs::{FileError, read_text, write_atomic};
-use estel_io::text::is_blank;
+
+use estel_io::frontmatter::split;
+use estel_io::frontmatter::{Frontmatter, SceneMeta};
+use estel_io::fs::{FileError, Reach, reach, read_text};
+use estel_io::gate::{GateError, WriteGate};
+use estel_io::project::Walked;
+use estel_io::text::{is_blank, normalize};
 use thiserror::Error;
 
 /// Names one open document for the length of a session. It is never written
@@ -24,6 +29,25 @@ pub enum StoreError {
     Unwritable { path: PathBuf, source: SceneError },
     #[error("no document is open under {0:?}")]
     NotOpen(DocId),
+    #[error("{} was not written: the project is closed", path.display())]
+    Closed { path: PathBuf },
+    #[error("{} is reached through a link and is neither read nor written", path.display())]
+    Outside { path: PathBuf },
+    #[error("the day label of {} was not set and the file is left as it is: {source}", path.display())]
+    Label {
+        path: PathBuf,
+        source: estel_io::chronology::ChronologyError,
+    },
+}
+
+impl From<GateError> for StoreError {
+    fn from(error: GateError) -> Self {
+        match error {
+            GateError::Closed { path } => StoreError::Closed { path },
+            GateError::Outside { path } => StoreError::Outside { path },
+            GateError::File(error) => StoreError::File(error),
+        }
+    }
 }
 
 /// One open scene.
@@ -36,6 +60,17 @@ pub struct OpenDoc {
     pub version: u64,
     /// The version that was last written to the file.
     pub saved_version: u64,
+    /// The id the project's reading order gives the scene.
+    pub scene_id: Option<String>,
+    /// An id to write into the frontmatter with the next save: the file has
+    /// none, or has the id of another scene. Only a changed scene is saved,
+    /// so a file nobody edited keeps its bytes.
+    pub stamp: Option<String>,
+    /// How many words the scene holds by the app's one counting rule
+    /// (markers left out), kept as its blocks change.
+    pub words: usize,
+    /// The hash of the file's text as it was read or last saved.
+    pub base_hash: String,
 }
 
 impl OpenDoc {
@@ -52,11 +87,7 @@ impl OpenDoc {
     /// `.md`. A line break or a tab inside a title counts as a space, so the
     /// name always fits on one line.
     pub fn title(&self) -> String {
-        let from_file = self.doc.frontmatter.as_ref().and_then(|frontmatter| {
-            let title = frontmatter.meta.title.as_deref()?;
-            (!is_blank(title)).then(|| title.replace("\r\n", " ").replace(['\r', '\n', '\t'], " "))
-        });
-        from_file.unwrap_or_else(|| {
+        self.own_title().unwrap_or_else(|| {
             self.path
                 .file_stem()
                 .unwrap_or_default()
@@ -64,6 +95,25 @@ impl OpenDoc {
                 .into_owned()
         })
     }
+
+    /// The `title` of the frontmatter on one line, when there is one that
+    /// is not blank.
+    pub fn own_title(&self) -> Option<String> {
+        self.doc.frontmatter.as_ref().and_then(|frontmatter| {
+            let title = frontmatter.meta.title.as_deref()?;
+            (!is_blank(title)).then(|| title.replace("\r\n", " ").replace(['\r', '\n', '\t'], " "))
+        })
+    }
+}
+
+/// A scene file read and parsed, not yet in the store: the file as the
+/// system names it, and its document.
+#[derive(Debug)]
+pub struct ReadScene {
+    file: PathBuf,
+    doc: SceneDoc,
+    words: usize,
+    base_hash: String,
 }
 
 /// A file of a folder that was not opened, and why.
@@ -73,12 +123,41 @@ pub struct SkippedFile {
     pub reason: StoreError,
 }
 
-/// The result of opening a folder.
-#[derive(Debug, Default)]
-pub struct FolderOpen {
-    /// The documents of the folder's `.md` files, in name order.
-    pub opened: Vec<DocId>,
-    pub skipped: Vec<SkippedFile>,
+impl SkippedFile {
+    /// The line the log keeps for it: its path inside `root` and a fixed
+    /// reason, never the text of an error that may quote the file.
+    pub fn log_line(&self, root: &Path) -> String {
+        let (reason, _) = self.reason.logged();
+        format!(
+            "{} {reason}; the scene was not opened and is left as it is",
+            log_path(root, &self.path)
+        )
+    }
+}
+
+impl StoreError {
+    /// A fixed reason for the log and the file it concerns.
+    pub fn logged(&self) -> (&'static str, Option<&Path>) {
+        match self {
+            Self::File(FileError::Read { path, .. }) => ("could not be read", Some(path)),
+            Self::File(FileError::NotUtf8 { path }) => ("is not UTF-8 text", Some(path)),
+            Self::File(FileError::Write { path, .. }) => ("could not be written", Some(path)),
+            Self::Damaged { path, .. } => ("has damaged frontmatter", Some(path)),
+            Self::Unwritable { path, .. } => ("could not be turned into text", Some(path)),
+            Self::NotOpen(_) => ("is not open", None),
+            Self::Closed { path } => ("was not written: the project is closed", Some(path)),
+            Self::Outside { path } => ("is reached through a link", Some(path)),
+            Self::Label { path, .. } => ("did not take its day label", Some(path)),
+        }
+    }
+}
+
+/// `path` as the log shows it: inside `root` when it is, with `/`.
+pub fn log_path(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
 }
 
 /// How a document was written to its file.
@@ -116,6 +195,12 @@ pub struct DocumentStore {
     next_id: u64,
     /// How many rounds of writing a save goes through at most.
     most_rounds: usize,
+    /// The project folder the files belong to, when there is one: nothing
+    /// outside it, and nothing reached through a link, is read or written.
+    root: Option<PathBuf>,
+    /// The one way anything is written: refuses after close and through
+    /// links.
+    gate: WriteGate,
 }
 
 impl Default for DocumentStore {
@@ -126,6 +211,8 @@ impl Default for DocumentStore {
             order: Vec::new(),
             next_id: 0,
             most_rounds: SceneDoc::MOST_ROUNDS,
+            root: None,
+            gate: WriteGate::new(None),
         }
     }
 }
@@ -135,72 +222,161 @@ impl DocumentStore {
         Self::default()
     }
 
+    /// A store for the files of the project in `root`.
+    pub fn for_project(root: &Path) -> Self {
+        Self {
+            root: Some(root.to_path_buf()),
+            gate: WriteGate::new(Some(root)),
+            ..Self::default()
+        }
+    }
+
+    /// Closes the store: from now on every write is refused, also through
+    /// every clone of its gate.
+    pub(crate) fn close(&mut self) {
+        self.gate.close();
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.gate.is_closed()
+    }
+
+    /// The store's write gate: the one way anything is written into the
+    /// project. A clone shares its closed flag.
+    pub fn gate(&self) -> &WriteGate {
+        &self.gate
+    }
+
+    /// Whether `path` may be read or written: it is not reached through a
+    /// link from the project folder.
+    fn check(&self, path: &Path) -> Result<(), StoreError> {
+        Ok(self.gate.check(path)?)
+    }
+
+    /// Writes `text` to `path` in one atomic step. Every write of the store
+    /// goes through its gate: nothing is written once the project is
+    /// closed, and nothing reached through a link.
+    pub fn write(&self, path: &Path, text: &str) -> Result<(), StoreError> {
+        Ok(self.gate.write(path, text)?)
+    }
+
+    /// Writes the new file `path`, never over one that is there, with the
+    /// same guards as [`Self::write`].
+    pub fn write_new(&self, path: &Path, text: &str) -> Result<(), StoreError> {
+        Ok(self.gate.write_new(path, text)?)
+    }
+
+    /// Makes the new folder `path`, never one that is there, with the same
+    /// guards as [`Self::write`]; the folders on the way are checked again
+    /// once made.
+    pub fn make_folder(&self, path: &Path) -> Result<(), StoreError> {
+        Ok(self.gate.make_folder(path)?)
+    }
+
+    /// Moves the file at `from` to `to`, making the folders on the way, with
+    /// the same guards as [`Self::write`]: nothing once the project is
+    /// closed, nothing reached through a link at either end. The bytes are
+    /// moved as they are.
+    pub fn move_aside(&self, from: &Path, to: &Path) -> Result<(), StoreError> {
+        Ok(self.gate.move_aside(from, to)?)
+    }
+
     /// Opens a scene file, or returns the document that already holds it.
     pub fn open(&mut self, path: &Path) -> Result<DocId, StoreError> {
-        let file = std::fs::canonicalize(path).map_err(|source| FileError::Read {
-            path: path.to_path_buf(),
-            source,
-        })?;
+        Self::check_read(self.root.as_deref(), path, false)?;
+        let file = canonical(path)?;
         if let Some(id) = self.by_file.get(&file) {
             return Ok(*id);
         }
-        let doc = SceneDoc::parse(&read_text(path)?).map_err(|source| StoreError::Damaged {
-            path: path.to_path_buf(),
-            source,
-        })?;
+        let (doc, base_hash) = parse_file(path)?;
+        let words = estel_core::paste::words_of(&doc.blocks);
+        Ok(self.insert_read(
+            path,
+            ReadScene {
+                file,
+                doc,
+                words,
+                base_hash,
+            },
+        ))
+    }
+
+    fn check_read(root: Option<&Path>, path: &Path, checked: bool) -> Result<(), StoreError> {
+        match root {
+            Some(root) if !checked && reach(root, path) == Reach::Outside => {
+                Err(StoreError::Outside {
+                    path: path.to_path_buf(),
+                })
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Reads and parses a scene file for [`Self::insert_read`], without
+    /// touching the store, so that many files can be read at once. The file
+    /// the project's walk found at `path` (`walked`) is read without checking
+    /// its path again; any other path below `root` is checked. Every write
+    /// keeps its own check.
+    pub fn read_scene(
+        root: Option<&Path>,
+        path: &Path,
+        walked: Option<&Walked>,
+    ) -> Result<ReadScene, StoreError> {
+        let checked = walked.is_some_and(|walked| walked.path() == path);
+        Self::check_read(root, path, checked)?;
+        let file = canonical(path)?;
+        let (doc, base_hash) = parse_file(path)?;
+        // Counted here, so many scenes are counted at once.
+        let words = estel_core::paste::words_of(&doc.blocks);
+        Ok(ReadScene {
+            file,
+            doc,
+            words,
+            base_hash,
+        })
+    }
+
+    /// Puts a scene read by [`Self::read_scene`] into the store, or returns
+    /// the document that already holds its file.
+    pub fn insert_read(&mut self, path: &Path, read: ReadScene) -> DocId {
+        if let Some(id) = self.by_file.get(&read.file) {
+            return *id;
+        }
         let id = DocId(self.next_id);
         self.next_id += 1;
         self.docs.insert(
             id,
             OpenDoc {
                 path: path.to_path_buf(),
-                doc,
+                doc: read.doc,
                 version: 0,
                 saved_version: 0,
+                scene_id: None,
+                stamp: None,
+                words: read.words,
+                base_hash: read.base_hash,
             },
         );
-        self.by_file.insert(file, id);
+        self.by_file.insert(read.file, id);
         self.order.push(id);
-        Ok(id)
+        id
     }
 
-    /// Opens the `.md` files of one folder (not the folders inside it, and
-    /// nothing else) in plain name order. A file that cannot be opened is
-    /// skipped, named in the result and left as it is.
-    pub fn open_folder(&mut self, folder: &Path) -> Result<FolderOpen, StoreError> {
-        let read_error = |source| FileError::Read {
-            path: folder.to_path_buf(),
-            source,
-        };
-        let mut files: Vec<PathBuf> = Vec::new();
-        for entry in std::fs::read_dir(folder).map_err(read_error)? {
-            let entry = entry.map_err(read_error)?;
-            let is_file = entry.file_type().map_err(read_error)?.is_file();
-            let path = entry.path();
-            let is_markdown = path
-                .extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("md"));
-            if is_file && is_markdown {
-                files.push(path);
-            }
-        }
-        files.sort_by_cached_key(|path| {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            (name.to_lowercase(), name.into_owned())
-        });
-
-        let mut result = FolderOpen::default();
-        for path in files {
-            match self.open(&path) {
-                Ok(id) => result.opened.push(id),
-                Err(reason) => result.skipped.push(SkippedFile { path, reason }),
-            }
-        }
-        Ok(result)
+    /// The project folder the store belongs to, if any.
+    pub fn root(&self) -> Option<&Path> {
+        self.root.as_deref()
     }
 
     pub fn get(&self, id: DocId) -> Option<&OpenDoc> {
         self.docs.get(&id)
+    }
+
+    /// The document of the scene with the reading order's id `scene`.
+    pub fn of_scene(&self, scene: &str) -> Option<DocId> {
+        self.order
+            .iter()
+            .copied()
+            .find(|id| self.docs[id].scene_id.as_deref() == Some(scene))
     }
 
     pub(crate) fn get_mut(&mut self, id: DocId) -> Option<&mut OpenDoc> {
@@ -215,7 +391,19 @@ impl DocumentStore {
     /// Writes one document to its file in one atomic step.
     /// The scene counts as saved only after the write succeeded.
     pub fn save(&mut self, id: DocId) -> Result<Saved, StoreError> {
+        let (saved, text, revision) = self.prepare_save(id)?;
+        self.write(&saved.path, &text)?;
+        self.mark_saved(id, revision, estel_io::hash::hex16(text.as_bytes()));
+        Ok(saved)
+    }
+
+    /// The text a save of one document writes, with its revision: the id
+    /// stamped in when the file needs it. Nothing is written.
+    pub fn prepare_save(&mut self, id: DocId) -> Result<(Saved, String, u64), StoreError> {
         let open = self.docs.get_mut(&id).ok_or(StoreError::NotOpen(id))?;
+        if let Some(scene_id) = &open.stamp {
+            stamp_frontmatter(&mut open.doc, scene_id, &open.path);
+        }
         let written = open
             .doc
             .to_markdown_report_within(self.most_rounds)
@@ -223,13 +411,27 @@ impl DocumentStore {
                 path: open.path.clone(),
                 source,
             })?;
-        write_atomic(&open.path, &written.text)?;
-        open.saved_version = open.version;
-        Ok(Saved {
-            path: open.path.clone(),
-            rounds: written.rounds,
-            settled: written.settled,
-        })
+        Ok((
+            Saved {
+                path: open.path.clone(),
+                rounds: written.rounds,
+                settled: written.settled,
+            },
+            written.text,
+            open.version,
+        ))
+    }
+
+    /// The file of a document now holds its text at `revision`: it counts
+    /// as saved when it is still at that revision.
+    pub fn mark_saved(&mut self, id: DocId, revision: u64, text_hash: String) {
+        if let Some(open) = self.docs.get_mut(&id) {
+            open.base_hash = text_hash;
+            if open.version == revision {
+                open.saved_version = revision;
+                open.stamp = None;
+            }
+        }
     }
 
     /// Says on standard error what a save has to tell.
@@ -237,6 +439,44 @@ impl DocumentStore {
         if let Some(note) = saved.note() {
             eprintln!("{note}");
         }
+    }
+
+    /// The day label of a document, as its front matter holds it.
+    pub fn chronology(&self, id: DocId) -> Option<String> {
+        estel_io::chronology::label_of(self.docs.get(&id)?.doc.frontmatter.as_ref())
+    }
+
+    /// Sets the day label of a document in its file: only the label's line
+    /// of the front matter changes there, the body on disk keeps its bytes,
+    /// and nothing the writer changed in the document since its last save
+    /// is written. Once the file is written the document's front matter is
+    /// the new one, so its next save writes the same block. A label that is
+    /// already so writes nothing. Returns whether the file was written.
+    pub fn set_chronology(&mut self, id: DocId, label: Option<&str>) -> Result<bool, StoreError> {
+        let open = self.docs.get(&id).ok_or(StoreError::NotOpen(id))?;
+        let path = open.path.clone();
+        self.check(&path)?;
+        let file = read_text(&path)?;
+        let failed = |source| StoreError::Label {
+            path: path.clone(),
+            source,
+        };
+        let Some(text) = estel_io::chronology::set_label(&file, label).map_err(failed)? else {
+            return Ok(false);
+        };
+        let normalized = normalize(&text);
+        let yaml = split(&normalized)
+            .map_err(|source| failed(source.into()))?
+            .yaml
+            .map(str::to_owned);
+        let frontmatter = yaml
+            .as_deref()
+            .map(Frontmatter::parse)
+            .transpose()
+            .map_err(|source| failed(source.into()))?;
+        self.write(&path, &text)?;
+        self.docs.get_mut(&id).expect("still open").doc.frontmatter = frontmatter;
+        Ok(true)
     }
 
     /// Saves every document and returns the ones that failed, each with its
@@ -272,6 +512,61 @@ impl DocumentStore {
             .into_iter()
             .filter_map(|id| self.save_and_tell(id))
             .collect()
+    }
+}
+
+/// The file as the system names it, for telling two names of one file apart.
+fn canonical(path: &Path) -> Result<PathBuf, StoreError> {
+    std::fs::canonicalize(path).map_err(|source| {
+        StoreError::File(FileError::Read {
+            path: path.to_path_buf(),
+            source,
+        })
+    })
+}
+
+/// The scene a file holds, and the hash of the file's text.
+fn parse_file(path: &Path) -> Result<(SceneDoc, String), StoreError> {
+    let text = read_text(path)?;
+    let doc = SceneDoc::parse(&text).map_err(|source| StoreError::Damaged {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    Ok((doc, estel_io::hash::hex16(text.as_bytes())))
+}
+
+/// The text a save of `doc` writes: its id stamped in first when `stamp`
+/// names one, then the whole file as text.
+pub fn text_of(doc: &mut SceneDoc, stamp: Option<&str>, path: &Path) -> Result<String, SceneError> {
+    if let Some(scene_id) = stamp {
+        stamp_frontmatter(doc, scene_id, path);
+    }
+    Ok(doc.to_markdown_report_within(SceneDoc::MOST_ROUNDS)?.text)
+}
+
+/// Puts `id` into the frontmatter, and the file's name as the title when
+/// there is none. Every other key stays as it was.
+fn stamp_frontmatter(doc: &mut SceneDoc, id: &str, path: &Path) {
+    let title = || {
+        path.file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    };
+    match &mut doc.frontmatter {
+        Some(frontmatter) => {
+            frontmatter.meta.id = Some(id.to_owned());
+            if frontmatter.meta.title.is_none() {
+                frontmatter.meta.title = Some(title());
+            }
+        }
+        None => {
+            doc.frontmatter = Some(Frontmatter::new(SceneMeta {
+                id: Some(id.to_owned()),
+                title: Some(title()),
+                ..SceneMeta::default()
+            }));
+        }
     }
 }
 
@@ -350,60 +645,64 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_opens_its_markdown_files_in_name_order() {
+    fn a_damaged_file_does_not_open_and_is_left_untouched() {
         let folder = tempfile::tempdir().unwrap();
-        for name in ["b.md", "10.md", "A.MD", "2.md", "notes.txt", "image.png"] {
-            scene(folder.path(), name, "Text.\n");
-        }
-        std::fs::create_dir(folder.path().join("inner.md")).unwrap();
-        scene(&folder.path().join("inner.md"), "deep.md", "Text.\n");
-        let mut store = DocumentStore::new();
-        let opened = store.open_folder(folder.path()).unwrap();
-        let names: Vec<String> = opened
-            .opened
-            .iter()
-            .map(|id| {
-                let file = store.get(*id).unwrap().path.file_name().unwrap();
-                file.to_string_lossy().into_owned()
-            })
-            .collect();
-        assert_eq!(names, ["10.md", "2.md", "A.MD", "b.md"]);
-        assert!(opened.skipped.is_empty());
-    }
-
-    #[test]
-    fn a_damaged_file_is_skipped_named_and_left_untouched() {
-        let folder = tempfile::tempdir().unwrap();
-        scene(folder.path(), "good.md", "Fine.\n");
+        let good = scene(folder.path(), "good.md", "Fine.\n");
         let bad = scene(folder.path(), "bad.md", "---\nid: x\nno closing fence\n");
         let not_text = folder.path().join("odd.md");
         std::fs::write(&not_text, [0x61, 0xff]).unwrap();
         let mut store = DocumentStore::new();
-        let opened = store.open_folder(folder.path()).unwrap();
-        assert_eq!(opened.opened.len(), 1);
-        let skipped: Vec<_> = opened
-            .skipped
-            .iter()
-            .map(|file| {
-                file.path
-                    .file_name()
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned()
-            })
-            .collect();
-        assert_eq!(skipped, ["bad.md", "odd.md"]);
-        assert!(matches!(
-            opened.skipped[0].reason,
-            StoreError::Damaged { .. }
-        ));
-        assert!(opened.skipped[0].reason.to_string().contains("bad.md"));
+        store.open(&good).unwrap();
+        let error = store.open(&bad).unwrap_err();
+        assert!(matches!(error, StoreError::Damaged { .. }));
+        assert!(error.to_string().contains("bad.md"));
+        assert!(store.open(&not_text).is_err());
+        assert_eq!(store.ids().len(), 1);
         assert!(store.save_all().is_empty());
         assert_eq!(
             std::fs::read_to_string(&bad).unwrap(),
             "---\nid: x\nno closing fence\n"
         );
         assert_eq!(std::fs::read(&not_text).unwrap(), [0x61, 0xff]);
+    }
+
+    #[test]
+    fn a_stamp_writes_the_id_and_the_file_name_into_the_frontmatter_once() {
+        let folder = tempfile::tempdir().unwrap();
+        let plain = scene(folder.path(), "The Lamp.md", "No frontmatter.\n");
+        let keyed = scene(
+            folder.path(),
+            "b.md",
+            "---\nid: scn_00000001\npov: Mara # kept\n---\n\nText.\n",
+        );
+        let titled = scene(
+            folder.path(),
+            "c.md",
+            "---\ntitle: Own Title\n---\n\nText.\n",
+        );
+        let mut store = DocumentStore::new();
+        for (path, id) in [
+            (&plain, "scn_0000000a"),
+            (&keyed, "scn_0000000b"),
+            (&titled, "scn_0000000c"),
+        ] {
+            let doc = store.open(path).unwrap();
+            store.get_mut(doc).unwrap().stamp = Some(id.to_owned());
+            store.save(doc).unwrap();
+            assert!(store.get(doc).unwrap().stamp.is_none());
+        }
+        assert_eq!(
+            std::fs::read_to_string(&plain).unwrap(),
+            "---\nid: scn_0000000a\ntitle: The Lamp\n---\n\nNo frontmatter.\n"
+        );
+        let keyed = std::fs::read_to_string(&keyed).unwrap();
+        assert!(keyed.starts_with("---\nid: scn_0000000b\n"), "{keyed}");
+        assert!(keyed.contains("pov: Mara"), "{keyed}");
+        assert!(keyed.contains("title: b"), "{keyed}");
+        assert!(keyed.ends_with("---\n\nText.\n"), "{keyed}");
+        let titled = std::fs::read_to_string(&titled).unwrap();
+        assert!(titled.contains("title: Own Title"), "{titled}");
+        assert!(titled.contains("id: scn_0000000c"), "{titled}");
     }
 
     #[test]
@@ -471,6 +770,65 @@ mod tests {
         assert_eq!(failed.len(), 1);
         assert_eq!(failed[0].0, id);
         assert!(path.is_dir());
+    }
+
+    #[test]
+    fn every_kind_of_write_is_refused_once_the_project_is_closed() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut store = DocumentStore::for_project(folder.path());
+        store.close();
+        let file = folder.path().join("a.md");
+        let dir = folder.path().join("Chapter");
+        assert!(matches!(
+            store.write(&file, "x"),
+            Err(StoreError::Closed { .. })
+        ));
+        assert!(matches!(
+            store.write_new(&file, "x"),
+            Err(StoreError::Closed { .. })
+        ));
+        assert!(matches!(
+            store.make_folder(&dir),
+            Err(StoreError::Closed { .. })
+        ));
+        assert_eq!(names(folder.path()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn every_kind_of_write_is_refused_through_a_link() {
+        let folder = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let link = folder.path().join("linked");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside.path(), &link).unwrap();
+        #[cfg(windows)]
+        {
+            let native = |path: &std::path::Path| path.to_string_lossy().replace('/', "\\");
+            let made = std::process::Command::new("cmd")
+                .arg("/c")
+                .arg("mklink")
+                .arg("/J")
+                .arg(native(&link))
+                .arg(native(outside.path()))
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "a junction is needed here");
+        }
+        let store = DocumentStore::for_project(folder.path());
+        let file = link.join("a.md");
+        assert!(matches!(
+            store.write(&file, "x"),
+            Err(StoreError::Outside { .. })
+        ));
+        assert!(matches!(
+            store.write_new(&file, "x"),
+            Err(StoreError::Outside { .. })
+        ));
+        assert!(matches!(
+            store.make_folder(&link.join("Chapter")),
+            Err(StoreError::Outside { .. })
+        ));
+        assert_eq!(names(outside.path()), Vec::<String>::new());
     }
 
     #[test]

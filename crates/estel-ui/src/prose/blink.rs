@@ -16,6 +16,9 @@ use super::view::ProseView;
 pub struct Blink {
     shown: bool,
     timer: Option<Task<()>>,
+    /// How often the caret has turned on or off, for the driver.
+    #[cfg(feature = "driver")]
+    flips: u64,
 }
 
 impl Blink {
@@ -67,5 +70,15 @@ impl Blink {
 
     pub(super) fn flip(&mut self) {
         self.shown = !self.shown;
+        #[cfg(feature = "driver")]
+        {
+            self.flips += 1;
+        }
+    }
+
+    /// How often the timer turned the caret on or off.
+    #[cfg(feature = "driver")]
+    pub fn flips(&self) -> u64 {
+        self.flips
     }
 }

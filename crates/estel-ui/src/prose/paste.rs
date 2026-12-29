@@ -8,6 +8,9 @@ use estel_io::clipboard::cf_html;
 use estel_workspace::Intent;
 use gpui_kit::Context;
 
+use std::collections::HashSet;
+
+use super::pin_menu::{PageEvent, pasted_breaks};
 use super::view::ProseView;
 use crate::ClipboardGlobal;
 
@@ -44,18 +47,18 @@ impl ProseView {
             Some(text) => paste::for_raw(text),
             None => paste::text_of(blocks),
         };
-        self.run_edit(Intent::Atomic, cx, |blocks, selection| {
+        let mut report: Option<(Vec<estel_core::Block>, HashSet<estel_core::BlockId>)> = None;
+        let pasted_into = self.caret.selection.map(|selection| selection.head.doc);
+        let done = self.run_edit(Intent::Atomic, cx, |blocks, selection| {
             let start = selection.start();
             let tidy = if tidied {
-                Tidy::On {
-                    before: edit::char_before(
-                        blocks,
-                        Point {
-                            index: start.index,
-                            byte: start.byte,
-                        },
-                    ),
-                }
+                edit::tidy_at(
+                    blocks,
+                    Point {
+                        index: start.index,
+                        byte: start.byte,
+                    },
+                )
             } else {
                 Tidy::Off
             };
@@ -77,7 +80,28 @@ impl ProseView {
                 return None;
             }
             let verbatim = verbatim_of(&pasted);
-            edit::paste(blocks, selection, &pasted, &verbatim)
+            let edit = edit::paste(blocks, selection, &pasted, &verbatim)?;
+            report = Some((pasted, blocks.iter().map(|block| block.id).collect()));
+            Some(edit)
         });
+        // Only `Ctrl+V` offers scene breaks; plain paste takes the text as it
+        // is.
+        if !done || plain_only {
+            return;
+        }
+        let (Some((pasted, before)), Some(doc)) = (report, pasted_into) else {
+            return;
+        };
+        let breaks = match self.session.read(cx).store().get(doc) {
+            Some(open) => pasted_breaks(&pasted, &before, &open.doc.blocks),
+            None => return,
+        };
+        if !breaks.is_empty() {
+            cx.emit(PageEvent::Pasted {
+                doc,
+                words: paste::words_of(&pasted),
+                breaks,
+            });
+        }
     }
 }

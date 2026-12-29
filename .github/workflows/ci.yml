@@ -78,6 +78,18 @@ jobs:
           RUSTFLAGS: "-D warnings"
         run: xvfb-run -a cargo test --workspace
 
+      - name: Run driver tests (Windows)
+        if: runner.os == 'Windows'
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: cargo test -p estel-ui --features driver
+
+      - name: Run driver tests (Linux)
+        if: runner.os == 'Linux'
+        env:
+          RUSTFLAGS: "-D warnings"
+        run: xvfb-run -a cargo test -p estel-ui --features driver
+
       - name: Build release program
         run: cargo build --release -p estel-ui --locked
 
@@ -101,7 +113,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path estel-windows-x64
-          Copy-Item target/release/estel.exe, LICENSE, crates/estel-assets/fonts/OFL-*.txt -Destination estel-windows-x64
+          Copy-Item target/release/estel.exe, LICENSE, crates/estel-assets/fonts/OFL-*.txt, crates/estel-assets/icons/LICENSE-Phosphor.txt -Destination estel-windows-x64
 
       - name: Upload Windows download
         if: runner.os == 'Windows'
@@ -122,27 +134,39 @@ jobs:
             < "$RUNNER_TEMP/start-and-close.txt" | tee "$RUNNER_TEMP/replies.txt"
           grep -q '"windows":\[{' "$RUNNER_TEMP/replies.txt"
 
-      # Types a word into a scene of a throwaway folder, saves with the
-      # keyboard and checks that the word reached the file.
+      # Types a word into the scene of a small throwaway project, saves with
+      # the keyboard and checks that the word reached the file.
       - name: Type and save a scene (Linux)
         if: runner.os == 'Linux'
         run: |
           cargo build -p estel-ui --features driver --locked
-          mkdir "$RUNNER_TEMP/typed"
-          printf 'First paragraph.\n' > "$RUNNER_TEMP/typed/a.md"
+          project="$RUNNER_TEMP/typed"
+          mkdir -p "$project/.story" "$project/manuscript/Chapter"
+          printf '%s\n' \
+            'title: Typed' \
+            'manuscript:' \
+            '  - id: con_00000001' \
+            '    label: Chapter' \
+            '    title: ""' \
+            '    folder: manuscript/Chapter' \
+            '    children:' \
+            '      - { id: scn_00000001, path: manuscript/Chapter/a.md }' \
+            'chronology_order: []' > "$project/.story/manifest.yaml"
+          printf '%s\n' '---' 'id: scn_00000001' 'title: A' '---' '' 'First paragraph.' \
+            > "$project/manuscript/Chapter/a.md"
           printf 'wait 2000\nwindows\ntype Zephyrword\nkey ctrl-s\nwait 500\nquit\n' > "$RUNNER_TEMP/type-and-save.txt"
-          GPUI_KIT_DRIVER=stdin timeout 120 xvfb-run -a target/debug/estel "$RUNNER_TEMP/typed" \
+          GPUI_KIT_DRIVER=stdin timeout 120 xvfb-run -a target/debug/estel "$project" \
             < "$RUNNER_TEMP/type-and-save.txt" | tee "$RUNNER_TEMP/typed-replies.txt"
           grep -q '"windows":\[{' "$RUNNER_TEMP/typed-replies.txt"
           grep -q '"characters":' "$RUNNER_TEMP/typed-replies.txt"
-          grep -q 'Zephyrword' "$RUNNER_TEMP/typed/a.md"
+          grep -q 'Zephyrword' "$project/manuscript/Chapter/a.md"
 
       # A tar file keeps the executable bit, which an artifact upload does not.
       - name: Collect the Linux download
         if: runner.os == 'Linux'
         run: |
           mkdir estel-linux-x64
-          cp target/release/estel LICENSE crates/estel-assets/fonts/OFL-*.txt estel-linux-x64/
+          cp target/release/estel LICENSE crates/estel-assets/fonts/OFL-*.txt crates/estel-assets/icons/LICENSE-Phosphor.txt estel-linux-x64/
           chmod +x estel-linux-x64/estel
           tar -czf estel-linux-x64.tar.gz estel-linux-x64
 

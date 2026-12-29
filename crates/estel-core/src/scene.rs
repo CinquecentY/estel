@@ -129,6 +129,10 @@ pub struct Block {
     /// what the block was when it was read, and the writer uses it only
     /// while the block still is that.
     verbatim: Option<Verbatim>,
+    /// For a list item read from a file, the sign it was written with there:
+    /// `-`, `*` or `+` for a bullet, `.` or `)` after a number. A list keeps
+    /// its sign when it is edited.
+    sign: Option<char>,
 }
 
 /// A block's source text and the block as it was when that text was read.
@@ -186,7 +190,45 @@ impl Block {
             marks,
             escaped: Vec::new(),
             verbatim: None,
+            sign: None,
         }
+    }
+
+    /// The block with `sign` as the sign its list is written with (see
+    /// [`Self::list_sign`]).
+    pub(crate) fn with_list_sign(mut self, sign: Option<char>) -> Self {
+        self.sign = sign;
+        self
+    }
+
+    /// The sign this item was written with in the file it was read from:
+    /// `-`, `*` or `+` for a bullet, `.` or `)` after a number. It counts
+    /// only while the block is an item of that kind. An item an edit makes
+    /// has none and is written with the sign of its list.
+    pub fn list_sign(&self) -> Option<char> {
+        match (self.kind, self.sign) {
+            (BlockKind::ListItem { ordered: false, .. }, Some(sign @ ('-' | '*' | '+')))
+            | (BlockKind::ListItem { ordered: true, .. }, Some(sign @ ('.' | ')'))) => Some(sign),
+            _ => None,
+        }
+    }
+
+    /// Whether `other` is this block but for its id: the same kind, words,
+    /// marks and escapes, written the same way.
+    pub fn same_as(&self, other: &Block) -> bool {
+        self.kind == other.kind
+            && self.text == other.text
+            && self.marks == other.marks
+            && self.escaped == other.escaped
+            && self.verbatim == other.verbatim
+            && self.sign == other.sign
+    }
+
+    /// This block under another id, written the way it was.
+    pub fn renamed(&self, id: BlockId) -> Block {
+        let mut block = self.clone();
+        block.id = id;
+        block
     }
 
     /// The block with these markers escaped. An offset that does not start a
@@ -370,8 +412,17 @@ impl Block {
     }
 
     /// Changes what the block is. Takes a new revision unless it is that already.
+    /// A block that stops being a list item, or turns between bullet and
+    /// numbered, forgets the sign of its list.
     pub fn set_kind(&mut self, kind: BlockKind) {
         if self.kind != kind {
+            let ordered = |of: BlockKind| match of {
+                BlockKind::ListItem { ordered, .. } => Some(ordered),
+                _ => None,
+            };
+            if ordered(kind).is_none() || ordered(kind) != ordered(self.kind) {
+                self.sign = None;
+            }
             self.kind = kind;
             let kept = std::mem::take(&mut self.escaped);
             self.escaped = self.valid_escapes(kept);
@@ -477,6 +528,33 @@ mod tests {
     fn escaped_block(text: &str) -> Block {
         let at = crate::marker::markers_in(text)[0].range.start;
         Block::new(BlockId(1), BlockKind::Paragraph, text).with_escaped(vec![at])
+    }
+
+    #[test]
+    fn a_block_is_the_same_only_when_it_is_written_the_same_way() {
+        let parsed = |text: &str| SceneDoc::parse(text).unwrap().blocks.remove(0);
+        let plain = parsed("Some [TODO] words.\n");
+        assert!(plain.same_as(&plain.renamed(BlockId(99))));
+        let heading = parsed("# Some words.\n");
+        let marked = parsed("*Some* words.\n");
+        let bold = parsed("__Some__ words.\n");
+        type Change = fn(&mut Block, &[&Block]);
+        let changes: [(&str, Change); 6] = [
+            ("kind", |b, donors| b.kind = donors[0].kind),
+            ("text", |b, _| b.text.push('!')),
+            ("marks", |b, donors| b.marks = donors[1].marks.clone()),
+            ("escaped", |b, _| b.escaped = vec![5]),
+            ("verbatim", |b, donors| {
+                b.verbatim = donors[2].verbatim.clone()
+            }),
+            ("sign", |b, _| b.sign = Some('*')),
+        ];
+        assert!(bold.verbatim.is_some(), "the donor is written another way");
+        for (field, change) in changes {
+            let mut other = plain.renamed(BlockId(99));
+            change(&mut other, &[&heading, &marked, &bold]);
+            assert!(!plain.same_as(&other), "{field}");
+        }
     }
 
     #[test]

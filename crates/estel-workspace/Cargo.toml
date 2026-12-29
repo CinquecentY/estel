@@ -5,13 +5,18 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Lets tests and the driver hold saves back, as a slow disk would. Never in a release.
+driver = []
+
 [dependencies]
-estel-assets = { path = "../estel-assets" }
 estel-core = { path = "../estel-core" }
 estel-io = { path = "../estel-io" }
 gpui-kit = { workspace = true }
 thiserror = "2"
 
 [dev-dependencies]
+estel-assets = { path = "../estel-assets" }
+estel-workspace = { path = ".", features = ["driver"] }
 gpui-kit = { workspace = true, features = ["test-support"] }
 tempfile = "3"

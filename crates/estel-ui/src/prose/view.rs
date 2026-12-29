@@ -6,13 +6,15 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::Instant;
 
-use estel_core::{Block, BlockId, BlockKind, MarkFlags};
+use estel_core::{Block, BlockId, BlockKind};
+use estel_workspace::outline::Scope;
 use estel_workspace::{
-    MultibufferState, SceneSlot, SessionEvent, WorkspaceSession, estimate_scene_height,
+    DocId, MultibufferState, PageState, SceneSlot, SessionEvent, WorkspaceSession,
+    estimate_scene_height, offset_in_scene, place_in_scene,
 };
 use gpui_kit::base::AutoScroll;
 use gpui_kit::{
-    AnyElement, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, App, Context, Entity, FocusHandle, InteractiveElement, IntoElement, ParentElement,
     Render, Role, ScrollDelta, ScrollEvent, StatefulInteractiveElement, Styled, Subscription,
     TestSupportExt, WindowTextSystem, div, font, px,
 };
@@ -22,7 +24,8 @@ use super::accessibility::{push_runs, push_selection, rows_for, selection_ends};
 use super::blink::Blink;
 use super::cache::{LayoutCache, LayoutKey};
 use super::caret::{Caret, first_place, pos_of};
-use super::flow::{SceneLayout, layout_scene};
+use super::commands::Command;
+use super::flow::{SceneLayout, layout_scene_with};
 use super::frame::{FrameBuilder, FrameRows, RowGeometry};
 use super::layout::{LayoutContext, PROSE_FONT, VisualRow, layout_block_with, token_colour};
 use super::motion::{PinMotions, Press};
@@ -35,10 +38,11 @@ use super::typography::{ParagraphStyle, Typography};
 use crate::theme::{ActiveTheme, Theme, Token};
 use crate::{
     CollapseMarker, CopySelection, CutSelection, DeleteBackward, DeleteForward, DeleteWordBackward,
-    DeleteWordForward, IndentItem, InsertNewline, InsertSoftBreak, MoveCaret, OutdentItem, Paste,
-    PasteAsPlainText, Redo, SelectAll, StartChord, ToggleBold, ToggleItalic, ToggleMarkerNotes,
-    ToggleStrike, Undo,
+    DeleteWordForward, IndentItem, InsertNewline, InsertSoftBreak, MoveCaret, OpenContextMenu,
+    OutdentItem, Paste, PasteAsPlainText, Redo, SelectAll, StartChord, ToggleBold, ToggleItalic,
+    ToggleMarkerNotes, ToggleStrike, Undo,
 };
+use crate::{InsertSceneBreak, SetBlockStyle, ToggleBulletList, ToggleNumberedList};
 
 /// How far a column or a height may move before it counts as changed, in
 /// logical pixels. Layout is in floating point and the same text lays out to
@@ -178,6 +182,7 @@ fn holds_pins(block: &Block) -> bool {
 }
 
 /// The scene at place `slot` laid out through `cache`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn lay_out_scene(
     cache: &mut LayoutCache,
     session: &WorkspaceSession,
@@ -186,6 +191,7 @@ pub(super) fn lay_out_scene(
     ctx: &LayoutContext,
     hash: u64,
     editing: Option<EditingMarker>,
+    scope: Option<&Scope>,
 ) -> Option<SceneLayout> {
     let doc = slots.get(slot)?.doc;
     let open = session.store().get(doc)?;
@@ -244,12 +250,39 @@ pub(super) fn lay_out_scene(
             }
         })
         .collect();
-    let before_divider = slot + 1 < slots.len();
-    Some(layout_scene(
+    let openings_of = |slot: usize| match (scope, slots.get(slot)) {
+        (Some(scope), Some(at)) => session.openings_above(scope, at.doc),
+        _ => Vec::new(),
+    };
+    let here = openings_of(slot);
+    // The space the next scene asks for above it: its first opening's, or
+    // its divider's.
+    let next_space = (slot + 1 < slots.len()).then(|| {
+        super::opening::space_above(&openings_of(slot + 1))
+            .unwrap_or(ctx.typography.divider_margin_above)
+    });
+    let first_on_page = slot == 0;
+    let openings = (!here.is_empty()).then(|| {
+        let story_title = session.title().unwrap_or_default().to_owned();
+        let key = super::opening::OpeningsKey {
+            openings: here.clone(),
+            story_title: story_title.clone(),
+            first_on_page,
+            width: ctx.column.to_bits(),
+            typography_hash: hash,
+        };
+        cache.get_or_lay_out_openings(key, || {
+            super::opening::lay_out_openings(&here, &story_title, first_on_page, ctx)
+        })
+    });
+    // A divider names the scene as its row in the tree does.
+    let title = session.scene_label(doc).unwrap_or_else(|| open.title());
+    Some(layout_scene_with(
         blocks,
-        slot == 0,
-        before_divider,
-        &open.title(),
+        first_on_page,
+        next_space,
+        &title,
+        openings,
         ctx,
     ))
 }
@@ -306,6 +339,9 @@ pub struct ProseView {
     pub(super) column_left: f32,
     pub(super) column: f32,
     pub(super) pane: (f32, f32),
+    /// Where the page is in the window and how big: left, top, width and
+    /// height. `None` fills the window.
+    pub(super) area: Option<(f32, f32, f32, f32)>,
     /// The text system of the window, kept for the keys and the pointer, which
     /// lay scenes out between frames.
     pub(super) text: Option<std::rc::Rc<WindowTextSystem>>,
@@ -356,6 +392,15 @@ pub struct ProseView {
     /// Where the caret was when the window was last told, so it is told when
     /// it moves.
     reported_caret: Option<Selection<super::place::Place>>,
+    /// What the page shows, which decides its openings: none for a page
+    /// made of documents alone.
+    pub(super) scope: Option<Scope>,
+    /// The first row of text the last frame showed, with the document of its
+    /// scene, and the outline that frame was laid out from: when the outline
+    /// changes, the openings above a scene can change height, and that row
+    /// stays where it was.
+    last_top: Option<(DocId, RowPlace)>,
+    last_outline: Option<u64>,
     /// Kept so they end with the view.
     _subscriptions: Vec<Subscription>,
 }
@@ -368,8 +413,20 @@ impl ProseView {
         session: Entity<WorkspaceSession>,
         style: ParagraphStyle,
     ) -> Self {
+        let docs = session.read(cx).store().ids().to_vec();
+        Self::of_docs(cx, session, &docs, style)
+    }
+
+    /// A page of the scenes `docs` of `session`, in that order, scrolled to
+    /// the top: what one tab shows.
+    pub fn of_docs(
+        cx: &mut Context<Self>,
+        session: Entity<WorkspaceSession>,
+        docs: &[DocId],
+        style: ParagraphStyle,
+    ) -> Self {
         let store = session.read(cx).store();
-        let mut page = MultibufferState::new(store.ids().iter().filter_map(|&id| {
+        let mut page = MultibufferState::new(docs.iter().filter_map(|&id| {
             let open = store.get(id)?;
             Some((id, estimate_scene_height(&open.doc)))
         }));
@@ -401,6 +458,7 @@ impl ProseView {
             column_left: 0.0,
             column: 0.0,
             pane: (0.0, 0.0),
+            area: None,
             text: None,
             composition: None,
             absorb: None,
@@ -421,6 +479,9 @@ impl ProseView {
             last_lifted: None,
             last_caret: None,
             reported_caret: None,
+            scope: None,
+            last_top: None,
+            last_outline: None,
             _subscriptions: vec![watch],
         }
     }
@@ -449,6 +510,9 @@ impl ProseView {
         self._subscriptions
             .push(cx.on_focus_out(&focus, window, |this, _, window, cx| {
                 this.left_while_active = window.is_window_active();
+                // A page that loses the focus keeps no timer, also when it is
+                // not drawn again (a tab that is hidden).
+                this.blink.stop();
                 this.end_drag();
                 this.dash = None;
                 this.finish_composition(cx);
@@ -462,6 +526,23 @@ impl ProseView {
                 }
                 cx.notify();
             }));
+    }
+
+    /// Says what the page shows, for its openings.
+    pub fn set_scope(&mut self, scope: Scope) {
+        self.scope = Some(scope);
+    }
+
+    /// Puts the page at `left`, `top` in the window, `width` by `height`.
+    /// Until it is given a place the page fills the window.
+    pub fn set_area(&mut self, left: f32, top: f32, width: f32, height: f32) {
+        self.area = Some((left, top, width, height));
+    }
+
+    /// How often the caret has turned on or off since the page was made.
+    #[cfg(feature = "driver")]
+    pub fn blink_flips(&self) -> u64 {
+        self.blink.flips()
     }
 
     /// Starts or stops the blink to match whether the page has the keyboard
@@ -502,6 +583,131 @@ impl ProseView {
         self.caret.selection = selection;
     }
 
+    /// Where the page is: the scene at the top of the view and how far below
+    /// its top, and the selection when both its ends are in one scene.
+    /// The document the caret (the selection's moving end) is in.
+    pub fn caret_doc(&self) -> Option<estel_workspace::DocId> {
+        self.caret.selection.map(|selection| selection.head.doc)
+    }
+
+    pub fn page_state(&self, cx: &App) -> PageState {
+        let session = self.session.read(cx);
+        let scroll = self
+            .page
+            .anchor()
+            .and_then(|(slot, distance)| Some((self.page.slots().get(slot)?.doc, distance)));
+        let offset = |place: &super::place::Place| {
+            let doc = &session.store().get(place.doc)?.doc;
+            let index = doc
+                .blocks
+                .iter()
+                .position(|block| block.id == place.block)?;
+            Some(offset_in_scene(doc, index, place.byte))
+        };
+        let caret = self.caret.selection.and_then(|selection| {
+            if selection.anchor.doc != selection.head.doc {
+                let head = offset(&selection.head)?;
+                return Some((selection.head.doc, head, head));
+            }
+            Some((
+                selection.head.doc,
+                offset(&selection.anchor)?,
+                offset(&selection.head)?,
+            ))
+        });
+        PageState { scroll, caret }
+    }
+
+    /// Puts the page back where `state` says. A scene that is not on the
+    /// page is skipped; an offset past a scene's end is its end.
+    pub fn restore_page(&mut self, state: PageState, cx: &App) {
+        if let Some((doc, distance)) = state.scroll
+            && let Some(slot) = self.page.slots().iter().position(|slot| slot.doc == doc)
+        {
+            self.page.restore_anchor(slot, distance);
+        }
+        let Some((doc, anchor, head)) = state.caret else {
+            return;
+        };
+        // A caret in a scene this page does not show stays at its start.
+        if !self.page.slots().iter().any(|slot| slot.doc == doc) {
+            return;
+        }
+        let session = self.session.read(cx);
+        let Some(open) = session.store().get(doc) else {
+            return;
+        };
+        let place = |offset| {
+            let (index, byte) = place_in_scene(&open.doc, offset)?;
+            Some(super::place::Place {
+                doc,
+                block: open.doc.blocks[index].id,
+                byte,
+                affinity: super::place::Affinity::Downstream,
+            })
+        };
+        if let (Some(anchor), Some(head)) = (place(anchor), place(head)) {
+            self.caret.selection = Some(Selection { anchor, head });
+        }
+    }
+
+    /// The page now shows `docs`, in that order: a scene made since it was
+    /// opened joins it. Every scene it showed keeps its height, the scene
+    /// at the top stays at the top, and the caret stays where it was.
+    pub fn set_docs(&mut self, docs: &[DocId], cx: &mut Context<Self>) {
+        let same = self.page.slots().len() == docs.len()
+            && self
+                .page
+                .slots()
+                .iter()
+                .zip(docs)
+                .all(|(slot, doc)| slot.doc == *doc);
+        if same {
+            return;
+        }
+        let known: HashMap<DocId, (f64, bool)> = self
+            .page
+            .slots()
+            .iter()
+            .enumerate()
+            .map(|(at, slot)| (slot.doc, (self.page.height(at), slot.measured)))
+            .collect();
+        let top = self
+            .page
+            .anchor()
+            .and_then(|(slot, distance)| Some((self.page.slots().get(slot)?.doc, distance)));
+        let session = self.session.read(cx);
+        let store = session.store();
+        let shown: Vec<(DocId, f64)> = docs
+            .iter()
+            .filter_map(|&doc| {
+                let height = match known.get(&doc) {
+                    Some((height, _)) => *height,
+                    None => estimate_scene_height(&store.get(doc)?.doc),
+                };
+                Some((doc, height))
+            })
+            .collect();
+        let mut page = MultibufferState::new(shown.iter().copied());
+        let pad = f64::from(Typography::STANDARD.pane_padding);
+        page.set_padding(pad, pad);
+        for (at, (doc, height)) in shown.iter().enumerate() {
+            if known.get(doc).is_some_and(|(_, measured)| *measured) {
+                page.set_measured_height(at, *height);
+            }
+        }
+        if let Some((doc, distance)) = top
+            && let Some(slot) = page.slots().iter().position(|slot| slot.doc == doc)
+        {
+            page.restore_anchor(slot, distance);
+        }
+        if self.caret.selection.is_none() {
+            self.caret.selection = first_place(session, page.slots()).map(Selection::caret);
+        }
+        self.page = page;
+        cx.notify();
+    }
+
     /// The column the caret keeps to for the next move up or down.
     pub fn goal_x(&self) -> Option<f32> {
         self.caret.goal_x
@@ -534,6 +740,13 @@ impl ProseView {
     /// The rows of the last frame, in pane coordinates, top to bottom.
     pub fn rows(&self) -> &[RowGeometry] {
         self.frame.rows()
+    }
+
+    /// The openings of the last frame: where each stands and what a screen
+    /// reader hears for it. For tests.
+    #[doc(hidden)]
+    pub fn opening_geometry(&self) -> &[super::frame::OpeningGeometry] {
+        self.frame.openings()
     }
 
     /// The markers of the last frame: where each is and what it shows.
@@ -700,8 +913,18 @@ impl ProseView {
         // moves the text under it: the row the writer is looking at is kept
         // for that too.
         let watch_lift = lifted || self.last_lifted == Some(true);
+        let outline_changed = self
+            .last_outline
+            .is_some_and(|last| last != session.outline_stamp());
         let kept_row = if changed || watch_lift {
             RowPlace::of(&self.page, &self.laid, drawn_caret, pane_height)
+        } else if outline_changed {
+            // The page may have gained scenes since: the row is found by the
+            // document of its scene.
+            self.last_top.take().and_then(|(doc, mut row)| {
+                row.slot = self.page.slots().iter().position(|slot| slot.doc == doc)?;
+                Some(row)
+            })
         } else {
             None
         };
@@ -752,6 +975,7 @@ impl ProseView {
                     &ctx,
                     hash,
                     self.editing,
+                    self.scope.as_ref(),
                 ) else {
                     continue;
                 };
@@ -811,6 +1035,7 @@ impl ProseView {
                     &ctx,
                     hash,
                     self.editing,
+                    self.scope.as_ref(),
                 )
             {
                 layouts.insert(slot, scene);
@@ -868,6 +1093,7 @@ impl ProseView {
                     &ctx,
                     hash,
                     self.editing,
+                    self.scope.as_ref(),
                 )
             {
                 layouts.insert(slot, scene);
@@ -877,6 +1103,9 @@ impl ProseView {
             }
         }
         self.frame = builder.finish();
+        self.last_top = RowPlace::of(&self.page, &layouts, None, pane_height)
+            .and_then(|row| Some((self.page.slots().get(row.slot)?.doc, row)));
+        self.last_outline = Some(session.outline_stamp());
         self.column = column;
         self.column_left = ((pane_width - column) / 2.0).max(0.0);
         self.pane = (pane_width, pane_height);
@@ -980,20 +1209,49 @@ fn pin_nodes(_: &FrameRows) -> Vec<AnyElement> {
     Vec::new()
 }
 
+/// One heading node for each opening that shows, laid over it, for a screen
+/// reader: never part of the editor's text value.
+fn opening_nodes(frame: &FrameRows) -> Vec<AnyElement> {
+    frame
+        .openings()
+        .iter()
+        .enumerate()
+        .map(|(index, opening)| {
+            div()
+                .id(("opening", index))
+                .role(Role::Heading)
+                .aria_label(opening.heading.clone())
+                .absolute()
+                .left(px(opening.x))
+                .top(px(opening.y))
+                .w(px(opening.width))
+                .h(px(opening.height))
+                .test_support()
+                .into_any_element()
+        })
+        .collect()
+}
+
 impl Render for ProseView {
     /// The page as an element: the editor node with its accessibility
     /// information around the one canvas that draws the rows.
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<ActiveTheme>().0;
         let viewport = window.viewport_size();
+        let (left, top, width, height) = self.area.unwrap_or((
+            0.0,
+            0.0,
+            f32::from(viewport.width),
+            f32::from(viewport.height),
+        ));
         let text = window.text_system().clone();
         let session = self.session.clone();
         self.prepare(
             session.read(cx),
             &text,
             &theme,
-            f32::from(viewport.width),
-            f32::from(viewport.height),
+            width.max(0.0),
+            height.max(0.0),
             cx.background_executor().now(),
         );
         if self.animating {
@@ -1016,8 +1274,9 @@ impl Render for ProseView {
             selection_ends(&self.frame, selection)
         });
         let value = self.frame.rows_text();
-        let runs = rows_for(&self.frame, window.scale_factor(), (0.0, 0.0));
+        let runs = rows_for(&self.frame, window.scale_factor(), (left, top));
         let pin_nodes = pin_nodes(&self.frame);
+        let opening_nodes = opening_nodes(&self.frame);
         let ring = (self.ring && self.focus.is_focused(window)).then(|| Ring {
             width: Typography::STANDARD.focus_ring_width,
             color: token_colour(&theme, Token::AccentPrimary),
@@ -1040,6 +1299,7 @@ impl Render for ProseView {
             .size_full()
             .bg(token_colour(&theme, Token::BgCanvas))
             .child(canvas)
+            .children(opening_nodes)
             .children(pin_nodes)
             .test_support()
             .track_focus(&self.focus)
@@ -1116,21 +1376,46 @@ impl Render for ProseView {
                 this.outdent_item(cx);
             }))
             .on_action(cx.listener(|this: &mut ProseView, _: &ToggleBold, _, cx| {
-                this.toggle_format(MarkFlags::BOLD, cx);
+                this.run_command(Command::Bold, cx);
             }))
             .on_action(
                 cx.listener(|this: &mut ProseView, _: &ToggleItalic, _, cx| {
-                    this.toggle_format(MarkFlags::ITALIC, cx);
+                    this.run_command(Command::Italic, cx);
                 }),
             )
             .on_action(
                 cx.listener(|this: &mut ProseView, _: &ToggleStrike, _, cx| {
-                    this.toggle_format(MarkFlags::STRIKE, cx);
+                    this.run_command(Command::Strike, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this: &mut ProseView, action: &SetBlockStyle, _, cx| {
+                    this.run_command(Command::Style(action.0), cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this: &mut ProseView, _: &ToggleBulletList, _, cx| {
+                    this.run_command(Command::BulletList, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this: &mut ProseView, _: &ToggleNumberedList, _, cx| {
+                    this.run_command(Command::NumberedList, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this: &mut ProseView, _: &InsertSceneBreak, _, cx| {
+                    this.run_command(Command::SceneBreak, cx);
                 }),
             )
             .on_action(
                 cx.listener(|this: &mut ProseView, _: &CollapseMarker, _, cx| {
                     this.collapse_marker_key(cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this: &mut ProseView, _: &OpenContextMenu, _, cx| {
+                    this.open_context_menu(cx);
                 }),
             )
             // The first stroke of the chord: it only waits for the second.

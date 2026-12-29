@@ -12,6 +12,23 @@ use gpui_kit::{
     VisualTestContext, size,
 };
 
+/// How far below the top of the window the page starts: the title bar, the
+/// tab strip, the breadcrumb and the formatting bar are above it. The page
+/// tests size the window so that the page itself has the size they ask for,
+/// and read what is painted from the page's own corner.
+pub const PANE_TOP: f32 = estel_ui::title_bar::HEIGHT
+    + estel_ui::panes::STRIP
+    + estel_ui::page_bars::BREADCRUMB
+    + estel_ui::page_bars::FORMAT_BAR;
+/// What lies below the page and right of it: the status bar and the story
+/// timeline.
+pub const PANE_BELOW: f32 = estel_workspace::shell::STATUS_BAR;
+pub const PANE_RIGHT: f32 = estel_ui::prose::timeline::TIMELINE;
+/// How far right of the window's left edge the page starts: the rail is to
+/// the left of it. The page tests close the left dock, so that a narrow page
+/// does not narrow the dock too.
+pub const PANE_LEFT: f32 = estel_workspace::shell::RAIL;
+
 pub struct Page {
     pub cx: TestAppContext,
     pub handle: AnyWindowHandle,
@@ -20,19 +37,61 @@ pub struct Page {
     pub folder: tempfile::TempDir,
 }
 
-/// The files of a folder, written to a new throwaway folder.
-pub fn folder_of(files: &[(String, String)]) -> tempfile::TempDir {
+/// A project of one chapter holding `files`, in a new throwaway folder, last
+/// closed with the left dock closed. The project lists them in name order
+/// when it opens.
+pub fn project_of(files: &[(String, String)]) -> tempfile::TempDir {
     let folder = tempfile::tempdir().expect("a temporary folder");
-    for (name, text) in files {
-        std::fs::write(folder.path().join(name), text).expect("a file");
-    }
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(name, text)| (name.as_str(), text.as_str()))
+        .collect();
+    estel_io::project::write_plain_project(folder.path(), "Test", &files).expect("a project");
+    std::fs::write(
+        folder.path().join(".story").join("workspace.json"),
+        r#"{ "left_dock": { "open": false, "width": 244 } }"#,
+    )
+    .expect("a session file");
     folder
 }
 
+/// The file of the scene `name` in a project made by [`project_of`].
+pub fn scene_file(folder: &std::path::Path, name: &str) -> std::path::PathBuf {
+    folder.join("manuscript").join("Chapter").join(name)
+}
+
+/// The text of a scene file without the frontmatter its first edited save
+/// gives a file that had none (its id and its file name as title).
+pub fn without_stamp(text: String) -> String {
+    let Some(rest) = text.strip_prefix("---\nid: scn_") else {
+        return text;
+    };
+    let Some((block, body)) = rest.split_once("\n---\n\n") else {
+        return text;
+    };
+    let lines: Vec<&str> = block.lines().collect();
+    if lines.len() == 2 && lines[1].starts_with("title: ") {
+        body.to_owned()
+    } else {
+        text
+    }
+}
+
 impl Page {
+    /// The file of the scene `name`.
+    pub fn scene_file(&self, name: &str) -> std::path::PathBuf {
+        scene_file(self.folder.path(), name)
+    }
+
+    /// The saved text of the scene `name`, without the frontmatter a first
+    /// edited save added.
+    pub fn saved(&self, name: &str) -> std::io::Result<String> {
+        std::fs::read_to_string(self.scene_file(name)).map(without_stamp)
+    }
+
     pub fn open(files: &[(String, String)], theme: ThemeName, style: ParagraphStyle) -> Self {
-        let folder = folder_of(files);
-        let (session, skipped) = WorkspaceSession::open_folder(folder.path()).expect("a folder");
+        let folder = project_of(files);
+        let (session, skipped) = WorkspaceSession::open_project(folder.path()).expect("a project");
         assert!(skipped.is_empty(), "every file of the fixture is a scene");
         Self::with_session(folder, session, theme, style)
     }
@@ -60,7 +119,11 @@ impl Page {
             view,
             folder,
         };
-        page.frame();
+        let opened = page
+            .cx
+            .update_window(page.handle, |_, window, _| window.viewport_size())
+            .expect("the window is open");
+        page.resize(f32::from(opened.width), f32::from(opened.height));
         page
     }
 
@@ -87,8 +150,14 @@ impl Page {
             .expect("the window is open")
     }
 
+    /// Makes the page `width` by `height`; the window is as much taller as
+    /// the bars above and below it are high, and as much wider as the rail
+    /// and the story timeline are.
     pub fn resize(&mut self, width: f32, height: f32) {
-        let new: Size<Pixels> = size(Pixels::from(width), Pixels::from(height));
+        let new: Size<Pixels> = size(
+            Pixels::from(width + PANE_LEFT + PANE_RIGHT),
+            Pixels::from(height + PANE_TOP + PANE_BELOW),
+        );
         VisualTestContext::from_window(self.handle, &self.cx).simulate_resize(new);
         self.frame();
     }
@@ -97,6 +166,20 @@ impl Page {
     pub fn rows_text(&self) -> String {
         self.view
             .read_with(&self.cx, |window, cx| window.prose().read(cx).rows_text())
+    }
+
+    /// The openings of the last frame: the top and height of each one's box,
+    /// with what a screen reader hears for it.
+    pub fn openings(&self) -> Vec<(f32, f32, String)> {
+        self.view.read_with(&self.cx, |window, cx| {
+            window
+                .prose()
+                .read(cx)
+                .opening_geometry()
+                .iter()
+                .map(|opening| (opening.y, opening.height, opening.heading.clone()))
+                .collect()
+        })
     }
 
     /// The top and left of every row of the last frame, with its text.

@@ -575,6 +575,10 @@ struct Writer {
     typed: bool,
     /// Whether the steps that type, paste and take back markers are drawn.
     markers: bool,
+    /// Whether the steps of a pin's menu and of the paste toast are drawn:
+    /// keep a marker as text, delete a marker, turn a break line into a
+    /// scene break.
+    menu: bool,
     /// The em dash the last typed character made, while it stands.
     dash: Option<DashFact>,
     /// The marks the next typed text carries, set by an inline form.
@@ -724,9 +728,7 @@ impl Writer {
 
     fn paste_source(&mut self, text: &str, tidy: bool, rich: bool) -> Result<(), String> {
         let tidy = if tidy {
-            Tidy::On {
-                before: edit::char_before(&self.blocks, self.selection.start()),
-            }
+            edit::tidy_at(&self.blocks, self.selection.start())
         } else {
             Tidy::Off
         };
@@ -752,6 +754,7 @@ impl Writer {
 
     fn step(&mut self, rng: &mut Rng) -> Result<(), String> {
         let key = rng.below(match (self.wide, self.typed) {
+            (_, true) if self.markers && self.menu => 34,
             (_, true) if self.markers => 31,
             (_, true) => 28,
             (true, false) => 23,
@@ -847,6 +850,44 @@ impl Writer {
                 let tidy = rng.below(2) == 0;
                 return self.paste_text(text, tidy);
             }
+            31 | 32 => {
+                // A pin's menu: keep a marker as text, or delete it. The caret
+                // goes to the marker first, as a right-click leaves it near.
+                let found: Vec<(usize, usize)> = self
+                    .blocks
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(index, block)| {
+                        block
+                            .markers()
+                            .into_iter()
+                            .filter(|marker| !marker.escaped)
+                            .map(move |marker| (index, marker.found.range.start))
+                    })
+                    .collect();
+                if found.is_empty() {
+                    return Ok(());
+                }
+                let (index, start) = found[rng.below(found.len())];
+                self.selection = Selection::caret(Point { index, byte: start });
+                MENU_CHANGES.fetch_add(1, Ordering::Relaxed);
+                if key == 31 {
+                    edit::keep_as_text(&self.blocks, index, start)
+                } else {
+                    edit::delete_marker(&self.blocks, index, start)
+                }
+            }
+            33 => {
+                // The paste toast: one break line becomes a scene break.
+                let lines = estel_core::paste::break_lines(&self.blocks);
+                if lines.is_empty() {
+                    return Ok(());
+                }
+                let index = lines[rng.below(lines.len())].index;
+                self.selection = Selection::caret(Point { index, byte: 0 });
+                MENU_CHANGES.fetch_add(1, Ordering::Relaxed);
+                edit::make_scene_breaks(&self.blocks, &[index])
+            }
             _ => {
                 // Move the caret, or select.
                 let head = self.place(rng);
@@ -863,7 +904,7 @@ impl Writer {
             // These keys may change how list items follow each other, or how
             // many blocks there are; the others change the blocks of the
             // selection and nothing else.
-            let structural = matches!(key, 5 | 7..=12)
+            let structural = matches!(key, 5 | 7..=12 | 33)
                 || edit.change.removed.len() != edit.change.inserted.len();
             let before = self.blocks.clone();
             self.apply(edit, structural)?;
@@ -3668,6 +3709,24 @@ fn run_old(rng: &mut Rng) -> Result<(), String> {
     run_with(rng, false, false, false, false)
 }
 
+thread_local! {
+    /// Whether the sequences draw the steps of a pin's menu and the paste
+    /// toast.
+    static MENU: Cell<bool> = const { Cell::new(false) };
+}
+
+/// How many of the menu's and the toast's steps made a change.
+static MENU_CHANGES: AtomicUsize = AtomicUsize::new(0);
+
+/// The marker sequences with the steps of a pin's menu and of the paste
+/// toast as well.
+fn run_menu(rng: &mut Rng) -> Result<(), String> {
+    MENU.with(|menu| menu.set(true));
+    let outcome = run_with(rng, true, true, true, false);
+    MENU.with(|menu| menu.set(false));
+    outcome
+}
+
 fn run_with(
     rng: &mut Rng,
     wide: bool,
@@ -3717,6 +3776,7 @@ fn generated_document(
         wide,
         typed,
         markers,
+        menu: MENU.with(Cell::get),
         dash: None,
         pending: None,
         blocks: doc.blocks.clone(),
@@ -3897,6 +3957,29 @@ fn markers_typed_pasted_and_read_stay_as_the_page_has_them_after_a_save() {
     let before = stopped_here();
     let failures = sweep_with(&SEEDS, DOCUMENTS_PER_SEED, 8, run_markers);
     print_needed(SEEDS.len() * DOCUMENTS_PER_SEED);
+    assert_eq!(
+        stopped_here() - before,
+        0,
+        "documents where the writer stopped searching"
+    );
+    assert!(
+        failures.is_empty(),
+        "{} failures:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+/// The marker sequences with a pin's menu (keep as text, delete) and the
+/// paste toast's scene breaks among the keys: each changes only its own
+/// block, and the scene still writes and reads back as the page has it.
+#[test]
+fn a_pins_menu_and_the_paste_toasts_breaks_keep_the_words_through_a_save() {
+    let before = stopped_here();
+    let failures = sweep_with(&SEEDS, DOCUMENTS_PER_SEED, 8, run_menu);
+    let changes = MENU_CHANGES.load(Ordering::Relaxed);
+    println!("steps of the menu and the toast: {changes}");
+    assert!(changes > 100, "the menu's steps ran: {changes}");
     assert_eq!(
         stopped_here() - before,
         0,

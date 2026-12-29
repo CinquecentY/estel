@@ -65,7 +65,7 @@ fn smart(page: &mut Page, on: bool) {
 
 fn saved(page: &mut Page) -> String {
     key(page, "ctrl-s");
-    std::fs::read_to_string(page.folder.path().join("a.md")).expect("the file")
+    page.saved("a.md").expect("the file")
 }
 
 #[test]
@@ -360,5 +360,54 @@ fn an_armed_mark_survives_a_block_form_typed_after_it() {
                 "{shortcut} then {form:?}: {file:?}"
             );
         }
+    }
+}
+
+#[test]
+fn quotes_after_a_dash_close_when_one_is_open_and_undo_gives_the_straight_quote_back() {
+    let mut page = blank();
+    typed(&mut page, "\"Wait--\" Mara caught his sleeve.");
+    key(&mut page, "enter");
+    typed(&mut page, "She said--\"never\"--and meant it.");
+    key(&mut page, "enter");
+    typed(&mut page, "'I don't--' He stopped. 'I can't--'");
+    assert_eq!(
+        blocks(&page, 0),
+        [
+            "p:\u{201C}Wait\u{2014}\u{201D} Mara caught his sleeve.",
+            "p:She said\u{2014}\u{201C}never\u{201D}\u{2014}and meant it.",
+            "p:\u{2018}I don\u{2019}t\u{2014}\u{2019} He stopped. \u{2018}I can\u{2019}t\u{2014}\u{2019}",
+        ]
+    );
+    let file = saved(&mut page);
+    assert!(
+        file.contains("\u{2018}I don\u{2019}t\u{2014}\u{2019} He stopped."),
+        "{file}"
+    );
+    // Undo right after the closing quote gives the straight one back.
+    key(&mut page, "ctrl-z");
+    assert_eq!(
+        blocks(&page, 0)[2],
+        "p:\u{2018}I don\u{2019}t\u{2014}\u{2019} He stopped. \u{2018}I can\u{2019}t\u{2014}'"
+    );
+}
+
+#[test]
+fn a_list_written_with_stars_or_parentheses_is_a_list_and_keeps_its_sign_when_edited() {
+    for (file, written) in [
+        ("* one\n* two\n", "* one\n* two!\n* three\n"),
+        ("1) one\n2) two\n", "1) one\n2) two!\n3) three\n"),
+    ] {
+        let mut page = with_text(file);
+        let read = blocks(&page, 0);
+        assert!(
+            read.iter().all(|block| block.starts_with("li0:")),
+            "{read:?}"
+        );
+        key(&mut page, "ctrl-end");
+        typed(&mut page, "!");
+        key(&mut page, "enter");
+        typed(&mut page, "three");
+        assert_eq!(saved(&mut page), written);
     }
 }

@@ -7,7 +7,7 @@ use estel_ui::prose::typography::{ParagraphStyle, Typography};
 use estel_ui::theme::{Theme, ThemeName, Token};
 use gpui_kit::{AppContext, Bounds, Hsla, Quad, Underline, VisualTestContext, fill};
 
-use super::page::Page;
+use super::page::{PANE_BELOW, PANE_LEFT, PANE_RIGHT, Page};
 
 /// The window the headless platform opens, in logical pixels, drawn at a
 /// scale factor of 2.
@@ -32,15 +32,63 @@ fn colour(theme: ThemeName, token: Token) -> Hsla {
     Hsla::from(Theme::new(theme).color(token).rgba())
 }
 
+/// Where the page's top is in device pixels: the window lays its parts out
+/// on whole device pixels, each bar above the page rounded on its own.
+fn page_top(window: &gpui_kit::Window) -> f32 {
+    use gpui_kit::test::TestWindowExt;
+    let top = f32::from(window.find("prose-editor").bounds().origin.y);
+    (top * window.scale_factor()).round()
+}
+
+/// What the page painted, from the page's own top-left corner: the title
+/// bar and the tab strip above it and the rail and dock beside it are left
+/// out.
 fn quads(page: &mut Page) -> Vec<Quad> {
     page.cx
-        .update_window(page.handle, |_, window, _| window.painted_quads())
+        .update_window(page.handle, |_, window, _| {
+            let scale = window.scale_factor();
+            let top = page_top(window);
+            let left = PANE_LEFT * scale;
+            // Only the page's own: the story timeline to its right and the
+            // status bar below it are drawn by the window.
+            let viewport = window.viewport_size();
+            // The rail starts on the device pixel the page's edge falls in.
+            let right = ((f32::from(viewport.width) - PANE_RIGHT) * scale).floor();
+            let bottom = (f32::from(viewport.height) - PANE_BELOW) * scale;
+            window
+                .painted_quads()
+                .into_iter()
+                .filter(|quad| {
+                    let at = quad.bounds.origin;
+                    at.y.0 >= top && at.x.0 >= left && at.x.0 < right && at.y.0 < bottom
+                })
+                .map(|mut quad| {
+                    quad.bounds.origin.y.0 -= top;
+                    quad.content_mask.bounds.origin.y.0 -= top;
+                    quad.bounds.origin.x.0 -= left;
+                    quad.content_mask.bounds.origin.x.0 -= left;
+                    quad
+                })
+                .collect()
+        })
         .expect("the window is open")
 }
 
 fn underlines(page: &mut Page) -> Vec<Underline> {
     page.cx
-        .update_window(page.handle, |_, window, _| window.painted_underlines())
+        .update_window(page.handle, |_, window, _| {
+            let top = page_top(window);
+            let left = PANE_LEFT * window.scale_factor();
+            window
+                .painted_underlines()
+                .into_iter()
+                .map(|mut line| {
+                    line.bounds.origin.y.0 -= top;
+                    line.bounds.origin.x.0 -= left;
+                    line
+                })
+                .collect()
+        })
         .expect("the window is open")
 }
 

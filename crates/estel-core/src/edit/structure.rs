@@ -359,7 +359,10 @@ fn next_kind(kind: BlockKind) -> BlockKind {
 
 /// The parts of `range` that lie outside the markers of `block` that are not
 /// escaped (an escaped marker is ordinary text).
-fn outside_markers(block: &Block, range: std::ops::Range<usize>) -> Vec<std::ops::Range<usize>> {
+pub(super) fn outside_markers(
+    block: &Block,
+    range: std::ops::Range<usize>,
+) -> Vec<std::ops::Range<usize>> {
     let mut pieces = Vec::new();
     let mut from = range.start;
     for marker in block.markers().into_iter().filter(|m| !m.escaped) {

@@ -1,5 +1,7 @@
 //! Each theme's 47 tokens, read from the running theme, against the published
-//! token blocks (kept word for word in `fixtures/tokens.css`).
+//! token blocks (kept word for word in `fixtures/tokens.css`, apart from three
+//! Warm Light signals darkened to read on the page: the todo marker, the
+//! milestone and the error colour).
 
 use std::collections::BTreeMap;
 

@@ -73,6 +73,11 @@ fn words(text: &str) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
         .map(|(offset, segment)| offset..offset + segment.len())
 }
 
+/// The words of `text` as byte ranges, in order.
+pub(crate) fn word_ranges(text: &str) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+    words(text)
+}
+
 /// How many words `text` holds.
 pub(crate) fn word_count(text: &str) -> usize {
     words(text).count()

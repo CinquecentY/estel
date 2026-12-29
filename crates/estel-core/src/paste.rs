@@ -10,7 +10,7 @@ use std::ops::Range;
 
 use estel_io::text::is_blank;
 
-use crate::edit::marks;
+use crate::edit::{OpenQuotes, marks, quote_opens};
 use crate::markdown::load::verbatim_runs;
 use crate::scene::{Block, BlockId, BlockKind, Mark};
 
@@ -31,10 +31,20 @@ pub enum PasteSource<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tidy {
     Off,
-    /// `before` is the character before the caret the first text block joins.
+    /// `before` is the character before the caret the first text block joins,
+    /// and `open` the quotes its paragraph has open there
+    /// ([`crate::edit::tidy_at`] reads both).
     On {
         before: Option<char>,
+        open: OpenQuotes,
     },
+}
+
+/// Where tidying starts: the character before and the quotes open there.
+#[derive(Debug, Clone, Copy, Default)]
+struct Start {
+    before: Option<char>,
+    open: OpenQuotes,
 }
 
 /// The blocks of a paste, with placeholder ids. Fenced code and tables are
@@ -45,7 +55,7 @@ pub fn blocks(source: PasteSource, tidy: Tidy) -> Vec<Block> {
         PasteSource::Plain(text) => plain_blocks(text, tidy),
         PasteSource::Html(html) => {
             let mut blocks = sanitize_html(html);
-            if let Tidy::On { before } = tidy {
+            if let Tidy::On { before, open } = tidy {
                 let mut first = true;
                 for block in &mut blocks {
                     if matches!(
@@ -54,9 +64,13 @@ pub fn blocks(source: PasteSource, tidy: Tidy) -> Vec<Block> {
                     ) {
                         continue;
                     }
-                    let context = if first { before } else { None };
+                    let start = if first {
+                        Start { before, open }
+                    } else {
+                        Start::default()
+                    };
                     first = false;
-                    *block = tidy_block(block, context);
+                    *block = tidy_block(block, start);
                 }
             }
             blocks
@@ -78,6 +92,16 @@ pub fn text_of(blocks: &[Block]) -> String {
         .map(Block::text)
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// How many words the pasted blocks hold by the app's count: markers are
+/// left out, escaped ones count, scene breaks and break lines hold none.
+pub fn words_of(pasted: &[Block]) -> usize {
+    pasted
+        .iter()
+        .filter(|block| block.kind() != BlockKind::SceneDivider)
+        .map(|block| crate::marker::words_outside_markers(block.text(), block.escaped()))
+        .sum()
 }
 
 /// A paragraph of a paste whose text is a break line.
@@ -167,7 +191,14 @@ fn lines(text: &str, out: &mut Vec<Block>, tidy: Tidy) {
             continue;
         }
         let line = match tidy {
-            Tidy::On { before } => tidy_text(&line, if out.is_empty() { before } else { None }),
+            Tidy::On { before, open } => {
+                let start = if out.is_empty() {
+                    Start { before, open }
+                } else {
+                    Start::default()
+                };
+                tidy_text(&line, start)
+            }
             Tidy::Off => line,
         };
         out.push(placeholder(out.len(), BlockKind::Paragraph, line));
@@ -175,10 +206,10 @@ fn lines(text: &str, out: &mut Vec<Block>, tidy: Tidy) {
 }
 
 /// `text` with the replacements of [`tidy_ranges`] made.
-pub fn tidy_text(text: &str, before: Option<char>) -> String {
+fn tidy_text(text: &str, start: Start) -> String {
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
-    for (range, with) in tidy_ranges(text, before) {
+    for (range, with) in tidy_ranges(text, start) {
         out.push_str(&text[at..range.start]);
         out.push_str(with);
         at = range.end;
@@ -188,25 +219,30 @@ pub fn tidy_text(text: &str, before: Option<char>) -> String {
 }
 
 /// The places of `text` that tidying changes, in order: a straight quote is
-/// opening or closing by the character before it (`before` for the first
-/// character), and a run of exactly two hyphens is an em dash.
-pub fn tidy_ranges(text: &str, before: Option<char>) -> Vec<(Range<usize>, &'static str)> {
+/// opening or closing as a typed one is, by the character before it and the
+/// quotes open in the paragraph (`start` for the first character), and a run
+/// of exactly two hyphens is an em dash.
+fn tidy_ranges(text: &str, start: Start) -> Vec<(Range<usize>, &'static str)> {
     let mut found = Vec::new();
-    let mut previous = before;
+    let mut previous = start.before;
+    let mut open = start.open;
     let mut chars = text.char_indices().peekable();
     while let Some((at, c)) = chars.next() {
+        let next = chars.peek().map(|&(_, next)| next);
         match c {
             '"' | '\'' => {
-                let opens =
-                    previous.is_none_or(|p| crate::edit::opens_quote(p.encode_utf8(&mut [0; 4])));
-                let with = match (c, opens) {
+                let with = match (c, quote_opens(c, previous, open)) {
                     ('"', true) => "\u{201C}",
                     ('"', false) => "\u{201D}",
                     (_, true) => "\u{2018}",
                     (_, false) => "\u{2019}",
                 };
                 found.push((at..at + 1, with));
-                previous = with.chars().next();
+                let curly = with.chars().next();
+                if let Some(curly) = curly {
+                    open.pass(previous, curly, next);
+                }
+                previous = curly;
             }
             '-' => {
                 let mut end = at + 1;
@@ -221,7 +257,10 @@ pub fn tidy_ranges(text: &str, before: Option<char>) -> Vec<(Range<usize>, &'sta
                     previous = Some('-');
                 }
             }
-            other => previous = Some(other),
+            other => {
+                open.pass(previous, other, next);
+                previous = Some(other);
+            }
         }
     }
     found
@@ -230,8 +269,8 @@ pub fn tidy_ranges(text: &str, before: Option<char>) -> Vec<(Range<usize>, &'sta
 /// A block with the replacements of tidying made in its text, the marks of
 /// the rest staying where they are and the new character taking the marks of
 /// the first one it replaces.
-pub fn tidy_block(block: &Block, before: Option<char>) -> Block {
-    let ranges = tidy_ranges(block.text(), before);
+fn tidy_block(block: &Block, start: Start) -> Block {
+    let ranges = tidy_ranges(block.text(), start);
     if ranges.is_empty() {
         return block.clone();
     }

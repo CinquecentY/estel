@@ -3,6 +3,7 @@
 
 use std::time::Instant;
 
+use estel_core::edit::OpenQuotes;
 use estel_core::paste::{PasteSource, Tidy, blocks, sanitize_html};
 use estel_core::{Block, BlockKind, MarkFlags};
 use estel_io::clipboard::cf_html;
@@ -977,7 +978,13 @@ fn nothing_the_page_hid_comes_out() {
 #[test]
 fn pasted_rich_text_is_tidied_like_typed_text_and_not_when_it_is_off() {
     let source = "<p>He said \"hi\" -- <b>'ok'</b></p>";
-    let on = blocks(PasteSource::Html(source), Tidy::On { before: None });
+    let on = blocks(
+        PasteSource::Html(source),
+        Tidy::On {
+            before: None,
+            open: OpenQuotes::default(),
+        },
+    );
     assert_eq!(
         on[0].text(),
         "He said \u{201C}hi\u{201D} \u{2014} \u{2018}ok\u{2019}"
@@ -990,7 +997,10 @@ fn pasted_rich_text_is_tidied_like_typed_text_and_not_when_it_is_off() {
     assert_eq!(off[0].text(), "He said \"hi\" -- 'ok'");
     let after = blocks(
         PasteSource::Html("<p>\"x\"</p>"),
-        Tidy::On { before: Some('a') },
+        Tidy::On {
+            before: Some('a'),
+            open: OpenQuotes::default(),
+        },
     );
     assert_eq!(after[0].text(), "\u{201D}x\u{201D}");
 }

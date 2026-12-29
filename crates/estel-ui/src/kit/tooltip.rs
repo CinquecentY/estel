@@ -1,0 +1,127 @@
+//! Tooltips: the toolkit's tooltip layer, one per window, drawn in Estel's
+//! look. A tooltip is asked for with the rectangle it belongs to and the
+//! side it shows on; it shows after the toolkit's delay of 500 ms and goes
+//! when the pointer leaves or presses.
+
+use gpui_kit::base::{Placement, TooltipDefaults, TooltipOverlay, TooltipRequest};
+use gpui_kit::{
+    AnyView, App, AppContext, Bounds, Context, Entity, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Render, Role, SharedString, StatefulInteractiveElement, Styled,
+    TestSupportExt, Window, div, point, px, size,
+};
+
+use crate::theme::{ActiveTheme, Token};
+
+/// The look of a tooltip in the design: its padding, corners and type.
+const PADDING_Y: f32 = 6.0;
+const PADDING_X: f32 = 10.0;
+const RADIUS: f32 = 8.0;
+pub const TEXT_SIZE: f32 = 12.0;
+const LINE_HEIGHT: f32 = 1.45;
+
+/// How long the pointer rests before a tooltip shows, in milliseconds.
+pub const DELAY_MS: u64 = 500;
+
+/// The text of one tooltip: pieces in the primary ink, or in the muted ink.
+pub struct TooltipText(Vec<(SharedString, bool)>);
+
+impl TooltipText {
+    /// One piece of text in the primary ink.
+    pub fn plain(text: impl Into<SharedString>) -> Self {
+        Self(vec![(text.into(), false)])
+    }
+
+    /// Pieces of text; those marked true are muted.
+    pub fn pieces(pieces: Vec<(SharedString, bool)>) -> Self {
+        Self(pieces)
+    }
+
+    /// The whole text, as it reads.
+    pub fn text(&self) -> String {
+        self.0.iter().map(|(piece, _)| piece.as_ref()).collect()
+    }
+}
+
+impl Render for TooltipText {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<ActiveTheme>().0;
+        div()
+            .id("tooltip-text")
+            .role(Role::Label)
+            .aria_label(self.text())
+            .flex()
+            .whitespace_nowrap()
+            .test_support()
+            .children(self.0.iter().map(|(piece, muted)| {
+                let token = if *muted {
+                    Token::TextMuted
+                } else {
+                    Token::TextPrimary
+                };
+                div()
+                    .text_color(theme.color(token).rgba())
+                    .child(piece.clone())
+            }))
+    }
+}
+
+/// The tooltip layer of a window, drawn with Estel's tokens and without
+/// motion. It also sets the delay for the whole program.
+pub fn layer(cx: &mut App) -> Entity<TooltipOverlay> {
+    TooltipDefaults::new()
+        .with_show_delay(std::time::Duration::from_millis(DELAY_MS))
+        .with_move_transition(false)
+        .install(cx);
+    cx.new(|_| {
+        TooltipOverlay::new().render_with(|view, _, _, cx| {
+            let theme = cx.global::<ActiveTheme>().0;
+            div()
+                .id("tooltip")
+                .py(px(PADDING_Y))
+                .px(px(PADDING_X))
+                .bg(theme.color(Token::BgOverlay).rgba())
+                .border_1()
+                .border_color(theme.color(Token::BorderOverlay).rgba())
+                .rounded(px(RADIUS))
+                .font_family(crate::UI_FONT)
+                .text_size(px(TEXT_SIZE))
+                .line_height(gpui_kit::relative(LINE_HEIGHT))
+                .child(view)
+                .test_support()
+                .into_any_element()
+        })
+    })
+}
+
+/// A rectangle of the window, for a tooltip to stand next to.
+pub fn rect(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
+    Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
+}
+
+/// Asks `layer` for a tooltip showing `text` on the `side` of `trigger`,
+/// `offset` away from it.
+pub fn show(
+    layer: &Entity<TooltipOverlay>,
+    text: TooltipText,
+    trigger: Bounds<Pixels>,
+    side: Placement,
+    offset: f32,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let view: AnyView = cx.new(|_| text).into();
+    let request = TooltipRequest::new(trigger, move |_, _| view.clone())
+        .with_placement(side)
+        .with_offset(px(offset));
+    layer.update(cx, |layer, cx| layer.request_show(request, window, cx));
+}
+
+/// The pointer left the trigger.
+pub fn leave(layer: &Entity<TooltipOverlay>, window: &mut Window, cx: &mut App) {
+    layer.update(cx, |layer, cx| layer.request_hide(window, cx));
+}
+
+/// The pointer pressed: the tooltip goes at once.
+pub fn dismiss(layer: &Entity<TooltipOverlay>, cx: &mut App) {
+    layer.update(cx, |layer, cx| layer.hide(cx));
+}

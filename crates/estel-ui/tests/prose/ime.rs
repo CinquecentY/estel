@@ -44,7 +44,7 @@ fn composing(page: &Page) -> bool {
 }
 
 fn saved(page: &Page, name: &str) -> String {
-    std::fs::read_to_string(page.folder.path().join(name)).unwrap()
+    page.saved(name).unwrap()
 }
 
 #[test]
@@ -569,4 +569,36 @@ fn the_first_call_of_the_input_method_ends_the_refusal_at_once() {
     assert!(!accepts_text(&mut page));
     with_input(&mut page, |input, cx| input.commit_text("zz", cx));
     assert!(accepts_text(&mut page));
+}
+
+#[test]
+fn no_save_is_made_while_a_composition_is_open_and_one_follows_its_end() {
+    let mut page = open(&files());
+    activate(&mut page);
+    let before = saved(&page, "a.md");
+    with_input(&mut page, |input, cx| {
+        input.commit_text("x", cx);
+        input.compose_text(None, "\u{306b}", Some(1..1), cx);
+    });
+    assert!(composing(&page));
+    let wait = |page: &mut Page, millis: u64| {
+        page.cx
+            .executor()
+            .advance_clock(std::time::Duration::from_millis(millis));
+        page.cx.run_until_parked();
+    };
+    wait(&mut page, 5000);
+    assert_eq!(
+        saved(&page, "a.md"),
+        before,
+        "nothing is written while composing"
+    );
+    with_input(&mut page, |input, cx| input.commit_text("\u{306b}", cx));
+    assert!(!composing(&page));
+    wait(&mut page, 2100);
+    assert!(
+        saved(&page, "a.md").starts_with("x\u{306b}First paragraph here."),
+        "{}",
+        saved(&page, "a.md")
+    );
 }

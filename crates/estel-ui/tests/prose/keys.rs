@@ -251,7 +251,13 @@ fn saving_has_its_key_in_the_window_and_the_editing_keys_only_in_the_page() {
             let ours = found
                 .iter()
                 .any(|binding| binding.action().name() == action);
-            assert_eq!(ours, typed == "ctrl-s", "{typed} outside the page");
+            // Saving and the first stroke of a chord (`Ctrl+K B` toggles
+            // the left dock) work wherever the focus is in the window.
+            assert_eq!(
+                ours,
+                matches!(typed, "ctrl-s" | "ctrl-k"),
+                "{typed} outside the page"
+            );
         }
         let ours_for = |typed: &'static str| -> Vec<String> {
             let stroke = Keystroke::parse(typed).expect("a key");
@@ -264,6 +270,8 @@ fn saving_has_its_key_in_the_window_and_the_editing_keys_only_in_the_page() {
         };
         assert!(ours_for("ctrl-f").is_empty(), "ctrl-f is still unbound");
         // Ctrl+K only waits for the second stroke of a chord.
-        assert_eq!(ours_for("ctrl-k"), ["estel::StartChord"]);
+        let mut chord = ours_for("ctrl-k");
+        chord.dedup();
+        assert_eq!(chord, ["estel::StartChord"]);
     });
 }

@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 
 use super::common::activate;
-use super::page::Page;
+use super::page::{PANE_LEFT, PANE_TOP, Page};
 
 const T: Typography = Typography::STANDARD;
 
@@ -103,8 +103,8 @@ fn the_rows_of_the_scenes_come_in_the_order_of_the_scenes() {
     let page = open(&three_scenes());
     assert_eq!(
         page.rows_text(),
-        "Opening\nThe first scene begins here.\nb\nThe second scene follows it.\n\
-         c\nAnd the third scene ends the page."
+        "Opening\nThe first scene begins here.\n02. b\nThe second scene follows it.\n\
+         03. c\nAnd the third scene ends the page."
     );
 }
 
@@ -119,7 +119,11 @@ fn the_column_is_sixty_six_characters_wide_and_centred_under_the_padding() {
         "{} against {left}",
         rows[0].0
     );
-    assert_eq!(rows[0].1, 40.0, "the first row starts at the padding");
+    // A page of the whole story starts with the story's opening, at the
+    // padding, and the first row is below it.
+    let openings = page.openings();
+    assert_eq!(openings[0].0, 40.0, "the opening starts at the padding");
+    assert!(rows[0].1 > openings[0].0 + openings[0].1);
 }
 
 #[test]
@@ -150,8 +154,16 @@ fn the_editor_node_names_the_folder_and_holds_the_visible_rows() {
         let bounds = editor.bounds();
         assert_eq!(f32::from(bounds.size.width), WINDOW_WIDTH);
         assert_eq!(f32::from(bounds.size.height), WINDOW_HEIGHT);
-        assert_eq!(f32::from(bounds.origin.x), 0.0);
-        assert_eq!(f32::from(bounds.origin.y), 0.0);
+        assert_eq!(
+            f32::from(bounds.origin.x),
+            PANE_LEFT,
+            "the page is right of the rail and the dock"
+        );
+        assert_eq!(
+            f32::from(bounds.origin.y),
+            PANE_TOP,
+            "the page is under the title bar"
+        );
     });
 }
 
@@ -192,7 +204,7 @@ fn a_screen_reader_finds_one_run_for_every_visible_row() {
         .into_owned();
     assert!(tree.contains("\"role\": \"MultilineTextInput\""));
     assert!(tree.contains(&format!("\"label\": \"{folder}\"")));
-    assert!(tree.contains("\"value\": \"Opening\\nThe first scene begins here.\\nb\\n"));
+    assert!(tree.contains("\"value\": \"Opening\\nThe first scene begins here.\\n02. b\\n"));
     let rows = page.rows();
     assert_eq!(runs.len(), rows.len(), "one run to a row");
     for (run, row) in runs.iter().zip(&rows) {
@@ -340,7 +352,8 @@ fn the_style_action_changes_the_rows_and_back() {
 #[test]
 fn a_resize_keeps_the_place_the_writer_was_reading() {
     let mut page = open(&tall_scenes(4));
-    wheel(&mut page, -3_000.0);
+    let opening = below_the_opening(&page);
+    wheel(&mut page, -3_000.0 - opening);
     let anchor = |page: &Page| {
         page.view.read_with(&page.cx, |window, cx| {
             window.prose().read(cx).page().anchor()
@@ -453,10 +466,10 @@ fn typing_keeps_the_ring_and_a_return_to_the_window_brings_none() {
 }
 
 #[test]
-fn a_folder_without_scenes_has_no_page() {
-    let folder = tempfile::tempdir().expect("a temporary folder");
+fn a_project_without_scenes_has_no_page() {
+    let folder = super::page::project_of(&[]);
     let (session, _) =
-        estel_workspace::WorkspaceSession::open_folder(folder.path()).expect("a folder");
+        estel_workspace::WorkspaceSession::open_project(folder.path()).expect("a project");
     let mut page = Page::with_session(
         folder,
         session,
@@ -637,10 +650,9 @@ fn the_scan_for_numbers_written_in_place_sees_what_it_should() {
 async fn the_driver_free_window_still_works_with_the_test_platform(cx: &mut TestAppContext) {
     // The plain test platform has no text system; a window with a page in it
     // must still open and take a frame.
-    let folder = tempfile::tempdir().expect("a temporary folder");
-    std::fs::write(folder.path().join("a.md"), "Words.\n").expect("a file");
+    let folder = super::page::project_of(&[("a.md".into(), "Words.\n".into())]);
     let (session, _) =
-        estel_workspace::WorkspaceSession::open_folder(folder.path()).expect("a folder");
+        estel_workspace::WorkspaceSession::open_project(folder.path()).expect("a project");
     cx.update(estel_ui::prepare_app);
     let (handle, _) = cx
         .update(|cx| estel_ui::open_main_window(cx, ThemeName::SlateDark, session))
@@ -764,10 +776,13 @@ fn each_scene_after_the_first_starts_with_its_own_title() {
     let page = open(&files);
     let rows = page.rows();
     let texts: Vec<&str> = rows.iter().map(|row| row.3.as_str()).collect();
-    assert_eq!(texts[..5], ["One.", "Chapter Two", "Two.", "c", "Three."]);
+    assert_eq!(
+        texts[..5],
+        ["One.", "02. Chapter Two", "Two.", "03. c", "Three."]
+    );
     assert_eq!(texts.len(), 7, "one row for the long title, not several");
     assert!(texts[5].ends_with('\u{2026}'), "{:?}", texts[5]);
-    assert!(texts[5].starts_with("A very long title"));
+    assert!(texts[5].starts_with("04. A very long title"));
     assert_eq!(texts[6], "Four.");
 }
 
@@ -879,6 +894,12 @@ fn the_editor_value_and_the_screen_reader_runs_hold_the_writers_characters() {
     assert_eq!(tree.matches("\"role\": \"TextRun\"").count(), 1);
 }
 
+/// How far the story's opening at the top of the page puts the first row
+/// down.
+fn below_the_opening(page: &Page) -> f32 {
+    page.rows()[0].1 - T.pane_padding
+}
+
 /// The first row of the last frame that is at least partly on the screen.
 fn first_shown(page: &Page) -> RowGeometry {
     page.view.read_with(&page.cx, |window, cx| {
@@ -896,7 +917,8 @@ fn first_shown(page: &Page) -> RowGeometry {
 /// Scrolls a little at a time until the first row on the screen is a row of
 /// text with a good part of it above the edge, and gives that row.
 fn scroll_to_a_row_partly_above_the_edge(page: &mut Page) -> RowGeometry {
-    wheel(page, -3_000.0);
+    let opening = below_the_opening(page);
+    wheel(page, -3_000.0 - opening);
     for _ in 0..200 {
         let row = first_shown(page);
         if row.block.is_some() && row.range.start > 0 && row.y < -8.0 && row.y + row.height > 8.0 {
@@ -1114,5 +1136,87 @@ fn a_scroll_and_a_resize_before_the_next_frame_keep_the_row_scrolled_to() {
         "{} and {}",
         shown.y,
         expected.y
+    );
+}
+
+/// Drags the left dock's edge, which is `width` from the rail, to make the
+/// dock `to` wide.
+fn drag_dock(page: &mut Page, width: f32, to: f32) {
+    let rail = estel_workspace::shell::RAIL;
+    page.with_window(|window, cx| {
+        window.drag(
+            gpui_kit::point(gpui_kit::px(rail + width), gpui_kit::px(300.0)),
+            gpui_kit::point(gpui_kit::px(rail + to), gpui_kit::px(300.0)),
+            cx,
+        );
+    });
+    page.frame();
+}
+
+#[test]
+fn dragging_the_dock_rewraps_the_page_and_keeps_the_caret_and_its_line_in_place() {
+    let mut page = open(&varied_scenes(4));
+    // A window 1000 px wide: with the dock at 380 the page is narrower than
+    // its column, with the dock at 180 it is not.
+    page.resize(960.0, 700.0);
+    page.cx
+        .dispatch_action(page.handle, estel_ui::ToggleLeftDock);
+    page.frame();
+    let anchor = scroll_to_a_row_partly_above_the_edge(&mut page);
+    let (scene, block, at) = (anchor.scene, anchor.block.unwrap(), anchor.range.start);
+    // The caret goes to the start of the first row on the screen.
+    page.with_window(|window, cx| {
+        window.click_at(
+            "prose-editor",
+            gpui_kit::point(gpui_kit::px(anchor.x + 1.0), gpui_kit::px(1.0)),
+            cx,
+        );
+    });
+    page.frame();
+    let selection = |page: &Page| {
+        page.view
+            .read_with(&page.cx, |window, cx| window.prose().read(cx).selection())
+    };
+    let caret = selection(&page).expect("a caret");
+    assert!(
+        caret.head.byte >= at && caret.head.byte <= at + 2,
+        "the caret is at the start of the row: {} against {at}",
+        caret.head.byte
+    );
+    let rows_at =
+        |page: &Page| -> Vec<String> { page.rows().into_iter().map(|row| row.3).collect() };
+    drag_dock(&mut page, 244.0, 180.0);
+    let narrow_dock = rows_at(&page);
+    let line = row_holding(&page, scene, block, at);
+    for (from, to) in [(180.0, 380.0), (380.0, 180.0)] {
+        drag_dock(&mut page, from, to);
+        let width = page.view.read_with(&page.cx, |window, _| {
+            window.layout().left_dock.unwrap().width
+        });
+        assert_eq!(width, to);
+        if to == 380.0 {
+            assert_ne!(
+                rows_at(&page),
+                narrow_dock,
+                "a wider dock wraps the page anew"
+            );
+        }
+        assert_eq!(
+            selection(&page),
+            Some(caret),
+            "the caret keeps its place in the text"
+        );
+        let now = row_holding(&page, scene, block, at);
+        assert!(
+            (now.y - line.y).abs() < 0.5,
+            "the caret's line was {} from the top and is {} with the dock at {to}",
+            line.y,
+            now.y
+        );
+    }
+    assert_eq!(
+        rows_at(&page),
+        narrow_dock,
+        "back at 180 the rows are as they were"
     );
 }

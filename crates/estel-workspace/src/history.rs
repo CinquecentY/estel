@@ -59,6 +59,9 @@ pub struct EditTransaction {
     pub status: Status,
     pub doc: DocId,
     pub ops: Vec<Change>,
+    /// Where each operation's edit began, as an offset into its change's
+    /// text, when that is known; the same place for the operation taken back.
+    pub places: Vec<Option<usize>>,
     pub selection_before: DocSelection,
     pub selection_after: DocSelection,
     pub size: usize,
@@ -103,6 +106,13 @@ pub struct Step {
     /// The step is closed once it holds this edit (a typed space after a
     /// word; the end of a composition).
     pub closes: bool,
+}
+
+/// Where the edit of `change`, made from `before` and leaving `after`,
+/// began: the selection before an edit and the one after it never stand
+/// before that place.
+pub fn edit_place(change: &Change, before: DocSelection, after: DocSelection) -> Option<usize> {
+    change.place_of(&[before.anchor, before.head, after.anchor, after.head])
 }
 
 #[derive(Debug)]
@@ -170,6 +180,7 @@ impl EditHistory {
                 at: now,
                 status: Status::Applied,
                 doc: step.doc,
+                places: vec![edit_place(&step.change, step.before, step.after)],
                 ops: vec![step.change],
                 selection_before: step.before,
                 selection_after: step.after,
@@ -202,8 +213,17 @@ impl EditHistory {
         if !can_join {
             return false;
         }
+        let place = edit_place(&step.change, step.before, step.after);
         match last.ops.last_mut() {
             Some(op) if op.is_followed_by(&step.change) => {
+                // A run of keystrokes in one block begins at the earliest of
+                // their places.
+                if let Some(last_place) = last.places.last_mut() {
+                    *last_place = match (*last_place, place) {
+                        (Some(a), Some(b)) => Some(a.min(b)),
+                        _ => None,
+                    };
+                }
                 let merged = std::mem::replace(
                     op,
                     Change {
@@ -215,7 +235,10 @@ impl EditHistory {
                 .then(step.change.clone());
                 *op = merged;
             }
-            _ => last.ops.push(step.change.clone()),
+            _ => {
+                last.ops.push(step.change.clone());
+                last.places.push(place);
+            }
         }
         last.selection_after = step.after;
         last.at = now;

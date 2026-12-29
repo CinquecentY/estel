@@ -11,7 +11,7 @@ path = "src/main.rs"
 
 [features]
 # Lets a test run drive the real window. Never on by default, never in a release.
-driver = ["gpui-kit/driver"]
+driver = ["gpui-kit/driver", "estel-workspace/driver"]
 
 [dependencies]
 estel-assets = { path = "../estel-assets" }
@@ -24,5 +24,9 @@ gpui-kit = { workspace = true }
 gpui-kit = { workspace = true, features = ["x11"] }
 
 [dev-dependencies]
+estel-workspace = { path = "../estel-workspace", features = ["driver"] }
 tempfile = "3"
 gpui-kit = { workspace = true, features = ["test-support"] }
+
+[build-dependencies]
+embed-resource = "=3.0.12"
