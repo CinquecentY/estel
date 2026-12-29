@@ -339,11 +339,24 @@ fn markdown_files(root: &Path) -> Vec<String> {
 fn unlisted_line(root: &Path, file: &Path) -> String {
     format!(
         "{} is in no chapter or arc of the reading order and was left as it is",
-        file.strip_prefix(root)
-            .unwrap_or(file)
-            .to_string_lossy()
-            .replace('\\', "/")
+        inside(root, file)
     )
+}
+
+/// The line for a listed scene whose file is not there.
+fn gone_line(root: &Path, file: &Path) -> String {
+    format!(
+        "{} is listed in the reading order but is not there; it stays listed",
+        inside(root, file)
+    )
+}
+
+/// `file` by its path inside the project at `root`, with forward slashes.
+fn inside(root: &Path, file: &Path) -> String {
+    file.strip_prefix(root)
+        .unwrap_or(file)
+        .to_string_lossy()
+        .replace('\\', "/")
 }
 
 /// Lists the untracked scene files and gives every scene an id of its own.
@@ -488,8 +501,11 @@ fn listed_scenes(
             continue;
         }
         let missing = match reach(root, &path) {
-            Reach::Inside => !std::fs::metadata(&path).is_ok_and(|meta| meta.is_file()),
-            Reach::Missing => true,
+            Reach::Inside if std::fs::metadata(&path).is_ok_and(|meta| meta.is_file()) => false,
+            Reach::Inside | Reach::Missing => {
+                crate::log::line(root, &gone_line(root, &path));
+                true
+            }
             Reach::Outside => {
                 eprintln!(
                     "estel: {} is reached through a link and is neither read nor written",

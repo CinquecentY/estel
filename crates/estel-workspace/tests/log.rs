@@ -1,6 +1,6 @@
 //! What the program's log file is told while a project opens and works:
-//! one line each, by the project's folder, a fixed reason and paths, and
-//! never a word of a story or a title.
+//! one line each, by the project's folder, holding a fixed reason and paths
+//! inside the project, and nothing read from inside a file.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -96,6 +96,70 @@ fn an_open_logs_the_unlisted_file_and_the_skipped_scene_by_path_and_reason() {
         "{lines:?}"
     );
     assert_eq!(lines.len(), 2, "{lines:?}");
+    kept_out(&lines);
+    session.release();
+}
+
+#[test]
+fn a_logged_scene_gives_its_path_and_nothing_read_from_its_file() {
+    logs();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    write(
+        &root,
+        ".story/manifest.yaml",
+        "title: Log\nmanuscript: []\n",
+    );
+    let path = "manuscript/stray.md";
+    for secret in SECRETS {
+        assert!(!path.contains(secret));
+    }
+    write(
+        &root,
+        path,
+        "---\ntitle: Moonlit Secret\n---\n\nHidden words.\n",
+    );
+    let (mut session, _) = WorkspaceSession::open_project(&root).unwrap();
+    let lines = lines_of(&root);
+    assert_eq!(
+        lines,
+        ["manuscript/stray.md is in no chapter or arc of the reading order and was left as it is"]
+    );
+    kept_out(&lines);
+    session.release();
+}
+
+#[test]
+fn a_listed_scene_whose_file_is_gone_is_logged_by_path() {
+    logs();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    write(
+        &root,
+        ".story/manifest.yaml",
+        "title: Log
+manuscript:
+  - id: ch_1
+    label: Chapter
+    title: Moonlit Secret
+    folder: manuscript/One
+    children:
+      - { id: s1, path: manuscript/One/a.md }
+      - { id: s2, path: manuscript/One/gone.md }
+",
+    );
+    write(
+        &root,
+        "manuscript/One/a.md",
+        "---\nid: s1\ntitle: Moonlit Secret\n---\n\nHidden words.\n",
+    );
+    let (mut session, skipped) = WorkspaceSession::open_project(&root).unwrap();
+    assert!(skipped.is_empty());
+    let lines = lines_of(&root);
+    assert_eq!(
+        lines,
+        ["manuscript/One/gone.md is listed in the reading order but is not there; it stays listed"]
+    );
     kept_out(&lines);
     session.release();
 }
