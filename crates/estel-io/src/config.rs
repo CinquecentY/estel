@@ -1,5 +1,6 @@
 //! `config.yaml`, the settings that belong to the program rather than to a
-//! project: for now the size and place of the window.
+//! project: the size and place of the window, and where the last new
+//! project was made.
 //!
 //! Every key Estel does not know is kept. A file that cannot be read is never
 //! written over, because a later version may keep the writer's settings in it.
@@ -32,6 +33,9 @@ pub fn system_folder() -> Option<PathBuf> {
 pub struct GlobalConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<WindowPlace>,
+    /// The folder the last new project was made in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_parent_folder: Option<PathBuf>,
     #[serde(flatten)]
     pub extra: Extra,
 }

@@ -11,6 +11,8 @@ pub mod lock;
 pub mod manifest;
 pub mod paths;
 pub mod project;
+pub mod recent;
+pub mod scaffold;
 pub mod session_file;
 pub mod templates;
 pub mod text;
