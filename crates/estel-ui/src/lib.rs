@@ -470,7 +470,7 @@ impl MainWindow {
     /// left dock when it is open, then each pane's tab strip and page (an
     /// empty pane is one stop), then the toast. Each is the area that holds
     /// the focus and what takes it.
-    pub(crate) fn regions(&self, cx: &App) -> Vec<(FocusHandle, FocusHandle)> {
+    fn regions(&self, cx: &App) -> Vec<(FocusHandle, FocusHandle)> {
         let both = |focus: &FocusHandle| (focus.clone(), focus.clone());
         let mut regions = Vec::new();
         if self.has_project(cx) {

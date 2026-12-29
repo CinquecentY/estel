@@ -334,7 +334,6 @@ fn markdown_files(root: &Path) -> Vec<String> {
     files
 }
 
-/// Lists the untracked scene files and gives every scene an id of its own.
 /// The line for a file no chapter or arc lists, by its path inside the
 /// project at `root`.
 fn unlisted_line(root: &Path, file: &Path) -> String {
@@ -347,6 +346,7 @@ fn unlisted_line(root: &Path, file: &Path) -> String {
     )
 }
 
+/// Lists the untracked scene files and gives every scene an id of its own.
 fn startup_pass(root: &Path, manifest: &mut Manifest) -> Pass {
     let mut pass = Pass::default();
     let on_disk = markdown_files(root);

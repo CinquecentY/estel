@@ -2,8 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-/// Makes the system refuse to replace `file` until the guard drops; `None`
-/// where it would not (Unix as root).
+/// Puts the permissions of a path back when dropped.
 pub struct Restore(PathBuf, std::fs::Permissions);
 
 impl Drop for Restore {
@@ -12,6 +11,8 @@ impl Drop for Restore {
     }
 }
 
+/// Makes the system refuse to replace `file` until the guard drops; `None`
+/// where it would not (Unix as root).
 pub fn refuse_writes(file: &Path) -> Option<Restore> {
     #[cfg(windows)]
     {

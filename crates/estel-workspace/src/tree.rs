@@ -440,8 +440,6 @@ fn has_scene(items: &[Item], label: &impl Fn(&Scope) -> Option<String>) -> bool 
     })
 }
 
-/// Adds to `holders` every container among `items` that holds a row
-/// matching `query` below it; true when one of `items` matches or holds one.
 /// The containers holding a row whose label holds `query`; none for an
 /// empty one.
 fn holders_of(
@@ -457,6 +455,8 @@ fn holders_of(
     holders.into_iter().collect()
 }
 
+/// Adds to `holders` every container among `items` that holds a row
+/// matching `query` below it; true when one of `items` matches or holds one.
 fn holding(
     items: &[Item],
     query: &str,
