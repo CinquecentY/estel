@@ -328,6 +328,36 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_window_too_tall_only_shrinks_its_height_and_keeps_its_x() {
+        let saved = place(100.0, 100.0, 1200.0, 1800.0);
+        let rect = place_on(Some(&saved), &[SCREEN], SCREEN);
+        assert_eq!(
+            (rect.x, rect.y, rect.width, rect.height),
+            (100.0, 0.0, 1200.0, 1040.0)
+        );
+    }
+
+    #[test]
+    fn a_second_display_left_of_the_primary_keeps_its_places() {
+        let left = Rect {
+            x: -1920.0,
+            y: 0.0,
+            width: 1920.0,
+            height: 1080.0,
+        };
+        let saved = place(-1500.0, 100.0, 1200.0, 800.0);
+        let rect = place_on(Some(&saved), &[SCREEN, left], SCREEN);
+        assert_eq!(
+            (rect.x, rect.y, rect.width, rect.height),
+            (-1500.0, 100.0, 1200.0, 800.0)
+        );
+        // Half off its left edge, it moves inside that display.
+        let saved = place(-2300.0, 100.0, 1200.0, 800.0);
+        let rect = place_on(Some(&saved), &[SCREEN, left], SCREEN);
+        assert_eq!((rect.x, rect.y), (-1920.0, 100.0));
+    }
+
+    #[test]
     fn a_saved_window_as_large_as_its_display_keeps_its_size() {
         let saved = place(0.0, 0.0, 1920.0, 1040.0);
         let rect = place_on(Some(&saved), &[SCREEN], SCREEN);
