@@ -1,12 +1,15 @@
 //! The keyboard focus ring: 2 px of the accent, 1 px outside the control,
 //! drawn over it without taking any room, so nothing moves when it shows.
 
+#[cfg(any(test, feature = "driver"))]
 use std::cell::RefCell;
 
 use gpui_kit::{
-    AnyElement, Global, Hsla, InteractiveElement, IntoElement, ParentElement, Rgba, Styled,
-    TestSupportExt, canvas, div, px,
+    AnyElement, InteractiveElement, IntoElement, ParentElement, Rgba, Styled, TestSupportExt, div,
+    px,
 };
+#[cfg(any(test, feature = "driver"))]
+use gpui_kit::{Global, Hsla, canvas};
 
 /// The ring's width and how far outside the control it stands.
 pub const WIDTH: f32 = 2.0;
@@ -32,24 +35,27 @@ pub fn outside(colour: Rgba, radius: f32) -> AnyElement {
 /// find as `focus-ring`; its colour goes into [`SeenRing`] when a test has
 /// set that up. Only one control has the focus, so only one shows.
 pub fn found(colour: Rgba, radius: f32) -> AnyElement {
-    div()
+    let layer = div()
         .id("focus-ring")
         .absolute()
         .top_0()
         .left_0()
-        .size_full()
-        .child(
-            canvas(
-                move |_, _, cx| {
-                    if let Some(seen) = cx.try_global::<SeenRing>() {
-                        *seen.0.borrow_mut() = Some(Hsla::from(colour));
-                    }
-                },
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .size_0(),
+        .size_full();
+    // Test and driver builds record the colour the ring is drawn in.
+    #[cfg(any(test, feature = "driver"))]
+    let layer = layer.child(
+        canvas(
+            move |_, _, cx| {
+                if let Some(seen) = cx.try_global::<SeenRing>() {
+                    *seen.0.borrow_mut() = Some(Hsla::from(colour));
+                }
+            },
+            |_, _, _, _| {},
         )
+        .absolute()
+        .size_0(),
+    );
+    layer
         .child(outside(colour, radius))
         .test_support()
         .into_any_element()
@@ -57,7 +63,9 @@ pub fn found(colour: Rgba, radius: f32) -> AnyElement {
 
 /// The colour [`found`] last drew its ring in. Kept only while a test has
 /// set this up.
+#[cfg(any(test, feature = "driver"))]
 #[derive(Default)]
 pub struct SeenRing(pub RefCell<Option<Hsla>>);
 
+#[cfg(any(test, feature = "driver"))]
 impl Global for SeenRing {}

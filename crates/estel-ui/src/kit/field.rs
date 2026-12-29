@@ -3,14 +3,17 @@
 //! style but its text in the ink of the element round it, so the field comes
 //! with the element that carries that ink.
 
+#[cfg(any(test, feature = "driver"))]
 use std::cell::RefCell;
+#[cfg(any(test, feature = "driver"))]
 use std::collections::HashMap;
 
 use gpui_kit::base::input::{Input, InputEditorStyle, InputState};
 use gpui_kit::{
-    AnyElement, App, Entity, Global, Hsla, IntoElement, ParentElement, Styled, TestSupportExt,
-    canvas, div, prelude::*,
+    AnyElement, App, Entity, IntoElement, ParentElement, Styled, TestSupportExt, div, prelude::*,
 };
+#[cfg(any(test, feature = "driver"))]
+use gpui_kit::{Global, Hsla, canvas};
 
 use crate::theme::{Theme, Token};
 
@@ -39,24 +42,22 @@ pub fn field(
     let style = style(theme);
     let ink = style.foreground;
     state.update(cx, |state, _| state.set_editor_style(style));
-    div()
-        .id(id)
-        .relative()
-        .flex_1()
-        .min_w_0()
-        .text_color(ink)
-        .child(
-            canvas(
-                move |_, window, cx| {
-                    if let Some(seen) = cx.try_global::<SeenInks>() {
-                        seen.0.borrow_mut().insert(id, window.text_style().color);
-                    }
-                },
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .size_0(),
+    let field = div().id(id).relative().flex_1().min_w_0().text_color(ink);
+    // Test and driver builds record the ink the text is laid out in.
+    #[cfg(any(test, feature = "driver"))]
+    let field = field.child(
+        canvas(
+            move |_, window, cx| {
+                if let Some(seen) = cx.try_global::<SeenInks>() {
+                    seen.0.borrow_mut().insert(id, window.text_style().color);
+                }
+            },
+            |_, _, _, _| {},
         )
+        .absolute()
+        .size_0(),
+    );
+    field
         .child(Input::new(state))
         .test_support()
         .into_any_element()
@@ -64,9 +65,11 @@ pub fn field(
 
 /// The ink each field's text was last laid out in, by the id of the element
 /// that carries it. Kept only while a test has set this up.
+#[cfg(any(test, feature = "driver"))]
 #[derive(Default)]
 pub struct SeenInks(pub RefCell<HashMap<&'static str, Hsla>>);
 
+#[cfg(any(test, feature = "driver"))]
 impl Global for SeenInks {}
 
 #[cfg(test)]

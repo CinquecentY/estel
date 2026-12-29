@@ -1056,6 +1056,7 @@ async fn every_bar_on_screen_follows_any_change_of_any_scene_of_its_container(
 }
 
 /// The ink the text of the field carried by `id` was last laid out in.
+#[cfg(feature = "driver")]
 fn seen_ink(cx: &mut TestAppContext, win: &Win, id: &'static str) -> Option<Hsla> {
     draw(cx, win);
     cx.update(|cx| {
@@ -1067,6 +1068,7 @@ fn seen_ink(cx: &mut TestAppContext, win: &Win, id: &'static str) -> Option<Hsla
     })
 }
 
+#[cfg(feature = "driver")]
 #[gpui_kit::test]
 async fn every_text_field_draws_its_text_in_the_primary_ink_in_every_theme(
     cx: &mut TestAppContext,

@@ -5,13 +5,19 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+#[cfg(feature = "driver")]
 use estel_ui::kit::field::SeenInks;
+#[cfg(feature = "driver")]
 use estel_ui::kit::ring::SeenRing;
-use estel_ui::theme::{Theme, ThemeName, Token};
+use estel_ui::theme::ThemeName;
+#[cfg(feature = "driver")]
+use estel_ui::theme::{Theme, Token};
 use estel_ui::{ConfigFile, MainWindow, open_main_window, open_main_window_keeping_place};
 use estel_workspace::WorkspaceSession;
+#[cfg(feature = "driver")]
+use gpui_kit::Hsla;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{AnyWindowHandle, AppContext, Entity, Hsla, TestAppContext, VisualTestContext};
+use gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext, VisualTestContext};
 
 struct Win {
     handle: AnyWindowHandle,
@@ -62,6 +68,7 @@ async fn open_with(
     places: Option<&Places>,
 ) -> Win {
     cx.update(estel_ui::prepare_app);
+    #[cfg(feature = "driver")]
     cx.update(|cx| cx.set_global(SeenInks::default()));
     let (handle, view) = match places {
         Some(places) => {
@@ -197,6 +204,7 @@ fn listing(root: &Path) -> BTreeMap<String, (Option<Vec<u8>>, std::time::SystemT
     out
 }
 
+#[cfg(feature = "driver")]
 fn colour(token: Token) -> Hsla {
     Hsla::from(Theme::new(ThemeName::SlateDark).color(token).rgba())
 }
@@ -336,14 +344,17 @@ async fn ctrl_n_opens_the_dialog_with_the_name_focused_and_no_place_without_one_
             .read_with(cx, |main, _| main.new_project_dialog().is_some())
     );
     // The text is drawn in the theme's ink through the one field helper.
-    let ink = cx.update(|cx| {
-        cx.global::<SeenInks>()
-            .0
-            .borrow()
-            .get("new-project-name-text")
-            .copied()
-    });
-    assert_eq!(ink, Some(colour(Token::TextPrimary)));
+    #[cfg(feature = "driver")]
+    {
+        let ink = cx.update(|cx| {
+            cx.global::<SeenInks>()
+                .0
+                .borrow()
+                .get("new-project-name-text")
+                .copied()
+        });
+        assert_eq!(ink, Some(colour(Token::TextPrimary)));
+    }
 }
 
 #[gpui_kit::test]
@@ -996,6 +1007,7 @@ async fn a_click_on_create_that_cannot_create_leaves_the_name_field_its_focus(
 }
 
 /// Whether a ring is drawn round `row`, in the theme's focus colour.
+#[cfg(feature = "driver")]
 fn ring_round(cx: &mut TestAppContext, win: &Win, row: &'static str) -> bool {
     cx.update(|cx| *cx.global::<SeenRing>().0.borrow_mut() = None);
     let found = with(cx, win, |window, _| {
@@ -1006,6 +1018,7 @@ fn ring_round(cx: &mut TestAppContext, win: &Win, row: &'static str) -> bool {
     found == Some(true) && seen == Some(colour(Token::AccentPrimary))
 }
 
+#[cfg(feature = "driver")]
 #[gpui_kit::test]
 async fn the_rows_show_the_focus_ring_after_a_key_and_not_after_a_click(cx: &mut TestAppContext) {
     let places = Places::new().with_last_place();
