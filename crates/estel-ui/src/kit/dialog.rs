@@ -135,6 +135,7 @@ impl<T: Styled + StatefulInteractiveElement + Sized> ButtonStyle for T {}
 pub struct DialogFocus {
     pub host: FocusHandle,
     pub cancel: FocusHandle,
+    pub middle: FocusHandle,
     pub primary: FocusHandle,
 }
 
@@ -143,17 +144,21 @@ impl DialogFocus {
         Self {
             host: cx.focus_handle(),
             cancel: cx.focus_handle().tab_stop(true),
+            middle: cx.focus_handle().tab_stop(true),
             primary: cx.focus_handle().tab_stop(true),
         }
     }
 }
 
-/// A dialog with a heading, a sentence, Cancel and one primary button.
+/// A dialog with a heading, a sentence, Cancel, perhaps a second button,
+/// and one primary button.
 #[derive(IntoElement)]
 pub struct AlertDialog {
     pub title: SharedString,
     pub body: SharedString,
     pub cancel_label: SharedString,
+    /// A button between Cancel and the primary one, and what it does.
+    pub middle: Option<(SharedString, Press)>,
     pub primary_label: SharedString,
     pub focus: DialogFocus,
     /// Where the backdrop starts: below the title bar.
@@ -180,6 +185,19 @@ impl RenderOnce for AlertDialog {
         let (primary, enter_primary) = (self.on_primary.clone(), self.on_primary.clone());
         let enter_cancel = self.on_cancel.clone();
         let cancel_focus = self.focus.cancel.clone();
+        let middle_focus = self.focus.middle.clone();
+        let enter_middle = self.middle.as_ref().map(|(_, press)| press.clone());
+        let middle = self.middle.clone().map(|(label, press)| {
+            button(
+                "dialog-middle",
+                label,
+                ButtonKind::Secondary,
+                &self.focus.middle,
+                &theme,
+                window,
+                press,
+            )
+        });
         let surface = div()
             .id("dialog")
             .w(px(WIDTH))
@@ -230,6 +248,7 @@ impl RenderOnce for AlertDialog {
                         window,
                         cancel,
                     ))
+                    .children(middle)
                     .child(button(
                         "dialog-primary",
                         self.primary_label.clone(),
@@ -255,6 +274,11 @@ impl RenderOnce for AlertDialog {
             .on_ok(move |_, window, cx| {
                 if cancel_focus.is_focused(window) {
                     enter_cancel(window, cx);
+                } else if let Some(middle) = enter_middle
+                    .as_ref()
+                    .filter(|_| middle_focus.is_focused(window))
+                {
+                    middle(window, cx);
                 } else {
                     enter_primary(window, cx);
                 }

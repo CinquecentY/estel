@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
-use crate::fs::{FileError, Reach, make_folder, reach, write_new};
+use crate::fs::{FileError, Reach, reach, write_new};
 use crate::manifest::Manifest;
 use crate::project::{MANUSCRIPT_DIR, STORY_DIR};
 use crate::templates::{starter_templates, to_yaml};
@@ -119,7 +119,9 @@ fn build(
     stop(Step::ProjectFolder).map_err(failed(root))?;
     match folder_state(root) {
         FolderState::Free => {
-            make_folder(root)?;
+            // Only the project's own folder is made: a place that is gone
+            // is not made again.
+            std::fs::create_dir(root).map_err(failed(root))?;
             made.push(Made::Folder(root.to_path_buf()));
         }
         FolderState::Empty => {}

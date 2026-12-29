@@ -28,6 +28,11 @@ pub fn system_folder() -> Option<PathBuf> {
     directories::ProjectDirs::from("", "", "Estel").map(|dirs| dirs.config_dir().to_path_buf())
 }
 
+/// The system's Documents folder, when it has one.
+pub fn documents_folder() -> Option<PathBuf> {
+    directories::UserDirs::new().and_then(|dirs| dirs.document_dir().map(Path::to_path_buf))
+}
+
 /// What `config.yaml` holds.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct GlobalConfig {

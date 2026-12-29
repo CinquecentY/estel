@@ -7,10 +7,9 @@ use std::time::Instant;
 
 use estel_core::edit::{Change, Edit};
 use estel_core::{BlockKind, SceneDoc};
-use estel_io::fs::new_temp_folder;
 use estel_io::lock::ProjectLock;
+use estel_io::project::OpenError;
 use estel_io::project::SessionRead;
-use estel_io::project::{OpenError, write_plain_project};
 use estel_io::session_file::{Caret, LeftDock, Scroll, WorkspaceFile};
 use std::collections::HashMap;
 
@@ -18,7 +17,6 @@ use crate::outline::{Outline, Scope};
 use crate::tabs::{TabId, Workspace};
 
 use crate::shell::{ShellState, clamp_left_width};
-use estel_io::text::normalize;
 use gpui_kit::{Context, EntityId, EventEmitter};
 
 use crate::document_store::{DocId, DocumentStore, SkippedFile, StoreError};
@@ -213,25 +211,6 @@ impl WorkspaceSession {
             },
             skipped,
         ))
-    }
-
-    /// Copies the bundled sample scenes as a small project into a new folder
-    /// under the system's temporary folder and opens it. Returns the folder
-    /// too. Each start gets a folder of its own.
-    pub fn open_sample() -> Result<(Self, PathBuf, Vec<SkippedFile>), OpenError> {
-        let unwritable = |error: estel_io::fs::FileError| OpenError::Unwritable {
-            path: std::env::temp_dir(),
-            source: std::io::Error::other(error.to_string()),
-        };
-        let folder = new_temp_folder("estel-sample-").map_err(unwritable)?;
-        let files: Vec<(&str, String)> = estel_assets::SAMPLE_SCENES
-            .iter()
-            .map(|(name, text)| (*name, normalize(text).into_owned()))
-            .collect();
-        let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
-        write_plain_project(&folder, "Sample", &files).map_err(unwritable)?;
-        let (session, skipped) = Self::open_project(&folder)?;
-        Ok((session, folder, skipped))
     }
 
     pub fn store(&self) -> &DocumentStore {

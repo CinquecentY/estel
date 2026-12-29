@@ -6,9 +6,9 @@ use crate::prose::nav::Step;
 use crate::{
     CollapseMarker, CopySelection, CutSelection, DeleteBackward, DeleteForward, DeleteWordBackward,
     DeleteWordForward, FocusNextRegion, FocusPreviousRegion, IndentItem, InsertNewline,
-    InsertSoftBreak, MoveCaret, OpenContextMenu, OutdentItem, Paste, PasteAsPlainText, Redo,
-    SaveAll, SelectAll, StartChord, ToggleBold, ToggleItalic, ToggleLeftDock, ToggleMarkerNotes,
-    ToggleStrike, Undo,
+    InsertSoftBreak, MoveCaret, NewProject, OpenContextMenu, OpenProjectFolder, OutdentItem, Paste,
+    PasteAsPlainText, Redo, SaveAll, SelectAll, StartChord, ToggleBold, ToggleItalic,
+    ToggleLeftDock, ToggleMarkerNotes, ToggleStrike, Undo,
 };
 use crate::{EDITOR_CONTEXT, WINDOW_CONTEXT, shell};
 
@@ -102,6 +102,8 @@ pub(crate) fn bind_edit_keys(cx: &mut App) {
         editor("ctrl-k", StartChord),
         editor("ctrl-k m", ToggleMarkerNotes),
         KeyBinding::new("ctrl-s", SaveAll, Some(WINDOW_CONTEXT)),
+        KeyBinding::new("ctrl-n", NewProject, Some(WINDOW_CONTEXT)),
+        KeyBinding::new("ctrl-o", OpenProjectFolder, Some(WINDOW_CONTEXT)),
         // The shell's keys work wherever the focus is in the window.
         KeyBinding::new("ctrl-k", StartChord, Some(WINDOW_CONTEXT)),
         KeyBinding::new("ctrl-k b", ToggleLeftDock, Some(WINDOW_CONTEXT)),

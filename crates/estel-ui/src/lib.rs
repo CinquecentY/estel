@@ -6,9 +6,12 @@ extern crate gpui_kit as gpui;
 mod actions;
 mod assets;
 mod chronology_picker;
+mod empty_page;
 mod keys;
 pub mod kit;
+pub mod launcher;
 pub mod mark;
+mod new_project;
 mod notice;
 mod opening;
 mod options;
@@ -18,6 +21,7 @@ mod page_rail;
 pub mod panes;
 #[cfg(feature = "driver")]
 mod probe;
+mod project_switch;
 pub mod prose;
 mod shell;
 pub mod shown_text;
@@ -51,11 +55,12 @@ pub use actions::{
 pub use actions::{
     CollapseMarker, CopySelection, CutSelection, DeleteBackward, DeleteForward, DeleteWordBackward,
     DeleteWordForward, FocusNextRegion, FocusPreviousRegion, IndentItem, InsertNewline,
-    InsertSoftBreak, MoveCaret, OpenContextMenu, OutdentItem, Paste, PasteAsPlainText, Redo,
-    SaveAll, SelectAll, SetParagraphStyle, SetTheme, StartChord, ToggleBold, ToggleItalic,
-    ToggleLeftDock, ToggleMarkerNotes, ToggleStrike, Undo,
+    InsertSoftBreak, MoveCaret, NewProject, OpenContextMenu, OpenProjectFolder, OutdentItem, Paste,
+    PasteAsPlainText, Redo, SaveAll, SelectAll, SetParagraphStyle, SetTheme, StartChord,
+    ToggleBold, ToggleItalic, ToggleLeftDock, ToggleMarkerNotes, ToggleStrike, Undo,
 };
 pub use actions::{InsertSceneBreak, SetBlockStyle, ToggleBulletList, ToggleNumberedList};
+pub use new_project::{Check, NewProject as NewProjectDialog, breadcrumb, check};
 pub use notice::Notice;
 pub use options::Options;
 use theme::{ActiveTheme, Theme, ThemeName, Token};
@@ -126,6 +131,15 @@ pub struct MainWindow {
     config: Option<ConfigFile>,
     /// The window's last size and place when not minimised or full screen.
     place: Option<WindowPlace>,
+    /// The projects opened lately, when the window keeps a list.
+    recents: launcher::Recents,
+    /// The launcher's keyboard stops.
+    launcher: launcher::LauncherFocus,
+    /// The system's Documents folder, as the first place for a new
+    /// project; known only to the program people use.
+    documents: Option<PathBuf>,
+    /// The New Project dialog, while it is open.
+    new_project: Option<new_project::NewProject>,
     /// How many frames the window has drawn, for the driver.
     #[cfg(feature = "driver")]
     frames: u64,
@@ -182,6 +196,28 @@ impl ConfigFile {
     /// The window's saved size and place, when there are any.
     pub fn window(&self) -> Option<&WindowPlace> {
         self.config.window.as_ref()
+    }
+
+    /// The folder the last new project was made in, when one is kept.
+    pub fn last_parent_folder(&self) -> Option<&std::path::Path> {
+        self.config.last_parent_folder.as_deref()
+    }
+
+    /// Keeps `folder` as the place of the last new project. Nothing is
+    /// written into a file that could not be read.
+    fn set_last_parent_folder(&mut self, folder: &std::path::Path) {
+        if !self.writable {
+            return;
+        }
+        self.config.last_parent_folder = Some(folder.to_path_buf());
+        if let Err(error) = self.config.write(&self.path) {
+            eprintln!("estel: {error}");
+        }
+    }
+
+    /// The list of projects opened lately lives beside this file.
+    fn recent_file(&self) -> PathBuf {
+        self.path.with_file_name(estel_io::recent::FILE_NAME)
     }
 
     /// Writes `place` into the file, keeping every other key. Nothing is
@@ -304,6 +340,11 @@ impl MainWindow {
         self.notice.as_ref()
     }
 
+    /// The launcher's keyboard stops.
+    pub fn launcher_focus(&self) -> &launcher::LauncherFocus {
+        &self.launcher
+    }
+
     /// What saves the project after a pause, when the window has one.
     pub fn autosave(&self) -> Option<&Entity<Autosave>> {
         self.autosave.as_ref()
@@ -394,7 +435,7 @@ impl MainWindow {
         let focus = match self.panes.shown(pane) {
             Some(page) if self.has_page(cx) => page.read(cx).focus_handle().clone(),
             _ if self.has_project(cx) => self.panes.empty_focus.clone(),
-            _ => self.focus.clone(),
+            _ => self.launcher.new_project.clone(),
         };
         window.focus(&focus, cx);
     }
@@ -411,7 +452,16 @@ impl MainWindow {
             if self.shell.left.open {
                 regions.push((self.dock_area.clone(), self.dock_focus.clone()));
             }
-            for (pane, p) in self.panes.workspace.panes().iter().enumerate() {
+            // A project with no scene shows one page with `+ New Scene`.
+            let panes = if self.has_no_scene(cx) {
+                &[][..]
+            } else {
+                self.panes.workspace.panes()
+            };
+            if panes.is_empty() {
+                regions.push(both(&self.panes.empty_focus));
+            }
+            for (pane, p) in panes.iter().enumerate() {
                 match (p.active_tab(), self.panes.shown(pane)) {
                     (Some(tab), Some(page)) => {
                         if let Some(focus) = self.panes.tab_focus(tab.id) {
@@ -499,6 +549,16 @@ impl Render for MainWindow {
             .on_action(cx.listener(|this, _: &SaveAll, _, cx| {
                 this.save_changes(cx);
             }))
+            .on_action(cx.listener(|this, _: &NewProject, window, cx| {
+                if this.may_switch() {
+                    this.new_project(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenProjectFolder, window, cx| {
+                if this.may_switch() {
+                    this.open_project_folder(window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &ToggleLeftDock, window, cx| {
                 if !this.something_floats() {
                     this.toggle_left_dock(window, cx);
@@ -583,10 +643,14 @@ impl Render for MainWindow {
         if has_project {
             let layout = self.layout.clone();
             let mut panes = Vec::new();
-            for (index, rect) in layout.panes.iter().enumerate() {
-                panes.push(self.pane(index, *rect, window, cx));
+            if self.has_no_scene(cx) {
+                panes.push(self.empty_page(panes_area(&layout.panes), window, cx));
+            } else {
+                for (index, rect) in layout.panes.iter().enumerate() {
+                    panes.push(self.pane(index, *rect, window, cx));
+                }
             }
-            if let Some(second) = layout.panes.get(1) {
+            if let Some(second) = layout.panes.get(1).filter(|_| !self.has_no_scene(cx)) {
                 let stacked = layout.split == estel_workspace::shell::Split::Stacked;
                 panes.push(self.pane_line(*second, stacked, cx));
             }
@@ -608,9 +672,9 @@ impl Render for MainWindow {
             root = root.child(self.status_bar(cx));
             root = root.child(self.tooltips.clone());
         } else {
-            root = root.child(div().id("window-content").flex_1().min_h_0().w_full());
+            root = root.child(self.launcher(window, cx));
         }
-        root = self.with_overlays(root, cx);
+        root = self.with_overlays(root, window, cx);
         root = root.children(self.chronology_panel(window, cx));
         root = root.children(frame_counter(self, cx));
         let framed = kit::chrome::with_resize_bands(root, window);
@@ -620,6 +684,24 @@ impl Render for MainWindow {
         let framed = div().size_full().child(framed).child(probe::node());
         framed
     }
+}
+
+/// The place all panes take together.
+fn panes_area(panes: &[estel_workspace::shell::Rect]) -> estel_workspace::shell::Rect {
+    let Some(first) = panes.first().copied() else {
+        return estel_workspace::shell::Rect::default();
+    };
+    panes.iter().skip(1).fold(first, |area, rect| {
+        let (x, y) = (area.x.min(rect.x), area.y.min(rect.y));
+        let right = (area.x + area.width).max(rect.x + rect.width);
+        let bottom = (area.y + area.height).max(rect.y + rect.height);
+        estel_workspace::shell::Rect {
+            x,
+            y,
+            width: right - x,
+            height: bottom - y,
+        }
+    })
 }
 
 /// A node only the driver reads: how many frames the window has drawn and
@@ -667,7 +749,7 @@ pub fn open_main_window_styled(
     style: ParagraphStyle,
     session: WorkspaceSession,
 ) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<MainWindow>)>> {
-    open_window_of(cx, theme, style, session, None, None)
+    open_window_of(cx, theme, style, session, None, None, None)
 }
 
 /// Opens the main window holding `session`, at the size and place kept in
@@ -685,6 +767,7 @@ pub fn open_main_window_keeping_place(
         session,
         None,
         Some(config),
+        None,
     )
 }
 
@@ -701,6 +784,7 @@ pub fn open_notice_window(
         WorkspaceSession::empty(),
         Some(notice),
         None,
+        None,
     )
 }
 
@@ -711,6 +795,7 @@ fn open_window_of(
     session: WorkspaceSession,
     notice: Option<Notice>,
     config: Option<ConfigFile>,
+    documents: Option<PathBuf>,
 ) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<MainWindow>)>> {
     cx.set_global(ActiveTheme(Theme::new(theme)));
     let bounds = config
@@ -754,6 +839,10 @@ fn open_window_of(
                     edge_grab: None,
                     edge_dragged: false,
                     edge_click: None,
+                    recents: launcher::Recents::read(config.as_ref().map(ConfigFile::recent_file)),
+                    launcher: launcher::LauncherFocus::new(cx),
+                    documents,
+                    new_project: None,
                     config,
                     place: None,
                     #[cfg(feature = "driver")]
@@ -777,6 +866,7 @@ fn open_window_of(
                 };
                 main.track_place(window);
                 main.watch_page(window, cx);
+                main.remember_project(cx);
                 match notice {
                     Some(notice) => main.show_dialog(notice, window, cx),
                     None => main.focus_page(window, cx),
@@ -906,51 +996,36 @@ pub fn prepare_app(cx: &mut App) {
 }
 
 /// The folder the program keeps its settings in, given the value of
-/// `ESTEL_CONFIG_DIR`. A build for the verification driver uses only that
-/// folder, and none at all when it is not set, so a test run never reads or
-/// writes the real settings. The program people use ignores the variable.
+/// `ESTEL_CONFIG_DIR`: the folder it names, in every build, when it names
+/// one. Otherwise a build for the verification driver keeps none, so a test
+/// run never reads or writes the real settings, and the program people use
+/// keeps them in the system's folder.
 fn config_folder(variable: Option<std::ffi::OsString>) -> Option<PathBuf> {
-    #[cfg(feature = "driver")]
-    {
-        variable.filter(|v| !v.is_empty()).map(PathBuf::from)
+    if let Some(folder) = variable.filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(folder));
     }
-    #[cfg(not(feature = "driver"))]
-    {
-        let _ = variable;
+    if cfg!(feature = "driver") {
+        None
+    } else {
         config::system_folder()
     }
+}
+
+/// The system's Documents folder, the first place offered for a new
+/// project: known only to the program people use running with the real
+/// settings, never to a driver build or a run whose settings are elsewhere.
+fn documents_folder(variable: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    let redirected = variable.is_some_and(|v| !v.is_empty());
+    if cfg!(feature = "driver") || redirected {
+        return None;
+    }
+    config::documents_folder()
 }
 
 /// Opens the project in `folder`, or says why it does not open. Nothing in
 /// a folder that does not open is changed.
 pub(crate) fn open_project_folder(folder: &std::path::Path) -> Result<WorkspaceSession, Notice> {
     match WorkspaceSession::open_project(folder) {
-        Ok((session, skipped)) => {
-            for file in skipped {
-                eprintln!("estel: {}", file.reason);
-            }
-            Ok(session)
-        }
-        Err(error) => {
-            eprintln!("estel: {error}");
-            Err(Notice::of(&error))
-        }
-    }
-}
-
-/// What the window opens: the project named on the command line, or a
-/// fresh copy of the sample scenes as a small project in the system's
-/// temporary folder. A folder that does not open is named in a notice and
-/// left as it is.
-pub(crate) fn open_project(options: &Options) -> Result<WorkspaceSession, Notice> {
-    let opened = match &options.folder {
-        Some(folder) => WorkspaceSession::open_project(folder),
-        None => WorkspaceSession::open_sample().map(|(session, folder, skipped)| {
-            eprintln!("estel: the sample story is in {}", folder.display());
-            (session, skipped)
-        }),
-    };
-    match opened {
         Ok((session, skipped)) => {
             for file in skipped {
                 eprintln!("estel: {}", file.reason);
@@ -984,50 +1059,60 @@ pub fn run() {
                 Ok(clipboard) => cx.set_global(ClipboardGlobal(Rc::new(clipboard))),
                 Err(error) => eprintln!("estel: {error}"),
             }
-            let config = config_folder(std::env::var_os("ESTEL_CONFIG_DIR"))
+            let variable = std::env::var_os("ESTEL_CONFIG_DIR");
+            let documents = documents_folder(variable.as_deref());
+            let config = config_folder(variable)
                 .map(|folder| ConfigFile::read(folder.join(config::FILE_NAME)));
-            match opening.finish() {
-                Ok(session) => open_window_of(
-                    cx,
-                    options.theme,
-                    options.paragraph_style,
-                    session,
-                    None,
-                    config,
-                ),
-                Err(notice) => open_window_of(
-                    cx,
-                    options.theme,
-                    ParagraphStyle::default(),
-                    WorkspaceSession::empty(),
-                    Some(notice),
-                    config,
-                ),
-            }
+            // Without a folder, or with one that does not open, the window
+            // shows the launcher.
+            let (session, notice) = match opening.finish() {
+                Some(Ok(session)) => (session, None),
+                Some(Err(notice)) => (WorkspaceSession::empty(), Some(notice)),
+                None => (WorkspaceSession::empty(), None),
+            };
+            open_window_of(
+                cx,
+                options.theme,
+                options.paragraph_style,
+                session,
+                notice,
+                config,
+                documents,
+            )
             .detach_and_log_err(cx);
         });
 }
 
 #[cfg(test)]
 mod tests {
-    use super::config_folder;
+    use super::{config_folder, documents_folder};
 
-    #[cfg(feature = "driver")]
     #[test]
-    fn a_driver_build_keeps_settings_only_where_the_variable_says() {
-        assert_eq!(config_folder(None), None);
-        assert_eq!(config_folder(Some("".into())), None);
+    fn a_named_settings_folder_is_used_in_every_build() {
         assert_eq!(
             config_folder(Some("elsewhere".into())),
             Some(std::path::PathBuf::from("elsewhere"))
         );
+        // Settings kept elsewhere never lead to the real Documents folder.
+        assert_eq!(
+            documents_folder(Some(std::ffi::OsStr::new("elsewhere"))),
+            None
+        );
+    }
+
+    #[cfg(feature = "driver")]
+    #[test]
+    fn a_driver_build_without_the_variable_keeps_no_settings_and_knows_no_documents() {
+        assert_eq!(config_folder(None), None);
+        assert_eq!(config_folder(Some("".into())), None);
+        assert_eq!(documents_folder(None), None);
     }
 
     #[cfg(not(feature = "driver"))]
     #[test]
-    fn the_program_people_use_keeps_settings_in_the_system_folder_whatever_the_variable() {
+    fn the_program_people_use_without_the_variable_keeps_settings_in_the_system_folder() {
         let system = estel_io::config::system_folder();
         assert_eq!(config_folder(None), system);
-        assert_eq!(config_folder(Some("elsewhere".into())), system);
+        assert_eq!(config_folder(Some("".into())), system);
     }
 }

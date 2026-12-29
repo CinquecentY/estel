@@ -30,6 +30,27 @@ pub const UNWRITABLE_BODY: &str = "Its folder can’t be written to. Nothing was
 /// The buttons of the dialog for a folder that did not open.
 pub const CANCEL: &str = "Cancel";
 pub const CHOOSE_ANOTHER: &str = "Choose Another…";
+/// The foreign folder's third button.
+pub const NEW_PROJECT_MORE: &str = "New Project…";
+
+/// The launcher: its two actions and the list of projects.
+pub const NEW_PROJECT: &str = "New Project";
+pub const OPEN_PROJECT: &str = "Open Project Folder";
+pub const RECENT_PROJECTS: &str = "Recent projects";
+/// The New Project dialog.
+pub const PROJECT_NAME: &str = "Project name";
+pub const LOCATION: &str = "Location";
+pub const CHOOSE: &str = "Choose…";
+pub const CREATES_IN: &str = "Creates the folder";
+pub const CREATE_PROJECT: &str = "Create Project";
+pub const NAME_TAKEN: &str = "A folder with this name already exists.";
+pub const CANNOT_CREATE: &str = "The project can’t be created here. Choose another location.";
+/// The page of a project without scenes, and its dock.
+pub const START_YOUR_STORY: &str = "Start your story";
+pub const START_SENTENCE: &str =
+    "Write in one continuous view. Estel splits it into scene files for you.";
+pub const BEGIN_WITH: &str = "Begin with";
+pub const NO_SCENES_YET: &str = "No scenes yet.";
 
 /// A pin's right-click menu, and its spoken name.
 pub const MARKER_MENU: &str = "Marker";
@@ -145,6 +166,21 @@ const ALL: &[&str] = &[
     UNWRITABLE_BODY,
     CANCEL,
     CHOOSE_ANOTHER,
+    NEW_PROJECT_MORE,
+    NEW_PROJECT,
+    OPEN_PROJECT,
+    RECENT_PROJECTS,
+    PROJECT_NAME,
+    LOCATION,
+    CHOOSE,
+    CREATES_IN,
+    CREATE_PROJECT,
+    NAME_TAKEN,
+    CANNOT_CREATE,
+    START_YOUR_STORY,
+    START_SENTENCE,
+    BEGIN_WITH,
+    NO_SCENES_YET,
     MARKER_MENU,
     EDIT_NOTE,
     KEEP_AS_TEXT,

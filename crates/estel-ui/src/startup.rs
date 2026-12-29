@@ -8,21 +8,28 @@ use estel_workspace::WorkspaceSession;
 use crate::Notice;
 use crate::options::Options;
 
-/// The project being opened.
-pub(crate) struct Opening(JoinHandle<Result<WorkspaceSession, Notice>>);
+/// The project being opened, when the command line names one.
+pub(crate) struct Opening(Option<JoinHandle<Result<WorkspaceSession, Notice>>>);
 
 impl Opening {
     /// Starts opening the project `options` names.
     pub(crate) fn begin(options: &Options) -> Self {
-        let options = options.clone();
-        Self(std::thread::spawn(move || crate::open_project(&options)))
+        Self(
+            options
+                .folder
+                .clone()
+                .map(|folder| std::thread::spawn(move || crate::open_project_folder(&folder))),
+        )
     }
 
-    /// The opened project, once it is. A panic while opening is the
-    /// program's, as it would have been on this thread.
-    pub(crate) fn finish(self) -> Result<WorkspaceSession, Notice> {
-        self.0
-            .join()
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    /// The opened project, once it is; `None` when no folder was named.
+    /// A panic while opening is the program's, as it would have been on
+    /// this thread.
+    pub(crate) fn finish(self) -> Option<Result<WorkspaceSession, Notice>> {
+        self.0.map(|thread| {
+            thread
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        })
     }
 }

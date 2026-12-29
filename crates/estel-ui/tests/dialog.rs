@@ -1,6 +1,6 @@
 //! The dialog shown when a folder does not open: the approved texts, Cancel
-//! and Choose Another…, the focus kept inside, `Esc` and Cancel closing the
-//! window, and a chosen folder opening in the same window.
+//! and Choose Another…, the focus kept inside, `Esc` and Cancel closing only
+//! the dialog, and a chosen folder opening in the same window.
 
 use std::path::{Path, PathBuf};
 
@@ -159,18 +159,33 @@ async fn tab_keeps_the_focus_on_the_two_buttons(cx: &mut TestAppContext) {
     assert!(seen.contains(&Some("cancel")) && seen.contains(&Some("primary")));
 }
 
-#[gpui_kit::test]
-async fn escape_closes_the_window(cx: &mut TestAppContext) {
-    let opened = open(cx, not_found(Path::new("nowhere"))).await;
-    press(cx, opened.handle, "escape");
-    assert!(!is_open(cx, opened.handle));
+/// The dialog is gone and the window shows the launcher behind it.
+fn only_the_dialog_went(cx: &mut TestAppContext, opened: &Opened) {
+    assert!(is_open(cx, opened.handle));
+    assert!(
+        opened
+            .view
+            .read_with(cx, |window, _| window.notice().is_none())
+    );
+    assert!(label_of(cx, opened.handle, "dialog-title").is_none());
+    assert_eq!(
+        label_of(cx, opened.handle, "launcher-new-project").as_deref(),
+        Some("New Project")
+    );
 }
 
 #[gpui_kit::test]
-async fn cancel_closes_the_window(cx: &mut TestAppContext) {
+async fn escape_closes_only_the_dialog(cx: &mut TestAppContext) {
+    let opened = open(cx, not_found(Path::new("nowhere"))).await;
+    press(cx, opened.handle, "escape");
+    only_the_dialog_went(cx, &opened);
+}
+
+#[gpui_kit::test]
+async fn cancel_closes_only_the_dialog(cx: &mut TestAppContext) {
     let opened = open(cx, not_found(Path::new("nowhere"))).await;
     click(cx, opened.handle, "dialog-cancel");
-    assert!(!is_open(cx, opened.handle));
+    only_the_dialog_went(cx, &opened);
 }
 
 #[gpui_kit::test]

@@ -34,6 +34,8 @@ pub struct MoveCaret {
 gpui_kit::actions!(
     estel,
     [
+        NewProject,
+        OpenProjectFolder,
         SaveAll,
         SelectAll,
         CopySelection,

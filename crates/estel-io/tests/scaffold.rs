@@ -116,6 +116,14 @@ fn an_empty_folder_of_that_name_is_taken_and_a_full_one_never_written() {
 }
 
 #[test]
+fn a_place_that_is_gone_is_not_made_again() {
+    let parent = tempfile::tempdir().unwrap();
+    let gone = parent.path().join("Gone");
+    assert!(create_project(&gone, "Story", "Story").is_err());
+    assert!(!gone.exists());
+}
+
+#[test]
 fn a_link_at_the_name_is_taken() {
     let parent = tempfile::tempdir().unwrap();
     let target = parent.path().join("target");

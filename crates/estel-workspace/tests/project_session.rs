@@ -15,19 +15,18 @@ fn manifest_of(root: &std::path::Path) -> Manifest {
 }
 
 #[test]
-fn the_sample_opens_in_name_order_as_a_project_of_its_own_and_saves_to_the_same_bytes() {
-    let (mut session, folder, skipped) = WorkspaceSession::open_sample().unwrap();
+fn the_sample_scenes_open_in_name_order_and_save_to_the_same_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let files: Vec<(&str, String)> = estel_assets::SAMPLE_SCENES
+        .iter()
+        .map(|(name, text)| (*name, estel_io::text::normalize(text).into_owned()))
+        .collect();
+    let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+    estel_io::project::write_plain_project(dir.path(), "Sample", &files).unwrap();
+    let (mut session, skipped) = WorkspaceSession::open_project(dir.path()).unwrap();
     assert!(skipped.is_empty());
-    assert!(
-        folder
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .starts_with("estel-sample-")
-    );
-    assert!(folder.join(".story/manifest.yaml").exists());
-    assert!(folder.join(".story/.lock").exists());
-    let before = tree(&folder);
+    assert!(dir.path().join(".story/.lock").exists());
+    let before = tree(dir.path());
     let names: Vec<String> = session
         .store()
         .ids()
@@ -47,14 +46,7 @@ fn the_sample_opens_in_name_order_as_a_project_of_its_own_and_saves_to_the_same_
         ]
     );
     assert!(session.save_all().is_empty());
-    assert_eq!(tree(&folder), before);
-    // A second start gets another folder, so the first one's lock is no
-    // obstacle.
-    let (other, second, _) = WorkspaceSession::open_sample().unwrap();
-    assert_ne!(folder, second);
-    drop((session, other));
-    std::fs::remove_dir_all(&folder).unwrap();
-    std::fs::remove_dir_all(&second).unwrap();
+    assert_eq!(tree(dir.path()), before);
 }
 
 #[test]

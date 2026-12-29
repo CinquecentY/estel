@@ -12,7 +12,7 @@ pub struct Options {
     pub theme: ThemeName,
     /// Web-Serial Block unless `--paragraph-style` names another.
     pub paragraph_style: ParagraphStyle,
-    /// The project folder to open. Without one a sample is used.
+    /// The project folder to open. Without one the launcher shows.
     pub folder: Option<PathBuf>,
     /// Things about the arguments that were not understood, one line each.
     pub problems: Vec<String>,

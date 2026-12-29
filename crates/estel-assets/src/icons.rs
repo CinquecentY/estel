@@ -57,6 +57,7 @@ icons! {
     "dots-three" => DOTS_THREE,
     // Trees and lists
     "folder-simple" => FOLDER_SIMPLE,
+    "folder" => FOLDER,
     "file-text" => FILE_TEXT,
     "archive" => ARCHIVE,
     "caret-right" => CARET_RIGHT,
@@ -168,6 +169,7 @@ mod tests {
         "columns",
         "dots-three",
         "folder-simple",
+        "folder",
         "file-text",
         "archive",
         "caret-right",

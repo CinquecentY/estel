@@ -9,10 +9,9 @@ use std::time::Instant;
 use estel_core::BlockId;
 use estel_workspace::overlay::{Floating, OverlayController, Transient};
 use estel_workspace::{DocId, SessionEvent, WorkspaceSession};
-use gpui_kit::{
-    AppContext, Context, Entity, FocusHandle, IntoElement, PathPromptOptions, Subscription, Window,
-};
+use gpui_kit::{AppContext, Context, Entity, FocusHandle, IntoElement, Subscription, Window};
 
+use crate::MainWindow;
 use crate::kit::dialog::{AlertDialog, DialogFocus};
 use crate::kit::menu::{Area, MenuEntry, MenuEvent, MenuItem, MenuSpec, MenuView};
 use crate::kit::toast::{ToastContent, ToastEvent, ToastLink, ToastSlot};
@@ -20,7 +19,6 @@ use crate::notice::Notice;
 use crate::prose::pin_menu::PinTarget;
 use crate::prose::view::ProseView;
 use crate::shown_text as shown;
-use crate::{MainWindow, open_project_folder};
 
 /// The pin menu's width, as the design draws it.
 pub const PIN_MENU_WIDTH: f32 = 200.0;
@@ -45,7 +43,9 @@ pub struct Overlays {
     /// Where the focus was before `F6` gave it to the toast.
     pub(crate) toast_return: Option<FocusHandle>,
     /// The system's folder dialog is open for `Choose Another…`.
-    choosing: bool,
+    pub(crate) choosing: bool,
+    /// What had the focus before the dialog of a folder that did not open.
+    pub(crate) notice_return: Option<FocusHandle>,
     pub dialog: DialogFocus,
     dialog_opened: Instant,
     reduced: bool,
@@ -79,6 +79,7 @@ impl Overlays {
             paste_page: None,
             toast_return: None,
             choosing: false,
+            notice_return: None,
             dialog: DialogFocus::new(cx),
             dialog_opened: Instant::now(),
             reduced: cx.reduce_motion(),
@@ -341,13 +342,16 @@ impl MainWindow {
     pub(crate) fn with_overlays(
         &self,
         root: gpui_kit::Div,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::Div {
         use gpui_kit::ParentElement;
+        let top = self.layout.title_bar.height;
         root.children(self.overlays.menu.as_ref().map(|menu| menu.view.clone()))
             .children(self.overlays.fading.as_ref().map(|menu| menu.view.clone()))
             .child(self.overlays.toast.clone())
-            .children(self.dialog(self.layout.title_bar.height, cx))
+            .children(self.dialog(top, cx))
+            .children(self.new_project_surface(top, window, cx))
     }
 
     /// The toast's first link, while a toast is up: one more stop of `F6`.
@@ -358,26 +362,30 @@ impl MainWindow {
     /// The dialog for the folder that did not open, while there is one.
     pub(crate) fn dialog(&self, top: f32, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let notice = self.notice.clone()?;
-        let cancel = Rc::new(|window: &mut Window, _: &mut gpui_kit::App| {
-            window.remove_window();
-        });
-        let choose = {
-            let this = cx.entity().downgrade();
+        let this = cx.entity().downgrade();
+        let act = |act: fn(&mut MainWindow, &mut Window, &mut Context<MainWindow>)| {
+            let this = this.clone();
             Rc::new(move |window: &mut Window, cx: &mut gpui_kit::App| {
-                let _ = this.update(cx, |main, cx| main.choose_another(window, cx));
-            })
+                let _ = this.update(cx, |main, cx| act(main, window, cx));
+            }) as crate::kit::dialog::Press
         };
         Some(AlertDialog {
             title: notice.title.into(),
             body: notice.body.into(),
             cancel_label: shown::CANCEL.into(),
+            middle: notice.offers_new_project.then(|| {
+                (
+                    shown::NEW_PROJECT_MORE.into(),
+                    act(Self::new_project_from_notice),
+                )
+            }),
             primary_label: shown::CHOOSE_ANOTHER.into(),
             focus: self.overlays.dialog.clone(),
             top,
             opened: self.overlays.dialog_opened,
             reduced: self.overlays.reduced,
-            on_cancel: cancel,
-            on_primary: choose,
+            on_cancel: act(Self::close_notice),
+            on_primary: act(Self::choose_another),
         })
     }
 
@@ -388,6 +396,9 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.notice.is_none() {
+            self.overlays.notice_return = window.focused(cx);
+        }
         self.overlays.controller.open_floating(Floating::Dialog);
         self.close_menu(cx);
         self.notice = Some(notice);
@@ -398,52 +409,39 @@ impl MainWindow {
         cx.notify();
     }
 
+    /// `Cancel`: the dialog goes; the window shows what it showed, and the
+    /// focus goes back where it was.
+    pub(crate) fn close_notice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlays.controller.close_floating();
+        self.notice = None;
+        match self.overlays.notice_return.take() {
+            Some(focus) => window.focus(&focus, cx),
+            None => self.focus_page(window, cx),
+        }
+        cx.notify();
+    }
+
+    /// `New Project…`: the dialog goes and the New Project dialog opens in
+    /// its place; closing that one gives the focus back to what had it
+    /// before this dialog.
+    fn new_project_from_notice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlays.controller.close_floating();
+        self.notice = None;
+        let give_back = self.overlays.notice_return.take();
+        self.open_new_project(give_back, window, cx);
+    }
+
     /// `Choose Another…`: the system's folder dialog. A chosen project opens
     /// in this window; a chosen folder that does not open shows its own
     /// texts; a cancelled choice leaves the dialog as it was.
     fn choose_another(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // One folder dialog at a time.
-        if self.overlays.choosing {
-            return;
-        }
-        self.overlays.choosing = true;
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some(shown::CHOOSE_ANOTHER.into()),
-        });
-        let handle = window.window_handle();
-        cx.spawn(async move |this, cx| {
-            let answer = chosen.await;
-            let _ = this.update(cx, |main, _| main.overlays.choosing = false);
-            let Ok(Ok(Some(paths))) = answer else {
-                return;
-            };
-            let Some(folder) = paths.into_iter().next() else {
-                return;
-            };
-            let _ = handle.update(cx, |_, window, cx| {
-                let _ = this.update(cx, |main, cx| main.open_chosen(folder, window, cx));
-            });
-        })
-        .detach();
+        self.prompt_for_folder(shown::CHOOSE_ANOTHER, window, cx);
     }
 
-    pub(crate) fn open_chosen(
-        &mut self,
-        folder: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match open_project_folder(&folder) {
-            Ok(session) => {
-                self.overlays.controller.close_floating();
-                self.notice = None;
-                self.install(session, window, cx);
-            }
-            Err(notice) => self.show_dialog(notice, window, cx),
-        }
+    /// Opens the project in `folder` here, as a folder chosen in the
+    /// system's dialog does.
+    pub fn open_chosen(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_folder_here(folder, window, cx);
     }
 
     /// The session of the window is replaced by `session`, as when the

@@ -130,7 +130,8 @@ mod tests {
         assert_eq!(read(&path), list);
         let text = std::fs::read_to_string(&path).unwrap();
         let value: serde_json::Value = serde_json::from_str(&text).unwrap();
-        let keys: Vec<&String> = value[0].as_object().unwrap().keys().collect();
+        let mut keys: Vec<&String> = value[0].as_object().unwrap().keys().collect();
+        keys.sort();
         assert_eq!(keys, ["path", "time", "title"]);
         assert!(!text.contains("version"));
     }

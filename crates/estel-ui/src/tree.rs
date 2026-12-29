@@ -390,6 +390,7 @@ impl MainWindow {
     pub(crate) fn tree_body(&mut self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         self.refresh_tree(window, cx);
         let mut parts = Vec::new();
+        parts.extend(self.no_scenes_note(cx));
         if let Some(field) = self.filter_field(window, cx) {
             parts.push(field);
         }

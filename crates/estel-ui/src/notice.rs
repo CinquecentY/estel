@@ -12,6 +12,8 @@ use crate::shown_text as shown;
 pub struct Notice {
     pub title: String,
     pub body: String,
+    /// The folder holds no story: the dialog offers to start one.
+    pub offers_new_project: bool,
 }
 
 impl Notice {
@@ -36,6 +38,7 @@ impl Notice {
         Self {
             title: title.to_owned(),
             body,
+            offers_new_project: matches!(error, OpenError::NotProject { .. }),
         }
     }
 }
