@@ -291,6 +291,34 @@ fn up_on_the_first_row_and_down_on_the_last_do_nothing() {
 }
 
 #[test]
+fn ctrl_home_and_ctrl_end_bring_the_page_edge_back_when_the_caret_is_there_already() {
+    let mut page = open(&tall(4));
+    assert_eq!(head(&page), (0, 0, 0));
+    let wheel = |page: &mut Page, by: f32| {
+        page.with_window(|window, cx| {
+            window.scroll(
+                "prose-editor",
+                ScrollDelta::Pixels(point(px(0.0), px(by))),
+                cx,
+            );
+        });
+    };
+    wheel(&mut page, -4000.0);
+    assert!(head_row(&page).is_none(), "the wheel took the caret away");
+    key(&mut page, "ctrl-home");
+    assert_eq!(head(&page), (0, 0, 0));
+    assert_eq!(scroll_top(&page), 0.0);
+    key(&mut page, "ctrl-end ctrl-end");
+    let end = head(&page);
+    assert!(head_row(&page).is_some());
+    wheel(&mut page, 4000.0);
+    assert!(head_row(&page).is_none(), "the wheel took the caret away");
+    key(&mut page, "ctrl-end");
+    assert_eq!(head(&page), end);
+    assert!(head_row(&page).is_some(), "the end is shown again");
+}
+
+#[test]
 fn shift_keeps_the_anchor_and_every_caret_key_extends() {
     let mut page = open(&scenes());
     key(&mut page, "shift-right shift-right shift-right");

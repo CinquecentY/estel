@@ -431,6 +431,12 @@ impl ProseView {
                 self.settle_marker(cx);
                 cx.notify();
             }
+            // `Ctrl+Home` and `Ctrl+End` with the caret already at the edge
+            // still bring it back into view.
+            if matches!(step, Step::SceneOrPageStart | Step::SceneOrPageEnd) {
+                self.show_head(cx);
+                cx.notify();
+            }
             return;
         };
         self.caret.selection = Some(selection);
