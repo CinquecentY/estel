@@ -199,3 +199,82 @@ fn nearby_labels_are_three_before_and_three_after_each_once() {
         ]
     );
 }
+
+#[gpui_kit::test]
+async fn a_scene_reached_through_a_link_is_refused_and_nothing_is_written(cx: &mut TestAppContext) {
+    let (dir, session) = project(&[("a.md", "---\nid: scn_0000000a\ntitle: T\n---\n\nBody.\n")]);
+    let doc = first(&session);
+    let session = cx.new(|_| session);
+    let outside = tempfile::tempdir().unwrap();
+    let target = outside.path().join("elsewhere.md");
+    let text = "---\nid: scn_0000000a\ntitle: T\n---\n\nBody.\n";
+    std::fs::write(&target, text).unwrap();
+    std::fs::remove_file(file(&dir)).unwrap();
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(&target, file(&dir));
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file(&target, file(&dir));
+    if let Err(error) = made {
+        eprintln!(
+            "LINK NOT MADE: this machine cannot make a link to a file ({error}); NOT checked"
+        );
+        return;
+    }
+    let written = session.update(cx, |s, _| s.set_chronology(doc, Some("Day 4")));
+    assert!(written.is_err());
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), text);
+    session.read_with(cx, |s, _| assert_eq!(s.chronology(doc), None));
+}
+
+#[gpui_kit::test]
+async fn a_read_only_file_keeps_its_old_label_and_bytes(cx: &mut TestAppContext) {
+    let text = "---\nid: scn_0000000a\nchronology: Day 1\n---\n\nBody.\n";
+    let (dir, session) = project(&[("a.md", text)]);
+    let doc = first(&session);
+    let session = cx.new(|_| session);
+    let mut permissions = std::fs::metadata(file(&dir)).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(file(&dir), permissions.clone()).unwrap();
+    let written = session.update(cx, |s, _| s.set_chronology(doc, Some("Day 2")));
+    assert!(written.is_err());
+    assert_eq!(std::fs::read_to_string(file(&dir)).unwrap(), text);
+    session.read_with(cx, |s, _| {
+        assert_eq!(s.chronology(doc).as_deref(), Some("Day 1"));
+    });
+    #[allow(clippy::permissions_set_readonly_false)]
+    permissions.set_readonly(false);
+    std::fs::set_permissions(file(&dir), permissions).unwrap();
+}
+
+#[gpui_kit::test]
+async fn a_file_without_front_matter_and_a_pending_id_gets_both_in_the_end(
+    cx: &mut TestAppContext,
+) {
+    let (dir, session) = project(&[("a.md", "Body.\n")]);
+    let doc = first(&session);
+    let session = cx.new(|_| session);
+    session.read_with(cx, |s, _| {
+        assert!(s.store().get(doc).unwrap().stamp.is_some(), "an id waits");
+    });
+    session
+        .update(cx, |s, _| s.set_chronology(doc, Some("Day 1")))
+        .unwrap();
+    // Only the label is written now; the body keeps its bytes.
+    assert_eq!(
+        std::fs::read_to_string(file(&dir)).unwrap(),
+        "---\nchronology: Day 1\n---\n\nBody.\n"
+    );
+    // The next save of an edit gives the file its id and keeps the label.
+    type_at_end(&session, doc, " More", cx);
+    assert!(session.update(cx, |s, _| s.save_dirty()).is_empty());
+    let saved = std::fs::read_to_string(file(&dir)).unwrap();
+    assert!(saved.contains("chronology: Day 1\n"), "{saved}");
+    assert!(saved.contains("id: scn_"), "{saved}");
+    assert!(saved.ends_with("Body. More\n"), "{saved}");
+    session.update(cx, |s, _| s.release());
+    let (reopened, _) = WorkspaceSession::open_project(dir.path()).unwrap();
+    assert_eq!(
+        reopened.chronology(first(&reopened)).as_deref(),
+        Some("Day 1")
+    );
+}
