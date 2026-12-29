@@ -61,7 +61,7 @@ enum Job {
         revision: u64,
     },
     /// Remove a pending entry once the scene's text at `revision` is safe in
-    /// a live entry or the file (`scene` none: at once).
+    /// its live entry (`scene` none: at once).
     RemoveAfter {
         scene: Option<String>,
         revision: u64,
@@ -240,7 +240,9 @@ struct Work {
     slow_saves: Option<Duration>,
     /// The revision each scene's live entry holds.
     live: HashMap<String, u64>,
-    /// The highest revision of each scene that is in a live entry or its file.
+    /// The highest revision of each scene written to its live entry. A
+    /// pending entry is removed after a Restore only once this reaches the
+    /// restored revision.
     safe: HashMap<String, u64>,
     /// Scenes whose last mirror failed: logged once until one works.
     failing: HashSet<String>,
@@ -300,8 +302,6 @@ impl Work {
                 if !newer && journal::clear_live(&self.root, &self.gate, &scene).is_ok() {
                     self.live.remove(&scene);
                 }
-                let safe = self.safe.entry(scene).or_default();
-                *safe = (*safe).max(revision);
             }
             Job::RemoveAfter {
                 scene,

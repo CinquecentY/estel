@@ -8,7 +8,9 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use common::{project, type_at_end};
+use estel_core::SceneDoc;
 use estel_io::journal::{CORRUPT, LIVE, PENDING, recovery_dir};
+use estel_workspace::writer::{Snapshot, Writer};
 use estel_workspace::{MIRROR_EVERY, PageState, WorkspaceSession};
 use gpui_kit::{AppContext, Entity, TestAppContext};
 
@@ -484,4 +486,60 @@ async fn restoring_the_text_the_scene_already_holds_unsaved_keeps_it_safe(cx: &m
         texts.iter().any(|t| t.contains("Alpha. recovered\n")),
         "{texts:?}"
     );
+}
+
+#[test]
+fn a_clear_never_removes_a_newer_live_entry() {
+    let (dir, session) = project(&[ONE]);
+    let doc = session.store().ids()[0];
+    let gate = session.store().gate().clone();
+    let snapshot = |revision: u64, text: &str| Snapshot {
+        scene: "scn_0000000a".into(),
+        path: "manuscript/Chapter/a.md".into(),
+        file: dir.path().join("manuscript/Chapter/a.md"),
+        revision,
+        base_hash: "0".into(),
+        doc: SceneDoc::parse(&format!(
+            "---\nid: scn_0000000a\ntitle: One\n---\n\n{text}\n"
+        ))
+        .unwrap(),
+        stamp: None,
+    };
+    // A slow save holds the queue while the jobs behind it line up.
+    let writer = Writer::start(dir.path(), gate, Some(Duration::from_millis(300)));
+    let _answer = writer.save(doc, 1, dir.path().join("other.md"), "x".into());
+    writer.mirror(snapshot(1, "first"));
+    writer.clear("scn_0000000a".into(), 1);
+    // The waiting mirror, ahead of the clear, now writes the newer text.
+    writer.mirror(snapshot(2, "second"));
+    writer.wait();
+    let live = recovery_dir(dir.path())
+        .join(LIVE)
+        .join("scn_0000000a.json");
+    let text = std::fs::read_to_string(&live).expect("the newer live entry is still there");
+    assert!(text.contains("second"), "{text}");
+}
+
+#[gpui_kit::test]
+async fn a_restore_the_journal_cannot_take_keeps_the_entry_after_an_earlier_mirror(
+    cx: &mut TestAppContext,
+) {
+    let (dir, session) = with_pending(cx);
+    let doc = session.read_with(cx, |s, _| s.store().ids()[0]);
+    // One mirror gets through, then the journal takes nothing more.
+    type_at_end(&session, doc, " typed", cx);
+    settle(&session, cx);
+    let live = recovery_dir(dir.path())
+        .join(LIVE)
+        .join("scn_0000000a.json");
+    assert!(live.exists());
+    read_only(&live, true);
+    let restored = session.update(cx, |s, cx| s.restore(0, Instant::now(), cx));
+    read_only(&live, false);
+    assert!(
+        matches!(restored, Err(estel_workspace::RecoveryError::Kept)),
+        "{restored:?}"
+    );
+    assert_eq!(in_folder(dir.path(), PENDING).len(), 1);
+    assert_eq!(session.read_with(cx, |s, _| s.recovery().len()), 1);
 }
