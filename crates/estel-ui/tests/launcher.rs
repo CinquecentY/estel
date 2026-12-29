@@ -2,6 +2,10 @@
 //! folder that is not a project, and opening another project from inside
 //! one.
 
+mod support;
+
+use support::refuse_writes;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -679,41 +683,6 @@ async fn inside_a_project_another_opens_after_the_current_one_closes_cleanly(
     assert!(current.join(".story/workspace.json").is_file());
     assert!(!current.join(".story/.lock").exists());
     assert!(estel_io::project::open(&current).is_ok());
-}
-
-/// Makes the system refuse to replace `file` until the guard drops; `None`
-/// where it would not (Unix as root).
-struct Restore(PathBuf, std::fs::Permissions);
-
-impl Drop for Restore {
-    fn drop(&mut self) {
-        let _ = std::fs::set_permissions(&self.0, self.1.clone());
-    }
-}
-
-fn refuse_writes(file: &Path) -> Option<Restore> {
-    #[cfg(windows)]
-    {
-        let old = std::fs::metadata(file).unwrap().permissions();
-        let mut permissions = old.clone();
-        permissions.set_readonly(true);
-        std::fs::set_permissions(file, permissions).unwrap();
-        Some(Restore(file.to_path_buf(), old))
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let folder = file.parent().unwrap();
-        let old = std::fs::metadata(folder).unwrap().permissions();
-        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o555)).unwrap();
-        let guard = Restore(folder.to_path_buf(), old);
-        let probe = folder.join(".probe");
-        if std::fs::write(&probe, "x").is_ok() {
-            let _ = std::fs::remove_file(&probe);
-            return None;
-        }
-        Some(guard)
-    }
 }
 
 #[gpui_kit::test]
