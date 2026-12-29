@@ -169,8 +169,21 @@ impl MainWindow {
         let colour = |token| theme.color(token).rgba();
         let page = self.panes.shown(pane).cloned();
         let scenes = !self.session.read(cx).store().ids().is_empty();
+        let bars = page
+            .as_ref()
+            .map(|view| self.page_bars(pane, rect, view, window, cx));
         let body = match page {
-            Some(view) if scenes => div().size_full().child(view).into_any_element(),
+            Some(view) if scenes => {
+                let area = crate::panes::page_rect(rect, !self.shell.timeline_collapsed);
+                let edge = self.page_edge(pane, area, &view, cx);
+                div()
+                    .relative()
+                    .size_full()
+                    .flex()
+                    .child(div().flex_1().min_w_0().h_full().child(view))
+                    .child(edge)
+                    .into_any_element()
+            }
             // A story without scenes has no page to show.
             Some(_) => div().size_full().into_any_element(),
             None => {
@@ -215,6 +228,7 @@ impl MainWindow {
                 }
             }))
             .child(strip)
+            .children(bars)
             .child(
                 div()
                     .id(("pane-body", pane))

@@ -5,6 +5,7 @@ extern crate gpui_kit as gpui;
 
 mod actions;
 mod assets;
+mod chronology_picker;
 mod keys;
 pub mod kit;
 pub mod mark;
@@ -12,6 +13,8 @@ mod notice;
 mod opening;
 mod options;
 pub mod overlays;
+pub mod page_bars;
+mod page_rail;
 pub mod panes;
 #[cfg(feature = "driver")]
 mod probe;
@@ -52,6 +55,7 @@ pub use actions::{
     SaveAll, SelectAll, SetParagraphStyle, SetTheme, StartChord, ToggleBold, ToggleItalic,
     ToggleLeftDock, ToggleMarkerNotes, ToggleStrike, Undo,
 };
+pub use actions::{InsertSceneBreak, SetBlockStyle, ToggleBulletList, ToggleNumberedList};
 pub use notice::Notice;
 pub use options::Options;
 use theme::{ActiveTheme, Theme, ThemeName, Token};
@@ -129,6 +133,13 @@ pub struct MainWindow {
     style: ParagraphStyle,
     /// What floats over the window: the menu, the toast, the dialog.
     pub overlays: overlays::Overlays,
+    /// The day-label picker, while it is open.
+    pub picker: Option<chronology_picker::Picker>,
+    /// What each pane's story timeline keeps between frames, where its
+    /// thumb is held, and the scroll its thin scrollbar reads.
+    timelines: [prose::timeline::TimelineCache; 2],
+    rail_grab: [page_rail::RailGrab; 2],
+    page_scroll: [prose::timeline::PageScroll; 2],
     /// The page's and the session's events, as the window listens to them.
     _page_watch: Vec<gpui_kit::Subscription>,
     /// Closes the project cleanly when the program quits without closing
@@ -464,6 +475,7 @@ impl Render for MainWindow {
         let has_page = self.has_page(cx);
         let has_project = self.has_project(cx);
         let viewport = window.viewport_size();
+        self.follow_scrollbars(cx);
         self.lay_out(f32::from(viewport.width), f32::from(viewport.height), cx);
         let token = if has_page {
             Token::BgCanvas
@@ -591,11 +603,13 @@ impl Render for MainWindow {
                     .child(self.left_dock(dock, window, cx))
                     .child(self.dock_edge(dock, cx));
             }
+            root = root.child(self.status_bar(cx));
             root = root.child(self.tooltips.clone());
         } else {
             root = root.child(div().id("window-content").flex_1().min_h_0().w_full());
         }
         root = self.with_overlays(root, cx);
+        root = root.children(self.chronology_panel(window, cx));
         root = root.children(frame_counter(self, cx));
         let framed = kit::chrome::with_resize_bands(root, window);
         // The times of the driver's probe end with the paint of its node,
@@ -744,6 +758,10 @@ fn open_window_of(
                     frames: 0,
                     style,
                     overlays: overlays::Overlays::new(window, cx),
+                    picker: None,
+                    timelines: Default::default(),
+                    rail_grab: Default::default(),
+                    page_scroll: Default::default(),
                     _page_watch: Vec::new(),
                     _on_quit: cx.on_app_quit(|this: &mut MainWindow, cx| {
                         this.quit(cx);

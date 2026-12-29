@@ -10,8 +10,8 @@
 pub const TITLE_BAR: f32 = 36.0;
 /// The width of the activity rail.
 pub const RAIL: f32 = 40.0;
-/// The status bar's height: none until the bar is drawn.
-pub const STATUS_BAR: f32 = 0.0;
+/// The status bar's height, with its hairline along the top.
+pub const STATUS_BAR: f32 = 24.0;
 /// The narrowest a pane may be before two of them stack.
 pub const PANE_MIN: f32 = 480.0;
 
@@ -73,6 +73,8 @@ pub struct ShellState {
     pub bottom: Dock,
     /// Two panes instead of one.
     pub split: bool,
+    /// The story timeline is hidden and a thin scrollbar takes its place.
+    pub timeline_collapsed: bool,
 }
 
 impl Default for ShellState {
@@ -93,6 +95,7 @@ impl Default for ShellState {
                 size: BOTTOM_DOCK,
             },
             split: false,
+            timeline_collapsed: false,
         }
     }
 }
@@ -132,8 +135,8 @@ pub struct ShellLayout {
     /// One pane, or two: left and right, or top and bottom.
     pub panes: Vec<Rect>,
     pub split: Split,
-    /// The status bar along the bottom edge. It has no height until the bar
-    /// is drawn; what stands above it (the toast) measures from its top.
+    /// The status bar along the bottom edge, the whole width of the window;
+    /// what stands above it (the toast) measures from its top.
     pub status_bar: Rect,
 }
 
@@ -166,7 +169,8 @@ pub fn solve_shell_layout(width: f32, height: f32, state: &ShellState) -> ShellL
         0.0
     };
     let body_top = TITLE_BAR.min(height);
-    let body = height - body_top;
+    let status = STATUS_BAR.min(height - body_top);
+    let body = height - body_top - status;
     let space = (width - RAIL).max(0.0);
     let left = if state.left.open {
         clamp_left_width(state.left.size)
@@ -239,6 +243,6 @@ pub fn solve_shell_layout(width: f32, height: f32, state: &ShellState) -> ShellL
             .then(|| Rect::new(centre_x, body_top + panes_height, centre_width, bottom)),
         panes,
         split,
-        status_bar: Rect::new(0.0, height, width, STATUS_BAR),
+        status_bar: Rect::new(0.0, height - status, width, status),
     }
 }

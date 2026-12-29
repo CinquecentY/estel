@@ -9,6 +9,8 @@ use gpui_kit::FocusHandle;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Transient {
     Menu,
+    /// A small panel under a control, such as a picker's field and list.
+    Popover,
 }
 
 /// A surface that stays until it is closed.

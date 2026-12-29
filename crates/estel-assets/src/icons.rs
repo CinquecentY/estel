@@ -89,6 +89,8 @@ icons! {
     // Menus
     "eye-slash" => EYE_SLASH,
     "trash" => TRASH,
+    // The current choice in a suggestion list (the Chronology picker).
+    "check" => CHECK,
     // Drawn by the design on a pin's right-click menu (Keep as Text).
     "brackets-square" => BRACKETS_SQUARE,
     // Drawn by the design beside New Arc on the Manuscript's menus.
@@ -192,6 +194,7 @@ mod tests {
         "clipboard",
         "eye-slash",
         "trash",
+        "check",
         "brackets-square",
         "folders",
         "link",

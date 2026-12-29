@@ -117,11 +117,12 @@ async fn the_bar_is_36_px_high_at_every_size_in_every_theme_and_when_inactive(
     let (_, _, _, h) = bounds_of(cx, handle, "title-bar");
     assert_eq!(h, HEIGHT, "inactive");
     let (_, page_top, _, _) = bounds_of(cx, handle, "prose-editor");
-    // Under the bar stands the tab strip, then the page.
+    // Under the bar stand the tab strip, the breadcrumb and the
+    // formatting bar, then the page.
     assert_eq!(
         page_top,
-        HEIGHT + 34.0,
-        "the page starts under the bar and the tabs"
+        HEIGHT + 34.0 + 26.0 + 30.0,
+        "the page starts under the bar, the tabs and the page's bars"
     );
 }
 

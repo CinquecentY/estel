@@ -12,10 +12,18 @@ use gpui_kit::{
     VisualTestContext, size,
 };
 
-/// How far below the top of the window the page starts: the title bar and
-/// the tab strip are above it. The page tests size the window so that the page itself has the
-/// size they ask for, and read what is painted from the page's own corner.
-pub const PANE_TOP: f32 = estel_ui::title_bar::HEIGHT + estel_ui::panes::STRIP;
+/// How far below the top of the window the page starts: the title bar, the
+/// tab strip, the breadcrumb and the formatting bar are above it. The page
+/// tests size the window so that the page itself has the size they ask for,
+/// and read what is painted from the page's own corner.
+pub const PANE_TOP: f32 = estel_ui::title_bar::HEIGHT
+    + estel_ui::panes::STRIP
+    + estel_ui::page_bars::BREADCRUMB
+    + estel_ui::page_bars::FORMAT_BAR;
+/// What lies below the page and right of it: the status bar and the story
+/// timeline.
+pub const PANE_BELOW: f32 = estel_workspace::shell::STATUS_BAR;
+pub const PANE_RIGHT: f32 = estel_ui::prose::timeline::TIMELINE;
 /// How far right of the window's left edge the page starts: the rail is to
 /// the left of it. The page tests close the left dock, so that a narrow page
 /// does not narrow the dock too.
@@ -143,11 +151,12 @@ impl Page {
     }
 
     /// Makes the page `width` by `height`; the window is as much taller as
-    /// the title bar is high, and as much wider as the rail and dock are.
+    /// the bars above and below it are high, and as much wider as the rail
+    /// and the story timeline are.
     pub fn resize(&mut self, width: f32, height: f32) {
         let new: Size<Pixels> = size(
-            Pixels::from(width + PANE_LEFT),
-            Pixels::from(height + PANE_TOP),
+            Pixels::from(width + PANE_LEFT + PANE_RIGHT),
+            Pixels::from(height + PANE_TOP + PANE_BELOW),
         );
         VisualTestContext::from_window(self.handle, &self.cx).simulate_resize(new);
         self.frame();

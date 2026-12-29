@@ -16,6 +16,12 @@ pub struct SetTheme(pub ThemeName);
 #[action(namespace = estel, no_json)]
 pub struct SetParagraphStyle(pub ParagraphStyle);
 
+/// Gives the blocks of the selection a paragraph style. No key yet; the
+/// formatting bar's style control runs it.
+#[derive(Clone, PartialEq, Debug, gpui_kit::Action)]
+#[action(namespace = estel, no_json)]
+pub struct SetBlockStyle(pub estel_core::edit::Style);
+
 /// Moves the caret, or with `extend` the end of the selection that is not
 /// anchored, by one step.
 #[derive(Clone, PartialEq, Debug, gpui_kit::Action)]
@@ -45,6 +51,9 @@ gpui_kit::actions!(
         ToggleBold,
         ToggleItalic,
         ToggleStrike,
+        ToggleBulletList,
+        ToggleNumberedList,
+        InsertSceneBreak,
         Undo,
         Redo,
         CollapseMarker,

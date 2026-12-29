@@ -130,14 +130,22 @@ impl Panes {
     }
 }
 
-/// The rectangle of the page of a pane at `pane`: below its strip. The
-/// window lays every part out on whole device pixels.
-pub fn page_rect(pane: Rect) -> Rect {
+/// The rectangle of the page of a pane at `pane`: below its strip, its
+/// breadcrumb and its formatting bar, and left of the story timeline while
+/// `timeline` shows it. The window lays every part out on whole device
+/// pixels.
+pub fn page_rect(pane: Rect, timeline: bool) -> Rect {
+    let above = STRIP + crate::page_bars::BREADCRUMB + crate::page_bars::FORMAT_BAR;
+    let rail = if timeline {
+        crate::prose::timeline::TIMELINE
+    } else {
+        0.0
+    };
     Rect::new(
         pane.x,
-        pane.y + STRIP,
-        pane.width,
-        (pane.height - STRIP).max(0.0),
+        pane.y + above,
+        (pane.width - rail).max(0.0),
+        (pane.height - above).max(0.0),
     )
 }
 
@@ -419,7 +427,7 @@ impl MainWindow {
     pub(crate) fn place_pages(&mut self, panes: &[Rect], cx: &mut App) {
         for (index, rect) in panes.iter().enumerate() {
             if let Some(view) = self.panes.shown(index).cloned() {
-                let page = page_rect(*rect);
+                let page = page_rect(*rect, !self.shell.timeline_collapsed);
                 view.update(cx, |view, _| {
                     view.set_area(page.x, page.y, page.width, page.height);
                 });

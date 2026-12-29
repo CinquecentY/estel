@@ -183,10 +183,15 @@ async fn the_rail_the_dock_and_the_page_fill_the_window_at_the_designed_sizes(
             let page = rect_of(cx, &shell, "prose-editor").expect("a page");
             let bar = rect_of(cx, &shell, "title-bar").expect("a bar");
             let header = rect_of(cx, &shell, "dock-header").expect("a header");
-            assert_eq!(rail, Rect::new(0.0, 36.0, 40.0, height - 36.0), "{theme:?}");
-            assert_eq!(dock, Rect::new(40.0, 36.0, 244.0, height - 36.0));
-            // The page stands under the pane's tab strip.
-            assert_eq!(page, Rect::new(284.0, 70.0, width - 284.0, height - 70.0));
+            // The status bar's 24 px run along the bottom.
+            assert_eq!(rail, Rect::new(0.0, 36.0, 40.0, height - 60.0), "{theme:?}");
+            assert_eq!(dock, Rect::new(40.0, 36.0, 244.0, height - 60.0));
+            // The page stands under the pane's tab strip, breadcrumb and
+            // formatting bar, left of the story timeline.
+            assert_eq!(
+                page,
+                Rect::new(284.0, 126.0, width - 284.0 - 16.0, height - 126.0 - 24.0)
+            );
             // The header is inside the dock's hairline.
             assert_eq!(header, Rect::new(40.0, 36.0, 243.0, 34.0));
             let strip = rect_of(cx, &shell, "tab-strip").expect("a tab strip");
@@ -198,7 +203,7 @@ async fn the_rail_the_dock_and_the_page_fill_the_window_at_the_designed_sizes(
                     assert!(!overlaps(a, b), "{a:?} and {b:?}");
                 }
             }
-            assert_eq!(rail.width + dock.width + page.width, width);
+            assert_eq!(rail.width + dock.width + page.width + 16.0, width);
             // Every control is there and can take the keyboard focus.
             press(cx, &shell, "f6");
             assert_eq!(focused(cx, &shell), Region::Rail);

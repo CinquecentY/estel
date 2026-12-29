@@ -469,6 +469,7 @@ impl WorkspaceSession {
         let mut shell = ShellState::default();
         shell.left.open = self.restored.left_dock.open;
         shell.left.size = clamp_left_width(self.restored.left_dock.width as f32);
+        shell.timeline_collapsed = self.restored.timeline_collapsed;
         shell
     }
 
@@ -484,7 +485,8 @@ impl WorkspaceSession {
     }
 
     /// Writes `.story/workspace.json`: the panes and tabs of `workspace`,
-    /// each tab's page as `page_of` gives it, and the left dock of `shell`.
+    /// each tab's page as `page_of` gives it, and the left dock and the
+    /// timeline of `shell`.
     /// A session without a project writes nothing; one whose project was
     /// closed refuses.
     pub fn write_workspace(
@@ -523,6 +525,7 @@ impl WorkspaceSession {
                 width: f64::from(shell.left.size),
             },
         );
+        file.timeline_collapsed = shell.timeline_collapsed;
         // A container no longer in the reading order is not kept.
         file.collapsed = self
             .folds

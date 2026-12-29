@@ -23,6 +23,7 @@ fn state(left: Option<f32>, right: Option<f32>, bottom: bool, split: bool) -> Sh
             ..defaults.bottom
         },
         split,
+        ..defaults
     }
 }
 
@@ -71,17 +72,17 @@ fn a_new_project_shows_the_rail_and_the_left_dock_at_the_designed_sizes() {
     for (width, height) in [(1024.0, 680.0), (1440.0, 900.0), (1920.0, 1080.0)] {
         let layout = solve_shell_layout(width, height, &ShellState::default());
         assert_eq!(layout.title_bar, Rect::new(0.0, 0.0, width, 36.0));
-        assert_eq!(layout.rail, Rect::new(0.0, 36.0, 40.0, height - 36.0));
+        assert_eq!(layout.rail, Rect::new(0.0, 36.0, 40.0, height - 60.0));
         assert_eq!(
             layout.left_dock,
-            Some(Rect::new(40.0, 36.0, 244.0, height - 36.0))
+            Some(Rect::new(40.0, 36.0, 244.0, height - 60.0))
         );
         assert_eq!(layout.right_dock, None);
         assert_eq!(layout.bottom_dock, None);
         assert_eq!(layout.split, Split::Single);
         assert_eq!(
             layout.panes,
-            vec![Rect::new(284.0, 36.0, width - 284.0, height - 36.0)]
+            vec![Rect::new(284.0, 36.0, width - 284.0, height - 60.0)]
         );
         assert_sound(&layout, width, height);
     }
@@ -91,7 +92,7 @@ fn a_new_project_shows_the_rail_and_the_left_dock_at_the_designed_sizes() {
 fn a_closed_left_dock_gives_its_width_to_the_page() {
     let layout = solve_shell_layout(1440.0, 900.0, &state(None, None, false, false));
     assert_eq!(layout.left_dock, None);
-    assert_eq!(layout.panes[0], Rect::new(40.0, 36.0, 1400.0, 864.0));
+    assert_eq!(layout.panes[0], Rect::new(40.0, 36.0, 1400.0, 840.0));
 }
 
 #[test]
@@ -212,13 +213,13 @@ fn the_bottom_dock_sits_under_the_panes_between_the_side_docks() {
     assert_eq!(bottom.x, layout.panes[0].x);
     assert_eq!(bottom.width, layout.panes[0].width);
     assert_eq!(bottom.y, layout.panes[0].bottom());
-    assert_eq!(bottom.bottom(), 1080.0);
+    assert_eq!(bottom.bottom(), 1080.0 - 24.0);
     let mut tall = open;
     tall.bottom.size = 2000.0;
     let most = solve_shell_layout(1920.0, 1080.0, &tall)
         .bottom_dock
         .unwrap();
-    assert!((most.height - (1080.0 - 36.0) * 0.45).abs() < 0.01);
+    assert!((most.height - (1080.0 - 60.0) * 0.45).abs() < 0.01);
     tall.bottom.size = 10.0;
     let least = solve_shell_layout(1920.0, 1080.0, &tall)
         .bottom_dock
@@ -410,9 +411,9 @@ fn every_width_gets_the_split_docks_and_panes_the_rule_gives() {
                 let got: Vec<f32> = layout.panes.iter().map(|pane| pane.width).collect();
                 assert_eq!(got, panes, "{at}");
                 if mode == Split::Stacked {
-                    let body = HEIGHT - 36.0;
+                    let body = HEIGHT - 60.0;
                     assert_eq!(layout.panes[0].height, (body / 2.0).floor(), "{at}");
-                    assert_eq!(layout.panes[1].bottom(), HEIGHT, "{at}");
+                    assert_eq!(layout.panes[1].bottom(), HEIGHT - 24.0, "{at}");
                 }
             }
         }
@@ -450,9 +451,15 @@ fn sizes_that_are_not_numbers_or_below_zero_give_a_sound_layout() {
 }
 
 #[test]
-fn the_status_bar_lies_along_the_bottom_edge_and_has_no_height_yet() {
-    let layout = solve_shell_layout(1440.0, 900.0, &ShellState::default());
-    assert_eq!(layout.status_bar, Rect::new(0.0, 900.0, 1440.0, 0.0));
-    let pane = layout.panes[0];
-    assert_eq!(pane.bottom(), layout.status_bar.y);
+fn the_status_bar_lies_along_the_bottom_edge_24_px_high() {
+    for (width, height) in [(1024.0, 680.0), (1440.0, 900.0), (1920.0, 1080.0)] {
+        let layout = solve_shell_layout(width, height, &ShellState::default());
+        assert_eq!(
+            layout.status_bar,
+            Rect::new(0.0, height - 24.0, width, 24.0)
+        );
+        let pane = layout.panes[0];
+        assert_eq!(pane.bottom(), layout.status_bar.y);
+        assert_eq!(layout.rail.bottom(), layout.status_bar.y);
+    }
 }

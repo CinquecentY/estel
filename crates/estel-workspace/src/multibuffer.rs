@@ -104,6 +104,16 @@ impl MultibufferState {
         self.scroll_top
     }
 
+    /// How tall the window onto the page is.
+    pub fn viewport_height(&self) -> f64 {
+        self.viewport_height
+    }
+
+    /// Puts the top of the window at `scroll_top`, staying inside the page.
+    pub fn scroll_to(&mut self, scroll_top: f64) {
+        self.scroll_top = self.clamp(scroll_top);
+    }
+
     /// Sets what is on screen. The scroll position stays inside the page.
     pub fn set_viewport(&mut self, scroll_top: f64, viewport_height: f64) {
         self.viewport_height = viewport_height.max(0.0);

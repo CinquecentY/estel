@@ -544,7 +544,7 @@ fn a_new_toast_takes_the_place_of_the_one_showing() {
 }
 
 #[test]
-fn the_toast_is_32_px_high_at_the_bottom_right_above_the_status_bars_place() {
+fn the_toast_is_32_px_high_at_the_bottom_right_above_the_status_bar() {
     let mut page = pasted_page();
     let (toast, viewport) = page.with_window(|window, _| {
         (
@@ -556,12 +556,12 @@ fn the_toast_is_32_px_high_at_the_bottom_right_above_the_status_bars_place() {
         window.overlays.toast.read(cx).corner()
     });
     // At rest its corner is 20 px from the right edge and 12 px above the
-    // status bar, which has no height yet.
+    // 24 px status bar.
     assert_eq!(
         corner,
         (
             f32::from(viewport.width) - 20.0,
-            f32::from(viewport.height) - 12.0
+            f32::from(viewport.height) - 24.0 - 12.0
         )
     );
     assert_eq!(f32::from(toast.size.height), 32.0);

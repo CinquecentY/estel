@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::Instant;
 
-use estel_core::{Block, BlockId, BlockKind, MarkFlags};
+use estel_core::{Block, BlockId, BlockKind};
 use estel_workspace::outline::Scope;
 use estel_workspace::{
     DocId, MultibufferState, PageState, SceneSlot, SessionEvent, WorkspaceSession,
@@ -24,6 +24,7 @@ use super::accessibility::{push_runs, push_selection, rows_for, selection_ends};
 use super::blink::Blink;
 use super::cache::{LayoutCache, LayoutKey};
 use super::caret::{Caret, first_place, pos_of};
+use super::commands::Command;
 use super::flow::{SceneLayout, layout_scene_with};
 use super::frame::{FrameBuilder, FrameRows, RowGeometry};
 use super::layout::{LayoutContext, PROSE_FONT, VisualRow, layout_block_with, token_colour};
@@ -41,6 +42,7 @@ use crate::{
     OutdentItem, Paste, PasteAsPlainText, Redo, SelectAll, StartChord, ToggleBold, ToggleItalic,
     ToggleMarkerNotes, ToggleStrike, Undo,
 };
+use crate::{InsertSceneBreak, SetBlockStyle, ToggleBulletList, ToggleNumberedList};
 
 /// How far a column or a height may move before it counts as changed, in
 /// logical pixels. Layout is in floating point and the same text lays out to
@@ -1374,16 +1376,36 @@ impl Render for ProseView {
                 this.outdent_item(cx);
             }))
             .on_action(cx.listener(|this: &mut ProseView, _: &ToggleBold, _, cx| {
-                this.toggle_format(MarkFlags::BOLD, cx);
+                this.run_command(Command::Bold, cx);
             }))
             .on_action(
                 cx.listener(|this: &mut ProseView, _: &ToggleItalic, _, cx| {
-                    this.toggle_format(MarkFlags::ITALIC, cx);
+                    this.run_command(Command::Italic, cx);
                 }),
             )
             .on_action(
                 cx.listener(|this: &mut ProseView, _: &ToggleStrike, _, cx| {
-                    this.toggle_format(MarkFlags::STRIKE, cx);
+                    this.run_command(Command::Strike, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this: &mut ProseView, action: &SetBlockStyle, _, cx| {
+                    this.run_command(Command::Style(action.0), cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this: &mut ProseView, _: &ToggleBulletList, _, cx| {
+                    this.run_command(Command::BulletList, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this: &mut ProseView, _: &ToggleNumberedList, _, cx| {
+                    this.run_command(Command::NumberedList, cx);
+                }),
+            )
+            .on_action(
+                cx.listener(|this: &mut ProseView, _: &InsertSceneBreak, _, cx| {
+                    this.run_command(Command::SceneBreak, cx);
                 }),
             )
             .on_action(

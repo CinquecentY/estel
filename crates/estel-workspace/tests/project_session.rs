@@ -437,3 +437,23 @@ fn the_left_dock_is_written_on_close_and_found_again_on_open() {
     let (wide, _) = WorkspaceSession::open_project(dir.path()).unwrap();
     assert_eq!(wide.restored_shell().left.size, 380.0);
 }
+
+#[test]
+fn a_hidden_timeline_stays_hidden_after_reopening() {
+    let (dir, session) = project(&[("a.md", "A.\n")]);
+    assert!(!session.restored_shell().timeline_collapsed);
+    let shell = ShellState {
+        timeline_collapsed: true,
+        ..ShellState::default()
+    };
+    session
+        .write_workspace(
+            &estel_workspace::tabs::Workspace::default(),
+            |_| PageState::default(),
+            &shell,
+        )
+        .unwrap();
+    drop(session);
+    let (again, _) = WorkspaceSession::open_project(dir.path()).unwrap();
+    assert!(again.restored_shell().timeline_collapsed);
+}

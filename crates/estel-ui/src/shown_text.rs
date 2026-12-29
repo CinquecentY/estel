@@ -93,6 +93,44 @@ pub const NEW_ARC: &str = "New Arc";
 /// The field a new row is named in, aloud.
 pub const NAME: &str = "Name";
 
+/// The bar above the page that names where the caret is, aloud.
+pub const BREADCRUMB: &str = "Breadcrumb";
+/// The day-label picker: its spoken name and what an unset one reads.
+pub const CHRONOLOGY: &str = "Chronology";
+/// The formatting bar, aloud, and its controls with their keys.
+pub const FORMATTING: &str = "Formatting";
+pub const PARAGRAPH_STYLE: &str = "Paragraph Style";
+pub const BODY: &str = "Body";
+pub const HEADING_1: &str = "Heading 1";
+pub const HEADING_2: &str = "Heading 2";
+pub const HEADING_3: &str = "Heading 3";
+pub const QUOTE: &str = "Quote";
+pub const BOLD: &str = "Bold";
+pub const BOLD_KEY: &str = "Ctrl+B";
+pub const ITALIC: &str = "Italic";
+pub const ITALIC_KEY: &str = "Ctrl+I";
+pub const STRIKETHROUGH: &str = "Strikethrough";
+pub const STRIKETHROUGH_KEY: &str = "Ctrl+Shift+X";
+pub const BULLET_LIST: &str = "Bullet List";
+pub const NUMBERED_LIST: &str = "Numbered List";
+pub const SCENE_BREAK: &str = "Scene Break";
+/// The rail at the right edge of the page, aloud, and its menus.
+/// What stands for the parts of the breadcrumb's path that do not fit, and
+/// what goes between the parts when the path is read aloud.
+pub const PATH_CUT: &str = "…";
+pub const PATH_SEPARATOR: &str = " › ";
+/// A formatting button that is on, aloud.
+pub const PRESSED: &str = "pressed";
+pub const STORY_TIMELINE: &str = "Story Timeline";
+pub const HIDE_TIMELINE: &str = "Hide Story Timeline";
+pub const SHOW_TIMELINE: &str = "Show Story Timeline";
+/// The status bar, aloud, and its counts: “Manuscript: 64,280 w”.
+pub const STATUS_BAR: &str = "Status bar";
+pub const SCENE: &str = "Scene";
+pub const SELECTION: &str = "Selection";
+pub const WORDS: &str = "w";
+pub const COUNT_DOT: &str = "·";
+
 /// Every constant above.
 #[cfg(test)]
 const ALL: &[&str] = &[
@@ -147,6 +185,35 @@ const ALL: &[&str] = &[
     UNTITLED_SCENE,
     CHAPTER,
     ARC,
+    BREADCRUMB,
+    CHRONOLOGY,
+    FORMATTING,
+    PARAGRAPH_STYLE,
+    BODY,
+    HEADING_1,
+    HEADING_2,
+    HEADING_3,
+    QUOTE,
+    BOLD,
+    BOLD_KEY,
+    ITALIC,
+    ITALIC_KEY,
+    STRIKETHROUGH,
+    STRIKETHROUGH_KEY,
+    BULLET_LIST,
+    NUMBERED_LIST,
+    SCENE_BREAK,
+    PATH_CUT,
+    PATH_SEPARATOR,
+    PRESSED,
+    STORY_TIMELINE,
+    HIDE_TIMELINE,
+    SHOW_TIMELINE,
+    STATUS_BAR,
+    SCENE,
+    SELECTION,
+    WORDS,
+    COUNT_DOT,
 ];
 
 /// `count` with a comma between thousands, as counts are shown.
@@ -160,6 +227,31 @@ pub fn thousands(count: usize) -> String {
         out.push(digit);
     }
     out
+}
+
+/// `count` as a count of words: “64,280 w”.
+pub fn words(count: usize) -> String {
+    format!("{} {WORDS}", thousands(count))
+}
+
+/// The status bar's two counts: the manuscript's, or the selection's while
+/// text is selected, then the scene's.
+pub fn status_counts(
+    manuscript: usize,
+    selection: Option<usize>,
+    scene: usize,
+) -> (String, String) {
+    let first = match selection {
+        Some(count) => format!("{SELECTION}: {}", words(count)),
+        None => format!("{MANUSCRIPT}: {}", words(manuscript)),
+    };
+    (first, format!("{SCENE}: {}", words(scene)))
+}
+
+/// The count of a scene's container, shown over the status bar's counts:
+/// “Chapter 14: 4,120 w”.
+pub fn container_count(name: &str, count: usize) -> String {
+    format!("{name}: {}", words(count))
 }
 
 /// The paste toast's line and its first link, with the real counts.
@@ -179,7 +271,25 @@ pub fn paste_toast(words: usize, breaks: usize) -> (String, String) {
 
 #[cfg(test)]
 mod tests {
-    use super::{ALL, paste_toast, thousands};
+    use super::{ALL, container_count, paste_toast, status_counts, thousands};
+
+    #[test]
+    fn the_status_bar_reads_manuscript_or_selection_then_scene() {
+        let read = |(a, b): (String, String)| format!("{a} · {b}");
+        assert_eq!(
+            read(status_counts(64_280, None, 1_842)),
+            "Manuscript: 64,280 w · Scene: 1,842 w"
+        );
+        assert_eq!(
+            read(status_counts(64_280, Some(17), 1_842)),
+            "Selection: 17 w · Scene: 1,842 w"
+        );
+        assert_eq!(
+            read(status_counts(0, None, 0)),
+            "Manuscript: 0 w · Scene: 0 w"
+        );
+        assert_eq!(container_count("Chapter 14", 4120), "Chapter 14: 4,120 w");
+    }
 
     #[test]
     fn counts_get_a_comma_between_thousands_and_the_toast_its_numbers() {

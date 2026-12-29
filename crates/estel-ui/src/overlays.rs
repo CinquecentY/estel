@@ -454,6 +454,8 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A picker open over the old project goes without writing.
+        self.end_chronology(false, false, window, cx);
         let parts = crate::page_parts(session, self.style, window, cx);
         // A new project gets a tree of its own, as a new window does.
         let folds = parts.session.read(cx).folds().to_vec();
