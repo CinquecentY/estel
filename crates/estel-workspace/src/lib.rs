@@ -14,7 +14,9 @@ pub mod tree;
 mod workspace_session;
 
 pub use autosave::{AUTOSAVE_DELAY, Autosave};
-pub use document_store::{DocId, DocumentStore, OpenDoc, Saved, SkippedFile, StoreError};
+pub use document_store::{
+    DocId, DocumentStore, OpenDoc, ReadScene, Saved, SkippedFile, StoreError,
+};
 pub use height_map::HeightMap;
 pub use history::{
     DocSelection, EditHistory, EditTransaction, GROUP_WINDOW, HistoryLimits, Intent, Status, Step,

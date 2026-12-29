@@ -69,8 +69,18 @@ impl Counts {
     }
 }
 
+/// When `main` began, for the time to the first frame.
+static STARTED: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+/// The program began.
+pub fn program_began() {
+    let _ = STARTED.set(Instant::now());
+}
+
 #[derive(Default)]
 struct Probe {
+    /// From `main` to the end of the first frame's paint.
+    first_frame: Option<f32>,
     /// Keys that arrived since the last frame ended.
     waiting: Vec<Instant>,
     frame_start: Option<Instant>,
@@ -95,7 +105,10 @@ pub fn key_arrived(keystroke: &Keystroke) {
     PROBE.with(|probe| {
         let probe = &mut *probe.borrow_mut();
         if clear {
-            *probe = Probe::default();
+            *probe = Probe {
+                first_frame: probe.first_frame,
+                ..Probe::default()
+            };
         } else {
             probe.waiting.push(Instant::now());
         }
@@ -116,6 +129,11 @@ fn frame_ended() {
         if let Some(start) = probe.frame_start.take() {
             probe.frames.add(millis(start, now));
         }
+        if probe.first_frame.is_none()
+            && let Some(began) = STARTED.get()
+        {
+            probe.first_frame = Some(millis(*began, now));
+        }
         for key in std::mem::take(&mut probe.waiting) {
             probe.keys.add(millis(key, now));
         }
@@ -127,9 +145,10 @@ fn reading() -> String {
     PROBE.with(|probe| {
         let probe = probe.borrow();
         format!(
-            "keys {}; frames {}",
+            "keys {}; frames {}; first frame {:.1}",
             probe.keys.reading(),
-            probe.frames.reading()
+            probe.frames.reading(),
+            probe.first_frame.unwrap_or(0.0)
         )
     })
 }
@@ -167,7 +186,7 @@ mod tests {
         super::frame_ended();
         assert!(super::reading().contains("; frames 2 median "));
         super::key_arrived(&Keystroke::parse("ctrl-shift-f7").unwrap());
-        assert_eq!(super::reading(), "keys 0; frames 0");
+        assert!(super::reading().starts_with("keys 0; frames 0; first frame "));
     }
 
     #[test]

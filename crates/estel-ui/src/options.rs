@@ -6,7 +6,7 @@ use crate::prose::typography::ParagraphStyle;
 use crate::theme::ThemeName;
 
 /// The theme and paragraph style to start in and the project to open.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Options {
     /// Slate Dark unless `--theme` names another.
     pub theme: ThemeName,

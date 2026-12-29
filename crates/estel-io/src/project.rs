@@ -54,6 +54,9 @@ pub struct ListedScene {
     pub path: PathBuf,
     /// The listed file is not on disk. It stays in the manifest.
     pub missing: bool,
+    /// The file was found by the walk over `manuscript/`, which follows no
+    /// link: it is inside the project, and reading it needs no other check.
+    pub checked: bool,
 }
 
 /// An open project. The lock is held for as long as this lives.
@@ -213,7 +216,7 @@ pub fn open(folder: &Path) -> Result<OpenedProject, OpenError> {
         );
     }
     let scene_ids = manifest.scenes().iter().map(|s| s.id.clone()).collect();
-    let scenes = listed_scenes(folder, &manifest, &pass.found_as);
+    let scenes = listed_scenes(folder, &manifest, &pass.found_as, &pass.on_disk);
     Ok(OpenedProject {
         root: folder.to_path_buf(),
         manifest,
@@ -258,6 +261,8 @@ struct Pass {
     unlisted: Vec<PathBuf>,
     /// Listed paths found on disk under another case of the name.
     found_as: HashMap<String, String>,
+    /// Every `.md` file the walk over `manuscript/` found.
+    on_disk: HashSet<String>,
 }
 
 /// Every `.md` file under `manuscript/`, as a path from the project folder
@@ -357,6 +362,7 @@ fn startup_pass(root: &Path, manifest: &mut Manifest) -> Pass {
         }));
         pass.changed = true;
     }
+    pass.on_disk = on_disk.iter().cloned().collect();
     pass
 }
 
@@ -423,6 +429,7 @@ fn listed_scenes(
     root: &Path,
     manifest: &Manifest,
     found_as: &HashMap<String, String>,
+    walked: &HashSet<String>,
 ) -> Vec<ListedScene> {
     let mut seen = HashSet::new();
     let mut scenes = Vec::new();
@@ -432,6 +439,16 @@ fn listed_scenes(
             continue;
         }
         let path = relative_path(root, on_disk);
+        // The walk follows no link, so a file it found is inside and there.
+        if walked.contains(on_disk.as_str()) {
+            scenes.push(ListedScene {
+                id: scene.id.clone(),
+                path,
+                missing: false,
+                checked: true,
+            });
+            continue;
+        }
         let missing = match reach(root, &path) {
             Reach::Inside => !std::fs::metadata(&path).is_ok_and(|meta| meta.is_file()),
             Reach::Missing => true,
@@ -447,6 +464,7 @@ fn listed_scenes(
             id: scene.id.clone(),
             path,
             missing,
+            checked: false,
         });
     }
     scenes

@@ -945,11 +945,18 @@ fn open_project(options: &Options) -> Result<WorkspaceSession, Notice> {
 
 /// Starts the program and returns when the last window has closed.
 pub fn run() {
+    #[cfg(feature = "driver")]
+    probe::program_began();
     let options = Options::parse(std::env::args().skip(1));
     for problem in &options.problems {
         eprintln!("estel: {problem}");
     }
-    let opened = open_project(&options);
+    // The project opens while the toolkit starts; the first window waits
+    // for it, so it shows the page from its first frame.
+    let opening = {
+        let options = options.clone();
+        std::thread::spawn(move || open_project(&options))
+    };
     gpui_kit::application()
         .with_assets(assets::EstelAssets)
         .with_quit_mode(QuitMode::LastWindowClosed)
@@ -961,6 +968,9 @@ pub fn run() {
             }
             let config = config_folder(std::env::var_os("ESTEL_CONFIG_DIR"))
                 .map(|folder| ConfigFile::read(folder.join(config::FILE_NAME)));
+            let opened = opening
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
             match opened {
                 Ok(session) => open_window_of(
                     cx,

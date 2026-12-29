@@ -82,6 +82,14 @@ impl OpenDoc {
     }
 }
 
+/// A scene file read and parsed, not yet in the store: the file as the
+/// system names it, and its document.
+#[derive(Debug)]
+pub struct ReadScene {
+    file: PathBuf,
+    doc: SceneDoc,
+}
+
 /// A file of a folder that was not opened, and why.
 #[derive(Debug)]
 pub struct SkippedFile {
@@ -246,34 +254,69 @@ impl DocumentStore {
 
     /// Opens a scene file, or returns the document that already holds it.
     pub fn open(&mut self, path: &Path) -> Result<DocId, StoreError> {
-        self.check(path)?;
-        let file = std::fs::canonicalize(path).map_err(|source| FileError::Read {
-            path: path.to_path_buf(),
-            source,
-        })?;
+        Self::check_read(self.root.as_deref(), path, false)?;
+        let file = canonical(path)?;
         if let Some(id) = self.by_file.get(&file) {
             return Ok(*id);
         }
-        let doc = SceneDoc::parse(&read_text(path)?).map_err(|source| StoreError::Damaged {
-            path: path.to_path_buf(),
-            source,
-        })?;
+        let doc = parse_file(path)?;
+        Ok(self.insert_read(path, ReadScene { file, doc }))
+    }
+
+    fn check_read(root: Option<&Path>, path: &Path, checked: bool) -> Result<(), StoreError> {
+        match root {
+            Some(root) if !checked && reach(root, path) == Reach::Outside => {
+                Err(StoreError::Outside {
+                    path: path.to_path_buf(),
+                })
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Reads and parses a scene file for [`Self::insert_read`], without
+    /// touching the store, so that many files can be read at once. A file
+    /// `checked` was found inside the project by a walk that follows no link
+    /// and is read without checking its path again; any other path below
+    /// `root` is checked. Every write keeps its own check.
+    pub fn read_scene(
+        root: Option<&Path>,
+        path: &Path,
+        checked: bool,
+    ) -> Result<ReadScene, StoreError> {
+        Self::check_read(root, path, checked)?;
+        let file = canonical(path)?;
+        let doc = parse_file(path)?;
+        Ok(ReadScene { file, doc })
+    }
+
+    /// Puts a scene read by [`Self::read_scene`] into the store, or returns
+    /// the document that already holds its file.
+    pub fn insert_read(&mut self, path: &Path, read: ReadScene) -> DocId {
+        if let Some(id) = self.by_file.get(&read.file) {
+            return *id;
+        }
         let id = DocId(self.next_id);
         self.next_id += 1;
         self.docs.insert(
             id,
             OpenDoc {
                 path: path.to_path_buf(),
-                doc,
+                doc: read.doc,
                 version: 0,
                 saved_version: 0,
                 scene_id: None,
                 stamp: None,
             },
         );
-        self.by_file.insert(file, id);
+        self.by_file.insert(read.file, id);
         self.order.push(id);
-        Ok(id)
+        id
+    }
+
+    /// The project folder the store belongs to, if any.
+    pub fn root(&self) -> Option<&Path> {
+        self.root.as_deref()
     }
 
     pub fn get(&self, id: DocId) -> Option<&OpenDoc> {
@@ -364,6 +407,24 @@ impl DocumentStore {
             .filter_map(|id| self.save_and_tell(id))
             .collect()
     }
+}
+
+/// The file as the system names it, for telling two names of one file apart.
+fn canonical(path: &Path) -> Result<PathBuf, StoreError> {
+    std::fs::canonicalize(path).map_err(|source| {
+        StoreError::File(FileError::Read {
+            path: path.to_path_buf(),
+            source,
+        })
+    })
+}
+
+/// The scene a file holds.
+fn parse_file(path: &Path) -> Result<SceneDoc, StoreError> {
+    SceneDoc::parse(&read_text(path)?).map_err(|source| StoreError::Damaged {
+        path: path.to_path_buf(),
+        source,
+    })
 }
 
 /// Puts `id` into the frontmatter, and the file's name as the title when

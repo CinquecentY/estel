@@ -124,8 +124,14 @@ impl WorkspaceSession {
         let project = estel_io::project::open(folder)?;
         let mut store = DocumentStore::for_project(&project.root);
         let mut skipped = Vec::new();
-        for scene in project.scenes.iter().filter(|scene| !scene.missing) {
-            match store.open(&scene.path) {
+        let present: Vec<&estel_io::project::ListedScene> = project
+            .scenes
+            .iter()
+            .filter(|scene| !scene.missing)
+            .collect();
+        let read = read_scenes(&project.root, &present);
+        for (scene, read) in present.into_iter().zip(read) {
+            match read.map(|read| store.insert_read(&scene.path, read)) {
                 Ok(doc) => {
                     let open = store.get_mut(doc).expect("just opened");
                     if open.scene_id.is_some() {
@@ -708,6 +714,43 @@ impl WorkspaceSession {
         cx.notify();
         true
     }
+}
+
+/// Reads and parses `scenes` on a few threads at once. The results are in
+/// the order of `scenes`, whatever order the threads finish in; a thread that
+/// panics makes this panic too.
+fn read_scenes(
+    root: &Path,
+    scenes: &[&estel_io::project::ListedScene],
+) -> Vec<Result<crate::document_store::ReadScene, StoreError>> {
+    const MOST_THREADS: usize = 8;
+    let threads = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .clamp(1, MOST_THREADS);
+    let per_thread = scenes.len().div_ceil(threads).max(1);
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = scenes
+            .chunks(per_thread)
+            .map(|chunk| {
+                scope.spawn(move || {
+                    chunk
+                        .iter()
+                        .map(|scene| {
+                            DocumentStore::read_scene(Some(root), &scene.path, scene.checked)
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| {
+                worker
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .collect()
+    })
 }
 
 /// The place `byte` of block `index` as one offset into the scene's text:
