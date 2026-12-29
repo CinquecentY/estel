@@ -157,6 +157,7 @@ impl WorkspaceSession {
             None => Ok(None),
         };
         self.outline = Outline::of(&made.manifest);
+        self.outline_stamp += 1;
         self.manifest = Some(made.manifest);
         Ok(Created {
             id: made.id,

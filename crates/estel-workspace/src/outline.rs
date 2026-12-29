@@ -68,6 +68,31 @@ pub struct Outline {
     parents: HashMap<String, Option<String>>,
     /// The scenes directly in each container, and at the top under `None`.
     groups: HashMap<Option<String>, Vec<String>>,
+    /// The container each container stands directly in; `None` for the top.
+    container_parents: HashMap<String, Option<String>>,
+    /// How many arcs stand inside each container, at any depth.
+    arcs_inside: HashMap<String, usize>,
+    /// How many arcs the story holds.
+    arcs: usize,
+}
+
+/// What an opening of a page is: the story's, an arc's or a chapter's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OpeningKind {
+    Story,
+    Arc,
+    Chapter,
+}
+
+/// A heading a page shows above a scene and never writes anywhere: the
+/// story's title, or an arc's or a chapter's label ("Chapter 14", shown in
+/// capitals) and title.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Opening {
+    pub kind: OpeningKind,
+    /// Empty for the story.
+    pub label: String,
+    pub title: Option<String>,
 }
 
 impl Outline {
@@ -123,6 +148,16 @@ impl Outline {
                         .filter(|word| !word.is_empty())
                         .unwrap_or(if roman { ARC } else { CHAPTER })
                         .to_owned();
+                    self.container_parents
+                        .insert(container.id.clone(), parent.map(str::to_owned));
+                    if roman {
+                        self.arcs += 1;
+                        let mut above = parent.map(str::to_owned);
+                        while let Some(id) = above {
+                            *self.arcs_inside.entry(id.clone()).or_default() += 1;
+                            above = self.container_parents.get(&id).cloned().flatten();
+                        }
+                    }
                     let count = counters.entry((word.clone(), roman)).or_default();
                     *count += 1;
                     let number = *count;
@@ -181,6 +216,75 @@ impl Outline {
         self.scene_numbers.get(id).copied()
     }
 
+    /// The containers that hold `scene`, the outermost first.
+    pub fn containers_of(&self, scene: &str) -> Vec<String> {
+        let mut chain = Vec::new();
+        let mut at = self.parents.get(scene).cloned().flatten();
+        while let Some(id) = at {
+            at = self.container_parents.get(&id).cloned().flatten();
+            chain.push(id);
+        }
+        chain.reverse();
+        chain
+    }
+
+    /// The openings a page of `scope` shows above `scene`, the outermost
+    /// first. `shown` says which scenes the page shows: an opening stands
+    /// above the first of its container's scenes that the page shows. A
+    /// scene's own page shows none; Full Manuscript starts with the story's;
+    /// arcs show theirs only where the page holds more than one arc.
+    pub fn openings_above(
+        &self,
+        scope: &Scope,
+        scene: &str,
+        shown: impl Fn(&str) -> bool,
+    ) -> Vec<Opening> {
+        let chain = self.containers_of(scene);
+        let (inside, arcs, story) = match scope {
+            Scope::Scene(_) => return Vec::new(),
+            Scope::Manuscript => (&chain[..], self.arcs, true),
+            Scope::Container(id) => match chain.iter().position(|c| c == id) {
+                Some(at) => {
+                    let own = usize::from(self.containers.get(id).is_some_and(|c| c.roman));
+                    let arcs = self.arcs_inside.get(id).copied().unwrap_or(0) + own;
+                    (&chain[at..], arcs, false)
+                }
+                None => return Vec::new(),
+            },
+        };
+        let first_shown = |scenes: &[String]| scenes.iter().find(|id| shown(id)).cloned();
+        let mut openings = Vec::new();
+        if story && first_shown(&self.order).as_deref() == Some(scene) {
+            openings.push(Opening {
+                kind: OpeningKind::Story,
+                label: String::new(),
+                title: None,
+            });
+        }
+        for id in inside {
+            let Some(entry) = self.containers.get(id) else {
+                continue;
+            };
+            if first_shown(&entry.scenes).as_deref() != Some(scene) {
+                continue;
+            }
+            let kind = if entry.roman {
+                if arcs < 2 {
+                    continue;
+                }
+                OpeningKind::Arc
+            } else {
+                OpeningKind::Chapter
+            };
+            openings.push(Opening {
+                kind,
+                label: container_name(entry),
+                title: entry.title.as_deref().and_then(one_line),
+            });
+        }
+        openings
+    }
+
     /// Whether the reading order holds what `scope` names.
     pub fn holds(&self, scope: &Scope) -> bool {
         match scope {
@@ -221,13 +325,18 @@ pub fn one_line(title: &str) -> Option<String> {
     (!line.is_empty()).then(|| line.to_owned())
 }
 
-fn container_label(entry: &ContainerEntry) -> String {
+/// A container's word and number: "Chapter 14", "Arc II".
+fn container_name(entry: &ContainerEntry) -> String {
     let number = if entry.roman {
         roman(entry.number)
     } else {
         entry.number.to_string()
     };
-    let named = format!("{} {number}", entry.word);
+    format!("{} {number}", entry.word)
+}
+
+fn container_label(entry: &ContainerEntry) -> String {
+    let named = container_name(entry);
     match entry.title.as_deref().and_then(one_line) {
         Some(title) => format!("{named}: {title}"),
         None => named,
@@ -302,6 +411,192 @@ manuscript:
         children:
           - { id: s4, path: manuscript/Arc (2)/Chapter/d.md }
 ";
+
+    /// The openings above `scene` on a page of `scope`, as (kind, label,
+    /// title), with every scene shown but those in `hidden`.
+    fn openings(
+        outline: &Outline,
+        scope: &Scope,
+        scene: &str,
+        hidden: &[&str],
+    ) -> Vec<(OpeningKind, String, Option<String>)> {
+        outline
+            .openings_above(scope, scene, |id| !hidden.contains(&id))
+            .into_iter()
+            .map(|o| (o.kind, o.label, o.title))
+            .collect()
+    }
+
+    #[test]
+    fn full_manuscript_opens_with_the_story_then_each_arc_and_chapter() {
+        use OpeningKind::{Arc, Chapter, Story};
+        let outline = Outline::of(&manifest(TWO_ARCS));
+        let m = Scope::Manuscript;
+        assert_eq!(
+            openings(&outline, &m, "s1", &[]),
+            [
+                (Story, String::new(), None),
+                (Arc, "Arc I".into(), Some("The Road".into())),
+                (Chapter, "Chapter 1".into(), Some("The Gate".into())),
+            ]
+        );
+        // A scene that is not first in its chapter has none.
+        assert!(openings(&outline, &m, "s2", &[]).is_empty());
+        assert_eq!(
+            openings(&outline, &m, "s3", &[]),
+            [(Chapter, "Chapter 2".into(), None)]
+        );
+        // An arc without a title: its label alone.
+        assert_eq!(
+            openings(&outline, &m, "s4", &[]),
+            [
+                (Arc, "Arc II".into(), None),
+                (Chapter, "Chapter 3".into(), Some("Deep Vault".into())),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_scene_page_has_none_and_a_chapter_page_starts_with_its_own() {
+        use OpeningKind::Chapter;
+        let outline = Outline::of(&manifest(TWO_ARCS));
+        assert!(openings(&outline, &Scope::Scene("s1".into()), "s1", &[]).is_empty());
+        let chapter = Scope::Container("ch_1".into());
+        assert_eq!(
+            openings(&outline, &chapter, "s1", &[]),
+            [(Chapter, "Chapter 1".into(), Some("The Gate".into()))]
+        );
+        // A scene of another container is not on that page.
+        assert!(openings(&outline, &chapter, "s3", &[]).is_empty());
+    }
+
+    #[test]
+    fn an_arc_page_shows_its_chapters_and_no_arc_opening_for_one_arc() {
+        use OpeningKind::Chapter;
+        let outline = Outline::of(&manifest(TWO_ARCS));
+        let arc = Scope::Container("arc_1".into());
+        assert_eq!(
+            openings(&outline, &arc, "s1", &[]),
+            [(Chapter, "Chapter 1".into(), Some("The Gate".into()))]
+        );
+        assert_eq!(
+            openings(&outline, &arc, "s3", &[]),
+            [(Chapter, "Chapter 2".into(), None)]
+        );
+    }
+
+    #[test]
+    fn a_story_with_one_arc_shows_no_arc_opening() {
+        use OpeningKind::{Chapter, Story};
+        let one = "title: T
+manuscript:
+  - id: arc_1
+    label: Arc
+    title: Only
+    folder: manuscript/Arc
+    children:
+      - id: ch_1
+        label: Chapter
+        folder: manuscript/Arc/Chapter
+        children:
+          - { id: s1, path: manuscript/Arc/Chapter/a.md }
+";
+        let outline = Outline::of(&manifest(one));
+        assert_eq!(
+            openings(&outline, &Scope::Manuscript, "s1", &[]),
+            [
+                (Story, String::new(), None),
+                (Chapter, "Chapter 1".into(), None)
+            ]
+        );
+    }
+
+    #[test]
+    fn nested_arcs_count_and_their_own_word_is_used() {
+        use OpeningKind::{Arc, Chapter, Story};
+        let nested = "title: T
+manuscript:
+  - id: part_1
+    label: Part
+    title: First
+    folder: manuscript/Part
+    children:
+      - id: arc_1
+        label: Arc
+        folder: manuscript/Part/Arc
+        children:
+          - id: ch_1
+            label: Chapter
+            folder: manuscript/Part/Arc/Chapter
+            children:
+              - { id: s1, path: manuscript/Part/Arc/Chapter/a.md }
+";
+        let outline = Outline::of(&manifest(nested));
+        assert_eq!(
+            openings(&outline, &Scope::Manuscript, "s1", &[]),
+            [
+                (Story, String::new(), None),
+                (Arc, "Part I".into(), Some("First".into())),
+                (Arc, "Arc I".into(), None),
+                (Chapter, "Chapter 1".into(), None),
+            ]
+        );
+        // The part's page holds two arcs: the part's own and the one in it.
+        assert_eq!(
+            openings(&outline, &Scope::Container("part_1".into()), "s1", &[]).len(),
+            3
+        );
+        // The inner arc's page holds one.
+        assert_eq!(
+            openings(&outline, &Scope::Container("arc_1".into()), "s1", &[]),
+            [(Chapter, "Chapter 1".into(), None)]
+        );
+    }
+
+    #[test]
+    fn an_opening_stands_above_the_first_scene_the_page_shows() {
+        use OpeningKind::{Arc, Chapter, Story};
+        let outline = Outline::of(&manifest(TWO_ARCS));
+        // The chapter's first scene is missing: the next one takes it, and
+        // with it the story's and the arc's.
+        assert_eq!(
+            openings(&outline, &Scope::Manuscript, "s2", &["s1"]),
+            [
+                (Story, String::new(), None),
+                (Arc, "Arc I".into(), Some("The Road".into())),
+                (Chapter, "Chapter 1".into(), Some("The Gate".into())),
+            ]
+        );
+    }
+
+    #[test]
+    fn scenes_directly_under_the_manuscript_and_empty_chapters_get_none() {
+        let loose = "title: T
+manuscript:
+  - { id: s0, path: manuscript/loose.md }
+  - id: ch_1
+    label: Chapter
+    folder: manuscript/Chapter
+    children: []
+  - id: ch_2
+    label: Chapter
+    folder: manuscript/Chapter (2)
+    children:
+      - { id: s1, path: manuscript/Chapter (2)/a.md }
+";
+        let outline = Outline::of(&manifest(loose));
+        let m = Scope::Manuscript;
+        // The first scene still carries the story's opening, nothing more.
+        assert_eq!(
+            openings(&outline, &m, "s0", &[]),
+            [(OpeningKind::Story, String::new(), None)]
+        );
+        // The empty chapter shows nothing; the next counts on.
+        assert_eq!(
+            openings(&outline, &m, "s1", &[]),
+            [(OpeningKind::Chapter, "Chapter 2".into(), None)]
+        );
+    }
 
     #[test]
     fn chapters_count_through_the_whole_story_across_arcs_and_arcs_in_roman() {

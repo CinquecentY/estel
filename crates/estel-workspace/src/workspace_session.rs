@@ -85,6 +85,8 @@ pub struct WorkspaceSession {
     restored: WorkspaceFile,
     /// The reading order's levels, numbers and labels.
     outline: Outline,
+    /// How many times the outline was made again since the session began.
+    outline_stamp: u64,
     /// The document of each scene of the reading order that is open.
     scene_docs: HashMap<String, DocId>,
     /// `.story/workspace.json` could not be read and could not be put aside:
@@ -195,6 +197,7 @@ impl WorkspaceSession {
                 history: EditHistory::default(),
                 lock: Some(project.lock),
                 outline: Outline::of(&project.manifest),
+                outline_stamp: 0,
                 manifest: Some(project.manifest.clone()),
                 scene_docs,
                 keep_session_file,
@@ -251,6 +254,12 @@ impl WorkspaceSession {
         &self.outline
     }
 
+    /// Changes each time the outline is made again, so that a page knows its
+    /// openings may have changed.
+    pub fn outline_stamp(&self) -> u64 {
+        self.outline_stamp
+    }
+
     /// Whether the project has what `scope` names: the manuscript; a
     /// container of the reading order; a scene that is open.
     pub fn holds(&self, scope: &Scope) -> bool {
@@ -298,6 +307,26 @@ impl WorkspaceSession {
             _ => None,
         };
         self.outline.label(scope, title.as_deref())
+    }
+
+    /// The openings a page of `scope` shows above the scene of `doc`, the
+    /// outermost first: display only, never part of a document.
+    pub fn openings_above(&self, scope: &Scope, doc: DocId) -> Vec<crate::outline::Opening> {
+        let Some(scene) = self
+            .store
+            .get(doc)
+            .and_then(|open| open.scene_id.as_deref())
+        else {
+            return Vec::new();
+        };
+        self.outline
+            .openings_above(scope, scene, |id| self.scene_docs.contains_key(id))
+    }
+
+    /// The label the tree shows for the scene of `doc`: its number and title.
+    pub fn scene_label(&self, doc: DocId) -> Option<String> {
+        let id = self.store.get(doc)?.scene_id.clone()?;
+        Some(self.label_of(&Scope::Scene(id)))
     }
 
     /// The title of the open scene `id` as the page names it, and its word
