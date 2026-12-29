@@ -1056,9 +1056,6 @@ fn config_folder(variable: Option<std::ffi::OsString>) -> Option<PathBuf> {
     }
 }
 
-/// The system's Documents folder, the first place offered for a new
-/// project: known only to the program people use running with the real
-/// settings, never to a driver build or a run whose settings are elsewhere.
 /// The folder the program logs into, given the value of
 /// `ESTEL_CONFIG_DIR`: `logs` in the folder it names, in every build, when
 /// it names one. Otherwise a build for the verification driver logs
@@ -1085,6 +1082,9 @@ fn slow_writes() -> Option<std::time::Duration> {
     Some(std::time::Duration::from_millis(millis))
 }
 
+/// The system's Documents folder, the first place offered for a new
+/// project: known only to the program people use running with the real
+/// settings, never to a driver build or a run whose settings are elsewhere.
 fn documents_folder(variable: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
     let redirected = variable.is_some_and(|v| !v.is_empty());
     if cfg!(feature = "driver") || redirected {

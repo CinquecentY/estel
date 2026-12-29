@@ -40,7 +40,6 @@ pub enum StoreError {
     },
 }
 
-/// One open scene.
 impl From<GateError> for StoreError {
     fn from(error: GateError) -> Self {
         match error {
@@ -51,6 +50,7 @@ impl From<GateError> for StoreError {
     }
 }
 
+/// One open scene.
 #[derive(Debug)]
 pub struct OpenDoc {
     pub path: PathBuf,

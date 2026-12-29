@@ -3,11 +3,12 @@
 //!
 //! The order, when a project is open: its changed scenes are saved first,
 //! and when that fails the prompt asks; until it is answered the project
-//! stays open with them and the new folder is not touched. Then the new project is opened and locked; a folder that does
-//! not open shows its dialog over the current project, which stays open.
-//! Only then does the current project write its tabs and let go of its
-//! lock, and the new one takes the window. A new project is made only after
-//! that first save worked.
+//! stays open with them and the new folder is not touched. Then the new
+//! project is opened and locked; a folder that does not open shows its
+//! dialog over the current project, which stays open. Only then does the
+//! current project write its tabs and let go of its lock, and the new one
+//! takes the window. A new project is made only after that first save
+//! worked, or after the prompt was told to go on.
 
 use std::path::PathBuf;
 

@@ -101,6 +101,17 @@ fn an_entry_reads_back_and_each_kind_of_damage_is_told() {
     assert_eq!(Entry::parse(live, json.as_bytes()).unwrap(), good);
     let pending = good.pending_name(1);
     assert!(pending.starts_with("scn_00000001_"), "{pending}");
+    let mut at = good.clone();
+    at.written_at = "2026-12-29T16:16:00.25Z".to_owned();
+    let hash8 = &good.text_hash[..8];
+    assert_eq!(
+        at.pending_name(1),
+        format!("scn_00000001_20261229T161600Z_{hash8}.json")
+    );
+    assert_eq!(
+        at.pending_name(2),
+        format!("scn_00000001_20261229T161600Z_{hash8}-2.json")
+    );
     assert_eq!(Entry::parse(&pending, json.as_bytes()).unwrap(), good);
     assert_eq!(
         Entry::parse(&good.pending_name(3), json.as_bytes()).unwrap(),
@@ -169,6 +180,26 @@ fn only_an_equal_body_removes_an_entry() {
     let found = promote(dir.path(), &gate, &scene(Some(TYPED)));
     assert_eq!(found.offered.len(), 1);
     assert_eq!(files(dir.path()), before);
+}
+
+#[test]
+fn an_entry_whose_id_is_not_found_is_matched_by_its_path() {
+    let (dir, gate) = project();
+    let moved = Entry::new(
+        "scn_0000ffff",
+        "manuscript/Chapter/One.md",
+        SAVED.to_owned(),
+        "0".repeat(16),
+    );
+    assert_eq!(
+        journal::scene_of(&moved, &scene(None)).map(|s| s.id.as_str()),
+        Some("scn_00000001")
+    );
+    // Its body equals that scene's file: it goes without asking.
+    journal::write_live(dir.path(), &gate, &moved).unwrap();
+    let found = promote(dir.path(), &gate, &scene(Some(SAVED)));
+    assert!(found.offered.is_empty());
+    assert!(files(dir.path()).is_empty());
 }
 
 #[test]

@@ -574,3 +574,31 @@ async fn a_save_whose_writer_has_ended_fails_and_waits_for_nothing(cx: &mut Test
     let file = std::fs::read_to_string(dir.path().join("manuscript/Chapter/a.md")).unwrap();
     assert!(!file.contains("second"), "{file}");
 }
+
+#[gpui_kit::test]
+async fn an_entry_whose_id_is_not_found_goes_into_the_scene_at_its_path(cx: &mut TestAppContext) {
+    let (dir, mut session) = project(&[ONE]);
+    let doc = session.store().ids()[0];
+    session.release();
+    let gate = estel_io::gate::WriteGate::new(Some(dir.path()));
+    let entry = estel_io::journal::Entry::new(
+        "scn_0000ffff",
+        "manuscript/Chapter/a.md",
+        "---\nid: scn_0000ffff\ntitle: One\n---\n\nAlpha. by path\n".to_owned(),
+        "0".repeat(16),
+    );
+    estel_io::journal::write_live(dir.path(), &gate, &entry).unwrap();
+    let (again, _) = WorkspaceSession::open_project(dir.path()).unwrap();
+    let session = cx.new(|_| again);
+    let scenes = session.read_with(cx, |s, _| s.store().ids().len());
+    let offered = session.read_with(cx, |s, _| s.recovery()[0].entry.clone());
+    let found = session.read_with(cx, |s, _| s.doc_of_entry(&offered));
+    assert_eq!(found, Some(doc));
+    session.update(cx, |s, cx| {
+        assert_eq!(s.restore(0, Instant::now(), cx).unwrap(), doc);
+    });
+    session.read_with(cx, |s, _| {
+        assert_eq!(s.store().ids().len(), scenes, "no scene was made");
+        assert_eq!(s.body_now(doc).unwrap(), "Alpha. by path\n");
+    });
+}
