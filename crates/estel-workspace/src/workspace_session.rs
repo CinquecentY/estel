@@ -679,6 +679,36 @@ impl WorkspaceSession {
         let place = edit
             .change
             .place_of(&[before.anchor, before.head, edit.anchor, edit.head]);
+        self.apply_edit_placed(doc, edit, intent, before, place, stamp, cx)
+    }
+
+    /// [`Self::apply_edit`] of an edit made away from the selection before
+    /// it (a menu's action on a marker): other views move their places by
+    /// the edit's own range only.
+    pub fn apply_edit_away(
+        &mut self,
+        doc: DocId,
+        edit: Edit,
+        intent: Intent,
+        before: DocSelection,
+        stamp: Stamp,
+        cx: &mut Context<Self>,
+    ) -> Result<DocSelection, EditError> {
+        let place = edit.change.place_of(&[edit.anchor, edit.head]);
+        self.apply_edit_placed(doc, edit, intent, before, place, stamp, cx)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_edit_placed(
+        &mut self,
+        doc: DocId,
+        edit: Edit,
+        intent: Intent,
+        before: DocSelection,
+        place: Option<usize>,
+        stamp: Stamp,
+        cx: &mut Context<Self>,
+    ) -> Result<DocSelection, EditError> {
         let after = self.put(doc, &edit, ChangeKind::Edited, stamp.origin, place, cx)?;
         let closes = intent == Intent::Typing && typed_space_after_word(&edit.change, &after);
         let live = self.store.ids().to_vec();

@@ -1558,3 +1558,47 @@ async fn tabs_that_fit_beside_split_pane_are_not_clipped(cx: &mut TestAppContext
         "6 px after the button"
     );
 }
+
+#[gpui_kit::test]
+async fn a_pin_action_in_one_view_leaves_the_other_views_caret_before_the_marker(
+    cx: &mut TestAppContext,
+) {
+    let folder = project(None);
+    write(
+        folder.path(),
+        "manuscript/One/a.md",
+        "---\nid: s1\ntitle: Inside the Vault\n---\n\nab cd [TODO: x] ef\n",
+    );
+    write(
+        folder.path(),
+        ".story/workspace.json",
+        r#"{ "panes": [ { "tabs": [ {"kind":"scene","id":"s1"} ] },
+                        { "tabs": [ {"kind":"scene","id":"s1"} ] } ], "active_pane": 0 }"#,
+    );
+    let win = open_folder(cx, folder).await;
+    focus_pane_page(cx, &win, 1);
+    press(cx, &win, "home right right right");
+    focus_pane_page(cx, &win, 0);
+    press(cx, &win, "home");
+    assert_eq!(caret_of(cx, &win, 0), (0, 0));
+    assert_eq!(caret_of(cx, &win, 1), (0, 3));
+    let page = win
+        .view
+        .read_with(cx, |main, _| main.panes.shown(0).unwrap().clone());
+    let target = win.view.read_with(cx, |main, cx| {
+        let session = main.session().read(cx);
+        let doc = session.docs_of(&scene("s1"))[0];
+        let block = session.store().get(doc).unwrap().doc.blocks[0].id;
+        estel_ui::prose::pin_menu::PinTarget {
+            doc,
+            block,
+            start: 6,
+            source: "[TODO: x]".into(),
+        }
+    });
+    let deleted = page.update(cx, |page, cx| page.delete_marker(&target, cx));
+    assert!(deleted);
+    cx.run_until_parked();
+    assert_eq!(caret_of(cx, &win, 0), (0, 0));
+    assert_eq!(caret_of(cx, &win, 1), (0, 3), "the other caret stays");
+}

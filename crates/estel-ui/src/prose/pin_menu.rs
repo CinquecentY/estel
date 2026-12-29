@@ -237,7 +237,7 @@ impl ProseView {
             };
             let change = edit.change.clone();
             session
-                .apply_edit(doc, edit, Intent::Atomic, before, stamp, cx)
+                .apply_edit_away(doc, edit, Intent::Atomic, before, stamp, cx)
                 .ok()?;
             Some(change)
         })?;
