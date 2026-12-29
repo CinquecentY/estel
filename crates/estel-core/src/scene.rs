@@ -213,6 +213,24 @@ impl Block {
         }
     }
 
+    /// Whether `other` is this block but for its id: the same kind, words,
+    /// marks and escapes, written the same way.
+    pub fn same_as(&self, other: &Block) -> bool {
+        self.kind == other.kind
+            && self.text == other.text
+            && self.marks == other.marks
+            && self.escaped == other.escaped
+            && self.verbatim == other.verbatim
+            && self.sign == other.sign
+    }
+
+    /// This block under another id, written the way it was.
+    pub fn renamed(&self, id: BlockId) -> Block {
+        let mut block = self.clone();
+        block.id = id;
+        block
+    }
+
     /// The block with these markers escaped. An offset that does not start a
     /// marker of the text is dropped.
     pub fn with_escaped(mut self, escaped: Vec<usize>) -> Self {

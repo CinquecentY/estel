@@ -337,7 +337,8 @@ fn floor(text: &str, byte: usize) -> usize {
 }
 
 /// The edit that makes a scene's blocks those of `with`, as one change: the
-/// blocks alike at the start and at the end keep their ids, the run between
+/// blocks alike at the start and at the end (written the same way, too)
+/// keep their ids, the run between
 /// is replaced by copies of `with`'s blocks under ids no block of the scene
 /// has. The caret goes to the start of the first block that changed. `None`
 /// when nothing would change.
@@ -350,12 +351,7 @@ pub fn replace_all(blocks: &[Block], with: &[Block]) -> Option<Edit> {
         Vec::new(),
     )];
     let with = if with.is_empty() { &empty[..] } else { with };
-    let alike = |a: &Block, b: &Block| {
-        a.kind() == b.kind()
-            && a.text() == b.text()
-            && a.marks() == b.marks()
-            && a.escaped() == b.escaped()
-    };
+    let alike = |a: &Block, b: &Block| a.same_as(b);
     let start = blocks
         .iter()
         .zip(with)
@@ -383,13 +379,7 @@ pub fn replace_all(blocks: &[Block], with: &[Block]) -> Option<Edit> {
         .map(|block| {
             let id = BlockId(next);
             next += 1;
-            Block::created(
-                id,
-                block.kind(),
-                block.text().to_owned(),
-                block.marks().to_vec(),
-            )
-            .with_escaped(block.escaped().to_vec())
+            block.renamed(id)
         })
         .collect();
     let change = Change {
@@ -440,5 +430,22 @@ mod replace_tests {
         let edit = replace_all(&[], &new.blocks).unwrap();
         assert_eq!(edit.change.inserted.len(), 4);
         assert!(replace_all(&old.blocks, &[]).is_some());
+    }
+
+    #[test]
+    fn the_same_words_written_another_way_are_replaced_as_written() {
+        let old = SceneDoc::parse(
+            "__Bold__ words.
+",
+        )
+        .unwrap();
+        let new = SceneDoc::parse(
+            "**Bold** words.
+",
+        )
+        .unwrap();
+        assert_eq!(old.blocks[0].text(), new.blocks[0].text());
+        let edit = replace_all(&old.blocks, &new.blocks).expect("written another way");
+        assert!(edit.change.inserted[0].same_as(&new.blocks[0]));
     }
 }
