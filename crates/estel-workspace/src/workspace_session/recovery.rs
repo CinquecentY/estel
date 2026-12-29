@@ -1,0 +1,529 @@
+//! The crash journal of an open project, and saving through its writer.
+//!
+//! Every change of a scene marks it; at most `MIRROR_EVERY` after the first
+//! unmirrored change, a copy of each marked scene goes to the writer, which
+//! writes its live entry. More typing never puts that off. With nothing
+//! marked, nothing waits.
+//!
+//! Saves go to the same writer with the document's revision. A scene counts
+//! as saved, and its live entry is cleared, only when the reply comes for
+//! the revision it still has.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use estel_core::SceneDoc;
+use estel_core::edit::replace_all;
+use estel_io::creation::{Kind, Origin};
+use estel_io::fs::{Reach, reach, read_text};
+use estel_io::gate::WriteGate;
+use estel_io::journal::{self, Entry, Offered, Quarantined, SceneOnDisk, body_of};
+use estel_io::manifest::Node;
+use estel_io::project::OpenedProject;
+use gpui_kit::{AppContext, Context, Task};
+
+use super::{Stamp, WorkspaceSession};
+use crate::document_store::{DocId, StoreError, text_of};
+use crate::history::{DocSelection, Intent};
+use crate::writer::{SaveReply, Snapshot, Writer};
+
+/// The longest a changed scene waits before its text is in the journal.
+pub const MIRROR_EVERY: Duration = Duration::from_millis(250);
+
+/// Why Restore or Discard did nothing.
+#[derive(Debug, thiserror::Error)]
+pub enum RecoveryError {
+    #[error("no such recovered text")]
+    NoEntry,
+    #[error("the recovered text has no scene to go into: {0}")]
+    NoScene(String),
+    #[error("the recovered text is kept: it could not be put in a safe place first")]
+    Kept,
+}
+
+/// What the status bar says about saving.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SaveState {
+    /// A write has been on its way since then.
+    pub saving_since: Option<Instant>,
+    /// The scenes whose last save failed and that have not saved since.
+    pub failed: Vec<DocId>,
+}
+
+/// The journal's part of a session.
+#[derive(Default)]
+pub(super) struct Journal {
+    writer: Option<Writer>,
+    offered: Vec<Offered>,
+    damaged: Vec<Quarantined>,
+    marked: BTreeSet<DocId>,
+    timer: Option<Task<()>>,
+    failed: BTreeSet<DocId>,
+    in_flight: usize,
+    saving_since: Option<Instant>,
+}
+
+impl std::fmt::Debug for Journal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Journal")
+            .field("offered", &self.offered.len())
+            .field("failed", &self.failed)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Journal {
+    /// Looks at what a stopped program left, then starts the writer. The
+    /// project's lock is held.
+    pub(super) fn open(
+        project: &OpenedProject,
+        gate: &WriteGate,
+        slow_saves: Option<Duration>,
+    ) -> Self {
+        let root = project.root.clone();
+        let scenes: Vec<SceneOnDisk> = project
+            .manifest
+            .scenes()
+            .iter()
+            .map(|scene| SceneOnDisk {
+                id: scene.id.clone(),
+                path: scene.path.clone(),
+                file: None,
+            })
+            .collect();
+        let promotion = journal::promote_with(&root, gate, &scenes, |scene| {
+            let file = estel_io::project::relative_path(&root, &scene.path);
+            (reach(&root, &file) == Reach::Inside)
+                .then(|| read_text(&file).ok())
+                .flatten()
+        });
+        for damaged in &promotion.damaged {
+            let shown = |path: &Path| {
+                path.strip_prefix(&root)
+                    .unwrap_or(path)
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            };
+            let line = match &damaged.to {
+                Some(to) => format!(
+                    "{} moved to {}: {}",
+                    shown(&damaged.from),
+                    shown(to),
+                    damaged.damage.reason()
+                ),
+                None => format!(
+                    "{} could not be read ({}) and could not be moved",
+                    shown(&damaged.from),
+                    damaged.damage.reason()
+                ),
+            };
+            estel_io::log::line(&root, &line);
+        }
+        Self {
+            writer: Some(Writer::start(&root, gate.clone(), slow_saves)),
+            offered: promotion.offered,
+            damaged: promotion.damaged,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn wait(&self) {
+        if let Some(writer) = &self.writer {
+            writer.wait();
+        }
+    }
+
+    pub(super) fn finish(&mut self) {
+        self.timer = None;
+        if let Some(writer) = self.writer.take() {
+            writer.finish();
+        }
+    }
+
+    pub(super) fn drop_now(&mut self) {
+        self.timer = None;
+        if let Some(writer) = self.writer.take() {
+            writer.drop_now();
+        }
+    }
+}
+
+impl WorkspaceSession {
+    /// The scene of `doc` changed: its text goes to the journal soon.
+    pub(super) fn mark_for_mirror(&mut self, doc: DocId, cx: &mut Context<Self>) {
+        if self.journal.writer.is_none() {
+            return;
+        }
+        self.journal.marked.insert(doc);
+        if self.journal.timer.is_none() {
+            self.journal.timer = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(MIRROR_EVERY).await;
+                let _ = this.update(cx, |session, _| {
+                    session.journal.timer = None;
+                    session.mirror_marked();
+                });
+            }));
+        }
+    }
+
+    /// Waits until every write asked for so far is made.
+    pub fn wait_for_writes(&self) {
+        self.journal.wait();
+    }
+
+    /// How many failed mirrors were logged in this session.
+    #[doc(hidden)]
+    pub fn mirror_failures_logged(&self) -> usize {
+        self.journal
+            .writer
+            .as_ref()
+            .map_or(0, Writer::failures_logged)
+    }
+
+    /// Whether a mirror is waiting to go out.
+    pub fn mirror_waiting(&self) -> bool {
+        self.journal.timer.is_some()
+    }
+
+    /// Sends a copy of every marked scene to the writer.
+    fn mirror_marked(&mut self) {
+        let marked = std::mem::take(&mut self.journal.marked);
+        for doc in marked {
+            self.mirror_now(doc);
+        }
+    }
+
+    /// Sends a copy of the scene of `doc` to the writer, when it has
+    /// unsaved text and a place in the reading order.
+    fn mirror_now(&self, doc: DocId) {
+        if let (Some(writer), Some(snapshot)) = (&self.journal.writer, self.snapshot(doc)) {
+            writer.mirror(snapshot);
+        }
+    }
+
+    fn snapshot(&self, doc: DocId) -> Option<Snapshot> {
+        let open = self.store.get(doc)?;
+        if !open.is_dirty() {
+            return None;
+        }
+        let root = self.folder.as_deref()?;
+        let path = open
+            .path
+            .strip_prefix(root)
+            .ok()?
+            .iter()
+            .map(|part| part.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/");
+        Some(Snapshot {
+            scene: open.scene_id.clone()?,
+            path,
+            file: open.path.clone(),
+            revision: open.version,
+            base_hash: open.base_hash.clone(),
+            doc: open.doc.clone(),
+            stamp: open.stamp.clone(),
+        })
+    }
+
+    /// Saves `docs` and waits for every write. Returns the ones that failed.
+    pub(super) fn save_now(&mut self, docs: &[DocId]) -> Vec<(DocId, StoreError)> {
+        let Some(writer) = &self.journal.writer else {
+            let mut failed = Vec::new();
+            for &doc in docs {
+                match self.store.save(doc) {
+                    Ok(saved) => {
+                        if let Some(note) = saved.note() {
+                            eprintln!("{note}");
+                        }
+                    }
+                    Err(error) => failed.push((doc, error)),
+                }
+            }
+            return failed;
+        };
+        let mut failed = Vec::new();
+        let mut answers = Vec::new();
+        for &doc in docs {
+            match self.store.prepare_save(doc) {
+                Ok((saved, text, revision)) => {
+                    if let Some(note) = saved.note() {
+                        eprintln!("{note}");
+                    }
+                    answers.push(writer.save(doc, revision, saved.path, text));
+                }
+                Err(error) => {
+                    self.journal.failed.insert(doc);
+                    failed.push((doc, error));
+                }
+            }
+        }
+        for answer in answers {
+            if let Ok(reply) = answer.recv()
+                && let Some(error) = self.take_reply(reply)
+            {
+                failed.push(error);
+            }
+        }
+        failed
+    }
+
+    /// Takes in the answer to one save: the scene counts as saved, and its
+    /// live entry goes, only when it is still at the revision written.
+    fn take_reply(&mut self, reply: SaveReply) -> Option<(DocId, StoreError)> {
+        let SaveReply {
+            doc,
+            revision,
+            text_hash,
+            result,
+        } = reply;
+        match result {
+            Ok(()) => {
+                self.journal.failed.remove(&doc);
+                self.store.mark_saved(doc, revision, text_hash);
+                let open = self.store.get(doc)?;
+                if open.version == revision
+                    && let (Some(writer), Some(scene)) = (&self.journal.writer, &open.scene_id)
+                {
+                    writer.clear(scene.clone(), revision);
+                }
+                None
+            }
+            Err(error) => {
+                self.journal.failed.insert(doc);
+                Some((doc, error.into()))
+            }
+        }
+    }
+
+    /// Saves the changed scenes without waiting: the writes go to the
+    /// writer, and their answers come back to the session. Failures are
+    /// kept for the status bar and named on standard error.
+    pub fn save_dirty_in_background(&mut self, cx: &mut Context<Self>) {
+        let dirty: Vec<DocId> = self
+            .store
+            .ids()
+            .iter()
+            .copied()
+            .filter(|doc| self.is_dirty(*doc))
+            .collect();
+        if self.journal.writer.is_none() {
+            for (_, error) in self.save_now(&dirty) {
+                eprintln!("estel: {error}");
+            }
+            return;
+        }
+        for doc in dirty {
+            let prepared = self.store.prepare_save(doc);
+            let writer = self.journal.writer.as_ref().expect("checked above");
+            let answer = match prepared {
+                Ok((saved, text, revision)) => {
+                    if let Some(note) = saved.note() {
+                        eprintln!("{note}");
+                    }
+                    writer.save(doc, revision, saved.path, text)
+                }
+                Err(error) => {
+                    eprintln!("estel: {error}");
+                    self.journal.failed.insert(doc);
+                    cx.notify();
+                    continue;
+                }
+            };
+            self.journal.in_flight += 1;
+            self.journal.saving_since.get_or_insert_with(Instant::now);
+            cx.spawn(async move |this, cx| {
+                let reply = cx.background_spawn(async move { answer.recv().ok() }).await;
+                let _ = this.update(cx, |session, cx| {
+                    session.journal.in_flight = session.journal.in_flight.saturating_sub(1);
+                    if session.journal.in_flight == 0 {
+                        session.journal.saving_since = None;
+                    }
+                    if let Some(reply) = reply
+                        && let Some((_, error)) = session.take_reply(reply)
+                    {
+                        eprintln!("estel: {error}");
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+
+    /// What the status bar says about saving.
+    pub fn save_state(&self) -> SaveState {
+        SaveState {
+            saving_since: self.journal.saving_since,
+            failed: self.journal.failed.iter().copied().collect(),
+        }
+    }
+
+    /// The pending entries offered to the writer, the newest first.
+    pub fn recovery(&self) -> &[Offered] {
+        &self.journal.offered
+    }
+
+    /// The journal files found damaged at open, once.
+    pub fn take_damaged(&mut self) -> Vec<Quarantined> {
+        std::mem::take(&mut self.journal.damaged)
+    }
+
+    /// The open document an entry belongs to: by its id, then by its path.
+    pub fn doc_of_entry(&self, entry: &Entry) -> Option<DocId> {
+        if let Some(doc) = self.scene_docs.get(&entry.doc_id) {
+            return Some(*doc);
+        }
+        let root = self.folder.as_deref()?;
+        let file = estel_io::project::relative_path(root, &entry.path);
+        self.store
+            .ids()
+            .iter()
+            .copied()
+            .find(|doc| self.store.get(*doc).is_some_and(|open| open.path == file))
+    }
+
+    /// The body of a document as a save would write it now.
+    pub fn body_now(&self, doc: DocId) -> Option<String> {
+        let open = self.store.get(doc)?;
+        let mut copy = open.doc.clone();
+        let text = text_of(&mut copy, None, &open.path).ok()?;
+        Some(body_of(&text))
+    }
+
+    /// Restore Recovered Text: the entry's body becomes the scene's text as
+    /// one step `Ctrl+Z` takes back; a scene that is not found is made new
+    /// first. The pending entry is removed only once the text is in a live
+    /// entry or the file. Returns the document restored into.
+    pub fn restore(
+        &mut self,
+        index: usize,
+        now: Instant,
+        cx: &mut Context<Self>,
+    ) -> Result<DocId, RecoveryError> {
+        let offered = self
+            .journal
+            .offered
+            .get(index)
+            .cloned()
+            .ok_or(RecoveryError::NoEntry)?;
+        let entry = &offered.entry;
+        let recovered = SceneDoc::parse(&entry.text)
+            .or_else(|_| SceneDoc::parse(&body_of(&entry.text)))
+            .map_err(|error| RecoveryError::NoScene(error.to_string()))?;
+        let doc = match self.doc_of_entry(entry) {
+            Some(doc) => doc,
+            None => self.remake_scene(entry, &recovered)?,
+        };
+        let current = self
+            .store
+            .get(doc)
+            .ok_or(RecoveryError::NoEntry)?
+            .doc
+            .blocks
+            .clone();
+        let removal = match replace_all(&current, &recovered.blocks) {
+            Some(edit) => {
+                let caret = DocSelection {
+                    doc,
+                    anchor: edit.anchor,
+                    head: edit.anchor,
+                };
+                self.close_group();
+                let stamp = Stamp { origin: None, now };
+                self.apply_edit(doc, edit, Intent::Atomic, caret, stamp, cx)
+                    .map_err(|_| RecoveryError::Kept)?;
+                self.close_group();
+                // The text goes to the journal now, and the entry only after.
+                self.journal.marked.remove(&doc);
+                self.mirror_now(doc);
+                let open = self.store.get(doc).ok_or(RecoveryError::NoEntry)?;
+                (open.scene_id.clone(), open.version)
+            }
+            // The scene already holds this text: nothing to keep safe first.
+            None => (None, 0),
+        };
+        self.remove_offered(&offered.file, removal.0, removal.1)?;
+        cx.notify();
+        Ok(doc)
+    }
+
+    /// Discard: the entry's file is removed; the scene is not touched.
+    pub fn discard(&mut self, index: usize) -> Result<(), RecoveryError> {
+        let file = self
+            .journal
+            .offered
+            .get(index)
+            .map(|offered| offered.file.clone())
+            .ok_or(RecoveryError::NoEntry)?;
+        self.remove_offered(&file, None, 0)
+    }
+
+    fn remove_offered(
+        &mut self,
+        file: &Path,
+        scene: Option<String>,
+        revision: u64,
+    ) -> Result<(), RecoveryError> {
+        let writer = self.journal.writer.as_ref().ok_or(RecoveryError::Kept)?;
+        let removed = writer
+            .remove_after(scene, revision, file.to_path_buf())
+            .recv()
+            .unwrap_or(false);
+        if !removed {
+            return Err(RecoveryError::Kept);
+        }
+        self.journal.offered.retain(|offered| offered.file != file);
+        Ok(())
+    }
+
+    /// Makes an empty scene for an entry whose scene is not in the project:
+    /// at the end of the container that held its folder, otherwise where a
+    /// new scene goes; titled as the entry's text names it.
+    fn remake_scene(
+        &mut self,
+        entry: &Entry,
+        recovered: &SceneDoc,
+    ) -> Result<DocId, RecoveryError> {
+        let title = recovered
+            .frontmatter
+            .as_ref()
+            .and_then(|frontmatter| frontmatter.meta.title.clone());
+        let folder = entry.path.rsplit_once('/').map_or("", |(folder, _)| folder);
+        let holder = self
+            .manifest
+            .as_ref()
+            .and_then(|manifest| holder_of(&manifest.manuscript, folder));
+        let origin = match holder {
+            Some(id) => Origin::Row(id),
+            None => Origin::Plus { selected: None },
+        };
+        let made = self
+            .create(Kind::Scene, &origin, title.as_deref())
+            .map_err(|error| RecoveryError::NoScene(error.to_string()))?;
+        made.doc
+            .ok_or_else(|| RecoveryError::NoScene("the new scene did not open".to_owned()))
+    }
+}
+
+/// The container whose folder is the longest one holding `folder`.
+fn holder_of(nodes: &[Node], folder: &str) -> Option<String> {
+    let mut best: Option<(usize, String)> = None;
+    fn walk(nodes: &[Node], folder: &str, best: &mut Option<(usize, String)>) {
+        for node in nodes {
+            if let Node::Container(container) = node {
+                if estel_io::paths::folder_holds(&container.folder, folder)
+                    && best
+                        .as_ref()
+                        .is_none_or(|(length, _)| container.folder.len() > *length)
+                {
+                    *best = Some((container.folder.len(), container.id.clone()));
+                }
+                walk(&container.children, folder, best);
+            }
+        }
+    }
+    walk(nodes, folder, &mut best);
+    best.map(|(_, id)| id)
+}

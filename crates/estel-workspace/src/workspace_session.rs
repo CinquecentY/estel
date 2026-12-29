@@ -100,10 +100,14 @@ pub struct WorkspaceSession {
     /// The words of the reading order's open scenes, with the outline stamp
     /// it was counted for, kept up to date by each edit's count.
     manuscript_total: std::cell::Cell<Option<(u64, usize)>>,
+    /// The journal and its writer, for a session with a project.
+    journal: recovery::Journal,
 }
 
 mod creation;
+mod recovery;
 pub use creation::{CreateError, Created, Preview};
+pub use recovery::{MIRROR_EVERY, RecoveryError, SaveState};
 
 /// Where a page was, in documents of this session: the scene at the top of
 /// the view and how far below its top, and the selection in one scene as
@@ -126,6 +130,15 @@ impl WorkspaceSession {
     /// lock held. A scene file that cannot be opened is returned and left as
     /// it is; it keeps its place in the reading order.
     pub fn open_project(folder: &Path) -> Result<(Self, Vec<SkippedFile>), OpenError> {
+        Self::open_project_with(folder, None)
+    }
+
+    /// [`Self::open_project`], with every scene save held back by
+    /// `slow_saves` first: a stand-in for a slow disk.
+    pub fn open_project_with(
+        folder: &Path,
+        slow_saves: Option<std::time::Duration>,
+    ) -> Result<(Self, Vec<SkippedFile>), OpenError> {
         let project = estel_io::project::open(folder)?;
         let mut store = DocumentStore::for_project(&project.root);
         let mut skipped = Vec::new();
@@ -192,6 +205,9 @@ impl WorkspaceSession {
             .iter()
             .filter_map(|&doc| Some((store.get(doc)?.scene_id.clone()?, doc)))
             .collect();
+        // The lock is held: what a stopped program left in the journal is
+        // looked at now, before anything else is written.
+        let journal = recovery::Journal::open(&project, store.gate(), slow_saves);
         Ok((
             Self {
                 store,
@@ -208,6 +224,7 @@ impl WorkspaceSession {
                 restored,
                 text_revision: crate::next_revision(),
                 manuscript_total: Default::default(),
+                journal,
             },
             skipped,
         ))
@@ -442,6 +459,8 @@ impl WorkspaceSession {
     /// Sets the day label of the scene of `doc` in its file (see
     /// [`DocumentStore::set_chronology`]). Not a step of the history.
     pub fn set_chronology(&mut self, doc: DocId, label: Option<&str>) -> Result<bool, StoreError> {
+        // A save of the same file still on its way lands first.
+        self.journal.wait();
         self.store.set_chronology(doc, label)
     }
 
@@ -567,6 +586,8 @@ impl WorkspaceSession {
     /// Lets go of the project's lock and removes its file. Nothing is
     /// written after this.
     pub fn release(&mut self) {
+        // Everything queued is written first; then nothing more.
+        self.journal.finish();
         self.store.close();
         self.lock = None;
     }
@@ -575,6 +596,7 @@ impl WorkspaceSession {
     /// that stand for a stopped program.
     #[doc(hidden)]
     pub fn abandon(&mut self) {
+        self.journal.drop_now();
         self.store.close();
         if let Some(lock) = self.lock.take() {
             lock.abandon();
@@ -596,19 +618,30 @@ impl WorkspaceSession {
     /// scenes; this is for tests that check a scene's bytes survive a write.
     #[doc(hidden)]
     pub fn save_all(&mut self) -> Vec<(DocId, StoreError)> {
-        self.store.save_all()
+        let all = self.store.ids().to_vec();
+        self.save_now(&all)
     }
 
-    /// Writes one document to its file in one atomic step.
+    /// Writes one document to its file in one atomic step, and waits for it.
     pub fn save(&mut self, doc: DocId) -> Result<(), StoreError> {
-        self.store.save(doc).map(|_| ())
+        match self.save_now(&[doc]).pop() {
+            Some((_, error)) => Err(error),
+            None => Ok(()),
+        }
     }
 
     /// Writes the documents that changed since they were last written, and
-    /// only those. Returns the ones that failed; they stay changed and the
-    /// next call tries them again.
+    /// only those, and waits for the writes. Returns the ones that failed;
+    /// they stay changed and the next call tries them again.
     pub fn save_dirty(&mut self) -> Vec<(DocId, StoreError)> {
-        self.store.save_dirty()
+        let dirty: Vec<DocId> = self
+            .store
+            .ids()
+            .iter()
+            .copied()
+            .filter(|doc| self.is_dirty(*doc))
+            .collect();
+        self.save_now(&dirty)
     }
 
     /// Whether a scene has changes that are not in its file.
@@ -716,6 +749,7 @@ impl WorkspaceSession {
         let before = open.words;
         count_change(open, &edit.change, false);
         self.follow_words(doc, before);
+        self.mark_for_mirror(doc, cx);
         let after = DocSelection {
             doc,
             anchor: edit.anchor,
@@ -837,6 +871,7 @@ impl WorkspaceSession {
             count_change(open, operation, backwards);
         }
         self.follow_words(doc, before);
+        self.mark_for_mirror(doc, cx);
         for (index, operation) in operations.iter().enumerate() {
             // Told as a change that was applied.
             let change = if backwards {

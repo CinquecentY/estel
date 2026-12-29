@@ -3,9 +3,8 @@
 //! its complete old or complete new bytes, changes no other file, and the
 //! project opens again; the lock file it leaves does not block.
 //!
-//! Text typed into a scene whose file was not yet written when the program
-//! stopped is lost: nothing keeps unsaved text until the crash journal
-//! exists. The test checks exactly that and no more.
+//! The typing here never waits long enough to reach the crash journal, so
+//! these tests look at the scene files alone; the journal has its own.
 
 mod common;
 

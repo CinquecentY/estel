@@ -12,6 +12,7 @@ pub mod shell;
 pub mod tabs;
 pub mod tree;
 mod workspace_session;
+pub mod writer;
 
 pub use autosave::{AUTOSAVE_DELAY, Autosave};
 pub use document_store::{
@@ -24,6 +25,7 @@ pub use history::{
 };
 pub use multibuffer::{MultibufferState, OVERSCAN_PX, SceneSlot, next_revision};
 pub use workspace_session::{
-    ChangeKind, CreateError, Created, EditError, PageState, Preview, SessionEvent, Stamp,
-    WorkspaceSession, estimate_scene_height, offset_in_scene, place_in_scene,
+    ChangeKind, CreateError, Created, EditError, MIRROR_EVERY, PageState, Preview, RecoveryError,
+    SaveState, SessionEvent, Stamp, WorkspaceSession, estimate_scene_height, offset_in_scene,
+    place_in_scene,
 };

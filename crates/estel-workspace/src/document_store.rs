@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use estel_core::{SceneDoc, SceneError};
+
 use estel_io::frontmatter::split;
 use estel_io::frontmatter::{Frontmatter, SceneMeta};
 use estel_io::fs::{FileError, Reach, reach, read_text};
@@ -68,6 +69,8 @@ pub struct OpenDoc {
     /// How many words the scene holds by the app's one counting rule
     /// (markers left out), kept as its blocks change.
     pub words: usize,
+    /// The hash of the file's text as it was read or last saved.
+    pub base_hash: String,
 }
 
 impl OpenDoc {
@@ -110,6 +113,7 @@ pub struct ReadScene {
     file: PathBuf,
     doc: SceneDoc,
     words: usize,
+    base_hash: String,
 }
 
 /// A file of a folder that was not opened, and why.
@@ -247,9 +251,17 @@ impl DocumentStore {
         if let Some(id) = self.by_file.get(&file) {
             return Ok(*id);
         }
-        let doc = parse_file(path)?;
+        let (doc, base_hash) = parse_file(path)?;
         let words = estel_core::paste::words_of(&doc.blocks);
-        Ok(self.insert_read(path, ReadScene { file, doc, words }))
+        Ok(self.insert_read(
+            path,
+            ReadScene {
+                file,
+                doc,
+                words,
+                base_hash,
+            },
+        ))
     }
 
     fn check_read(root: Option<&Path>, path: &Path, checked: bool) -> Result<(), StoreError> {
@@ -276,10 +288,15 @@ impl DocumentStore {
         let checked = walked.is_some_and(|walked| walked.path() == path);
         Self::check_read(root, path, checked)?;
         let file = canonical(path)?;
-        let doc = parse_file(path)?;
+        let (doc, base_hash) = parse_file(path)?;
         // Counted here, so many scenes are counted at once.
         let words = estel_core::paste::words_of(&doc.blocks);
-        Ok(ReadScene { file, doc, words })
+        Ok(ReadScene {
+            file,
+            doc,
+            words,
+            base_hash,
+        })
     }
 
     /// Puts a scene read by [`Self::read_scene`] into the store, or returns
@@ -300,6 +317,7 @@ impl DocumentStore {
                 scene_id: None,
                 stamp: None,
                 words: read.words,
+                base_hash: read.base_hash,
             },
         );
         self.by_file.insert(read.file, id);
@@ -336,6 +354,15 @@ impl DocumentStore {
     /// Writes one document to its file in one atomic step.
     /// The scene counts as saved only after the write succeeded.
     pub fn save(&mut self, id: DocId) -> Result<Saved, StoreError> {
+        let (saved, text, revision) = self.prepare_save(id)?;
+        self.write(&saved.path, &text)?;
+        self.mark_saved(id, revision, estel_io::hash::hex16(text.as_bytes()));
+        Ok(saved)
+    }
+
+    /// The text a save of one document writes, with its revision: the id
+    /// stamped in when the file needs it. Nothing is written.
+    pub fn prepare_save(&mut self, id: DocId) -> Result<(Saved, String, u64), StoreError> {
         let open = self.docs.get_mut(&id).ok_or(StoreError::NotOpen(id))?;
         if let Some(scene_id) = &open.stamp {
             stamp_frontmatter(&mut open.doc, scene_id, &open.path);
@@ -347,16 +374,27 @@ impl DocumentStore {
                 path: open.path.clone(),
                 source,
             })?;
-        let path = open.path.clone();
-        self.write(&path, &written.text)?;
-        let open = self.docs.get_mut(&id).expect("still open");
-        open.saved_version = open.version;
-        open.stamp = None;
-        Ok(Saved {
-            path: open.path.clone(),
-            rounds: written.rounds,
-            settled: written.settled,
-        })
+        Ok((
+            Saved {
+                path: open.path.clone(),
+                rounds: written.rounds,
+                settled: written.settled,
+            },
+            written.text,
+            open.version,
+        ))
+    }
+
+    /// The file of a document now holds its text at `revision`: it counts
+    /// as saved when it is still at that revision.
+    pub fn mark_saved(&mut self, id: DocId, revision: u64, text_hash: String) {
+        if let Some(open) = self.docs.get_mut(&id) {
+            open.base_hash = text_hash;
+            if open.version == revision {
+                open.saved_version = revision;
+                open.stamp = None;
+            }
+        }
     }
 
     /// Says on standard error what a save has to tell.
@@ -450,12 +488,23 @@ fn canonical(path: &Path) -> Result<PathBuf, StoreError> {
     })
 }
 
-/// The scene a file holds.
-fn parse_file(path: &Path) -> Result<SceneDoc, StoreError> {
-    SceneDoc::parse(&read_text(path)?).map_err(|source| StoreError::Damaged {
+/// The scene a file holds, and the hash of the file's text.
+fn parse_file(path: &Path) -> Result<(SceneDoc, String), StoreError> {
+    let text = read_text(path)?;
+    let doc = SceneDoc::parse(&text).map_err(|source| StoreError::Damaged {
         path: path.to_path_buf(),
         source,
-    })
+    })?;
+    Ok((doc, estel_io::hash::hex16(text.as_bytes())))
+}
+
+/// The text a save of `doc` writes: its id stamped in first when `stamp`
+/// names one, then the whole file as text.
+pub fn text_of(doc: &mut SceneDoc, stamp: Option<&str>, path: &Path) -> Result<String, SceneError> {
+    if let Some(scene_id) = stamp {
+        stamp_frontmatter(doc, scene_id, path);
+    }
+    Ok(doc.to_markdown_report_within(SceneDoc::MOST_ROUNDS)?.text)
 }
 
 /// Puts `id` into the frontmatter, and the file's name as the title when

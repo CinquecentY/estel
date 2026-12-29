@@ -238,6 +238,17 @@ pub fn scene_of<'a>(entry: &Entry, scenes: &'a [SceneOnDisk]) -> Option<&'a Scen
 /// damaged files to `corrupt/`, and lists the pending entries. Runs at open,
 /// with the project's lock held. Behind a link nothing is read.
 pub fn promote(root: &Path, gate: &WriteGate, scenes: &[SceneOnDisk]) -> Promotion {
+    promote_with(root, gate, scenes, |scene| scene.file.clone())
+}
+
+/// [`promote`], with the text of a scene's file read by `read` only when an
+/// entry asks for it.
+pub fn promote_with(
+    root: &Path,
+    gate: &WriteGate,
+    scenes: &[SceneOnDisk],
+    read: impl Fn(&SceneOnDisk) -> Option<String>,
+) -> Promotion {
     let mut promotion = Promotion::default();
     let recovery = recovery_dir(root);
     if reach(root, &recovery) != Reach::Inside {
@@ -263,8 +274,8 @@ pub fn promote(root: &Path, gate: &WriteGate, scenes: &[SceneOnDisk]) -> Promoti
             }
         };
         let disk = scene_of(&entry, scenes)
-            .and_then(|scene| scene.file.as_deref())
-            .map(body_of)
+            .and_then(&read)
+            .map(|text| body_of(&text))
             .unwrap_or_default();
         let result = if disk == entry.body() {
             gate.remove(&path)

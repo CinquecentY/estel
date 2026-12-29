@@ -64,9 +64,9 @@ impl Autosave {
             self.restart(cx);
             return;
         }
-        let failed = self.session.update(cx, |session, _| session.save_dirty());
-        for (_, error) in &failed {
-            eprintln!("estel: {error}");
-        }
+        // The writes go to the project's writer; their answers come back to
+        // the session, which keeps what failed for the status bar.
+        self.session
+            .update(cx, |session, cx| session.save_dirty_in_background(cx));
     }
 }
