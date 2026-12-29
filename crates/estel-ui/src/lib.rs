@@ -13,6 +13,8 @@ mod opening;
 mod options;
 pub mod overlays;
 pub mod panes;
+#[cfg(feature = "driver")]
+mod probe;
 pub mod prose;
 mod shell;
 pub mod shown_text;
@@ -456,6 +458,7 @@ impl Render for MainWindow {
         #[cfg(feature = "driver")]
         {
             self.frames += 1;
+            probe::frame_began();
         }
         let has_page = self.has_page(cx);
         let has_project = self.has_project(cx);
@@ -593,7 +596,12 @@ impl Render for MainWindow {
         }
         root = self.with_overlays(root, cx);
         root = root.children(frame_counter(self, cx));
-        kit::chrome::with_resize_bands(root, window)
+        let framed = kit::chrome::with_resize_bands(root, window);
+        // The times of the driver's probe end with the paint of its node,
+        // which comes after everything else.
+        #[cfg(feature = "driver")]
+        let framed = div().size_full().child(framed).child(probe::node());
+        framed
     }
 }
 
@@ -868,7 +876,12 @@ pub fn prepare_app(cx: &mut App) {
     tab_strip::bind_keys(cx, WINDOW_CONTEXT);
     tree::bind_keys(cx);
     #[cfg(feature = "driver")]
-    bind_driver_chords(cx);
+    {
+        bind_driver_chords(cx);
+        // Every key the window receives, before anything handles it.
+        cx.intercept_keystrokes(|event, _, _| probe::key_arrived(&event.keystroke))
+            .detach();
+    }
 }
 
 /// The folder the program keeps its settings in, given the value of
