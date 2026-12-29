@@ -31,10 +31,14 @@ impl MainWindow {
         );
     }
 
-    /// A scene changed: its kept word count follows its text. When its row
-    /// no longer shows its label, or a bar of its container no longer has
-    /// its height, the rows are built again. Typing changes neither on most
-    /// keys.
+    /// A scene changed. The rule: after any change to a scene's text,
+    /// every bar on screen is right. A bar depends on its own scene's words
+    /// and on the longest scene standing directly in the same container,
+    /// so a change can move the bars of its siblings whether or not the
+    /// changed scene has a row itself. So: its kept word count follows its
+    /// text; when any scene of its container has a row and a bar of the
+    /// container no longer has its height, the rows are built again; and
+    /// when its own row no longer shows its label, too.
     pub(crate) fn tree_scene_changed(&mut self, doc: estel_workspace::DocId, cx: &App) {
         let session = self.session.read(cx);
         let Some(id) = session
@@ -46,23 +50,29 @@ impl MainWindow {
         };
         let words = session.scene_words(&id).unwrap_or(0);
         let changed = self.tree.words.insert(id.clone(), words) != Some(words);
-        // A scene without a row (folded away, filtered out) has nothing
-        // drawn; its rows are built from the kept counts when they show.
-        let Some(&at) = self.tree.scene_rows.get(&id) else {
-            return;
-        };
-        let label = session.row_label(&Scope::Scene(id.clone()));
-        if self.tree.naming.is_none()
-            && self.tree.rows.get(at).map(|row| &row.label) != label.as_ref()
-        {
-            self.tree_changed();
+        if let Some(&at) = self.tree.scene_rows.get(&id) {
+            let label = session.row_label(&Scope::Scene(id.clone()));
+            if self.tree.naming.is_none()
+                && self.tree.rows.get(at).map(|row| &row.label) != label.as_ref()
+            {
+                self.tree_changed();
+            }
         }
         if !changed {
             return;
         }
+        let group = session.outline().group_of(&id);
+        // A container none of whose scenes shows has no bar to keep right;
+        // its rows are built from the kept counts when they show.
+        if !group
+            .iter()
+            .any(|scene| self.tree.scene_rows.contains_key(scene))
+        {
+            return;
+        }
         let kept = &self.tree.words;
         let moved = group_bars(
-            session.outline().group_of(&id),
+            group,
             &mut |scene| {
                 kept.get(scene)
                     .copied()

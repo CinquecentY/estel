@@ -231,7 +231,7 @@ fn a_failed_write_leaves_the_reading_order_and_deletes_nothing() {
 }
 
 #[test]
-fn a_new_scene_whose_file_cannot_be_opened_is_not_listed_in_the_session() {
+fn a_new_scene_whose_file_cannot_be_opened_stays_listed_and_the_next_creation_keeps_it() {
     let (dir, mut session) = project(&FILES);
     let made = session
         .plan_creation(Kind::Scene, &plus(Some("scn_aaaaaaaa")), Some("Broken"))
@@ -244,10 +244,14 @@ fn a_new_scene_whose_file_cannot_be_opened_is_not_listed_in_the_session() {
     std::fs::write(&file, [0x66, 0xff]).unwrap();
     let id = made.id.clone();
     assert!(session.finish_creation(made).is_err());
-    assert!(!session.outline().holds(&Scope::Scene(id.clone())));
-    assert_eq!(session.outline().scenes().len(), 2);
+    // Memory has what the disk has: listed, without a document or a row.
+    assert!(session.outline().holds(&Scope::Scene(id.clone())));
     assert!(session.store().of_scene(&id).is_none());
-    drop(dir);
+    assert_eq!(session.row_label(&Scope::Scene(id.clone())), None);
+    // The next creation writes a reading order that still lists it.
+    session.create(Kind::Chapter, &plus(None), None).unwrap();
+    assert!(manifest_of(dir.path()).ids().contains(&id));
+    assert_eq!(std::fs::read(&file).unwrap(), [0x66, 0xff]);
 }
 
 #[test]

@@ -882,3 +882,175 @@ async fn esc_after_typing_keeps_the_default_and_does_one_step_only(cx: &mut Test
             .exists()
     );
 }
+
+/// A chapter of three scenes (10, 50 and 1 words) and another of one.
+fn bar_project() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(
+        root,
+        ".story/manifest.yaml",
+        "title: Bars
+manuscript:
+  - id: ch_x
+    label: Chapter
+    title: Ex
+    folder: manuscript/X
+    children:
+      - { id: a, path: manuscript/X/a.md }
+      - { id: b, path: manuscript/X/b.md }
+      - { id: c, path: manuscript/X/c.md }
+  - id: ch_y
+    label: Chapter
+    title: Wye
+    folder: manuscript/Y
+    children:
+      - { id: d, path: manuscript/Y/d.md }
+",
+    );
+    let body = |n: usize| "word ".repeat(n).trim_end().to_owned();
+    write(
+        root,
+        "manuscript/X/a.md",
+        &format!("---\nid: a\ntitle: Alpha\n---\n\n{}\n", body(10)),
+    );
+    write(
+        root,
+        "manuscript/X/b.md",
+        &format!("---\nid: b\ntitle: Bravo\n---\n\n{}\n", body(50)),
+    );
+    write(
+        root,
+        "manuscript/X/c.md",
+        "---\nid: c\ntitle: Charlie\n---\n\nhi\n",
+    );
+    write(
+        root,
+        "manuscript/Y/d.md",
+        &format!("---\nid: d\ntitle: Delta\n---\n\n{}\n", body(5)),
+    );
+    dir
+}
+
+/// Every bar on screen against the scenes' text as it is now.
+fn bars_are_right(cx: &mut TestAppContext, win: &Win, case: &str) {
+    draw(cx, win);
+    let scale = with(cx, win, |window, _| window.scale_factor());
+    win.view.read_with(cx, |main, cx| {
+        let session = main.session().read(cx);
+        for row in main.tree.rows() {
+            let Scope::Scene(id) = &row.scope else {
+                continue;
+            };
+            let words = |scene: &str| session.scene_words(scene).unwrap_or(0);
+            let longest = session
+                .outline()
+                .group_of(id)
+                .iter()
+                .map(|scene| words(scene))
+                .max()
+                .unwrap_or(0);
+            assert_eq!(
+                main.tree.bar_of(id),
+                estel_workspace::tree::scene_bar(words(id), longest, scale),
+                "{case}: the bar of {id}"
+            );
+        }
+    });
+}
+
+fn focus_shown_page(cx: &mut TestAppContext, win: &Win) {
+    with(cx, win, |window, cx| {
+        let page = win.view.read(cx).prose().read(cx).focus_handle().clone();
+        window.focus(&page, cx);
+    });
+}
+
+fn open_container_tab(cx: &mut TestAppContext, win: &Win, id: &str) {
+    win.view.update_in(
+        &mut VisualTestContext::from_window(win.handle, cx),
+        |main, window, cx| {
+            main.open_scope(
+                Scope::Container(id.into()),
+                estel_workspace::tabs::Opening::Permanent,
+                window,
+                cx,
+            );
+        },
+    );
+    draw(cx, win);
+}
+
+#[gpui_kit::test]
+async fn every_bar_on_screen_follows_any_change_of_any_scene_of_its_container(
+    cx: &mut TestAppContext,
+) {
+    // The scene hidden by a filter that shows a sibling, never opened in a
+    // tab of its own, edited through its chapter's tab.
+    let win = open_folder(cx, bar_project()).await;
+    open_container_tab(cx, &win, "ch_x");
+    with(cx, &win, |window, cx| {
+        let focus = win.view.read(cx).dock_focus().clone();
+        window.focus(&focus, cx);
+    });
+    press(cx, &win, "/");
+    input(cx, &win, "Bravo");
+    let shown: Vec<String> = rows(cx, &win);
+    assert!(!shown.iter().any(|row| row.contains("Alpha")), "{shown:?}");
+    assert!(shown.iter().any(|row| row.contains("Bravo")), "{shown:?}");
+    focus_shown_page(cx, &win);
+    // The caret is at the start of Alpha.
+    input(cx, &win, &"more ".repeat(70));
+    bars_are_right(cx, &win, "filtered: a hidden scene becomes the longest");
+    press(cx, &win, "ctrl-z");
+    bars_are_right(cx, &win, "filtered: undo, it stops being the longest");
+    press(cx, &win, "ctrl-y");
+    bars_are_right(cx, &win, "filtered: redo");
+    let clipboard = std::rc::Rc::new(estel_io::clipboard::MemoryClipboard::new());
+    clipboard.set_read(estel_io::clipboard::ClipboardRead {
+        text: Some(format!(
+            "{}\n***\nend of it.",
+            "pasted ".repeat(200).trim_end()
+        )),
+        html: None,
+    });
+    cx.update(|cx| cx.set_global(estel_ui::ClipboardGlobal(clipboard)));
+    press(cx, &win, "ctrl-v");
+    bars_are_right(cx, &win, "filtered: a paste");
+    with(cx, &win, |window, cx| {
+        window.click(("toast-link", 0usize), cx)
+    });
+    bars_are_right(cx, &win, "filtered: the toast makes a scene break");
+
+    // The scene edited from the other pane, every scene showing.
+    let win = open_folder(cx, bar_project()).await;
+    open_container_tab(cx, &win, "ch_x");
+    click(cx, &win, estel_ui::tab_strip::numbered("split-pane", 0));
+    assert_eq!(
+        win.view
+            .read_with(cx, |main, _| main.panes.workspace.active_pane()),
+        1
+    );
+    focus_shown_page(cx, &win);
+    input(cx, &win, &"more ".repeat(70));
+    bars_are_right(cx, &win, "other pane: becomes the longest");
+    press(cx, &win, "ctrl-z");
+    bars_are_right(cx, &win, "other pane: undo");
+    // To the end of the page: the end of Charlie, one word.
+    press(cx, &win, "ctrl-end ctrl-end");
+    press(cx, &win, "backspace backspace");
+    bars_are_right(cx, &win, "other pane: a scene becomes empty");
+    assert_eq!(
+        win.view.read_with(cx, |main, _| main.tree.bar_of("c")),
+        None
+    );
+    input(cx, &win, "x");
+    bars_are_right(cx, &win, "other pane: a scene gets its first word");
+    assert!(
+        win.view
+            .read_with(cx, |main, _| main.tree.bar_of("c"))
+            .is_some()
+    );
+    press(cx, &win, "ctrl-y");
+    bars_are_right(cx, &win, "other pane: redo");
+}

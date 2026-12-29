@@ -137,26 +137,31 @@ impl WorkspaceSession {
         }
     }
 
-    /// Takes a creation whose writes are all made into the session: a new
-    /// scene's document opens first, and only then do the reading order and
-    /// the outline change, so a scene is never listed without its document.
+    /// Takes a creation whose writes are all made into the session. The
+    /// reading order in memory always becomes what the disk now has. A new
+    /// scene's document is opened first; when its file cannot be opened the
+    /// scene stays listed without a document, as an unreadable scene is
+    /// (no row, kept in the reading order), and the error is returned.
     pub fn finish_creation(&mut self, made: Creation) -> Result<Created, CreateError> {
         let doc = match &made.scene_file {
-            Some(file) => {
-                let doc = self.store.open(file)?;
-                if let Some(open) = self.store.get_mut(doc) {
-                    open.scene_id = Some(made.id.clone());
+            Some(file) => match self.store.open(file) {
+                Ok(doc) => {
+                    if let Some(open) = self.store.get_mut(doc) {
+                        open.scene_id = Some(made.id.clone());
+                    }
+                    self.scene_docs.insert(made.id.clone(), doc);
+                    Ok(Some(doc))
                 }
-                Some(doc)
-            }
-            None => None,
+                Err(error) => Err(error),
+            },
+            None => Ok(None),
         };
-        if let Some(doc) = doc {
-            self.scene_docs.insert(made.id.clone(), doc);
-        }
         self.outline = Outline::of(&made.manifest);
         self.manifest = Some(made.manifest);
-        Ok(Created { id: made.id, doc })
+        Ok(Created {
+            id: made.id,
+            doc: doc?,
+        })
     }
 
     /// Makes a new `kind` at the place `origin` gives, named from `typed`
