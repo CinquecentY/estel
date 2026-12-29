@@ -21,7 +21,7 @@ use gpui_kit::{
     KeyBinding, MouseButton, ParentElement, Role, ScrollStrategy, SharedString,
     StatefulInteractiveElement, Styled, Subscription, TestSupportExt, Window, div, px, size, svg,
 };
-use gpui_kit::{Focusable, Pixels, Size};
+use gpui_kit::{Focusable, Pixels, Size, prelude::FluentBuilder};
 pub use naming::{NAME_FIELD, NEW_MENU_WIDTH, Naming, first_words};
 
 use crate::MainWindow;
@@ -147,8 +147,10 @@ pub struct TreeView {
     active: Option<(bool, Option<String>)>,
     /// The new row being named.
     naming: Option<Naming>,
-    /// The menu `+` opened, while it may still be open.
+    /// The menu `+` opened, and the menu of a container row with the row,
+    /// while they may still be open.
     plus_menu: Option<gpui_kit::EntityId>,
+    row_menu: Option<(gpui_kit::EntityId, String)>,
     /// Each scene's word count as last counted, and the height of each
     /// scene row's bar as last built, at `scale` device pixels to a pixel.
     words: HashMap<String, usize>,
@@ -176,6 +178,7 @@ impl TreeView {
             active: None,
             naming: None,
             plus_menu: None,
+            row_menu: None,
             words: HashMap::new(),
             bars: HashMap::new(),
             scale: 1.0,
@@ -482,7 +485,11 @@ impl MainWindow {
                 .id("dock-body")
                 .role(Role::Tree)
                 .aria_label(shown::MANUSCRIPT)
-                .key_context(TREE_CONTEXT)
+                // While a new row is named its field has every key: the
+                // tree's keys are not bound.
+                .when(self.tree.naming.is_none(), |body| {
+                    body.key_context(TREE_CONTEXT)
+                })
                 .track_focus(&self.dock_focus)
                 .relative()
                 .flex_1()
@@ -1006,6 +1013,9 @@ impl MainWindow {
             shape
         } else if highlighted {
             shape.bg(colour(Token::BgActive))
+        } else if self.menu_open_on(&row.scope) {
+            // The row whose menu is open keeps its hover look.
+            shape.bg(colour(Token::BgHover))
         } else {
             shape.hover(|style| style.bg(colour(Token::BgHover)))
         };

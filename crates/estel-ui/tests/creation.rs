@@ -335,9 +335,32 @@ async fn a_new_scene_is_named_in_its_row_before_anything_is_written(cx: &mut Tes
     let field = rect_of(cx, &win, NAME_FIELD).unwrap();
     assert_eq!(field.height, 22.0);
     assert_eq!(files(&win), before, "nothing on disk yet");
-    // The field holds the default name, all selected: typing replaces it.
+    // The field has every key: arrows, Home, End and a slash stay in it.
+    press(cx, &win, "home end left right up down");
+    input(cx, &win, "/");
+    assert!(naming(cx, &win));
+    assert!(
+        win.view
+            .read_with(cx, |main, _| main.tree.filter().is_none())
+    );
+    // The field holds the default name: select it all and type over it.
+    press(cx, &win, "ctrl-a");
     input(cx, &win, "Who is Sera?");
     press(cx, &win, "enter");
+    // One tab came of it, the new scene's, and no tab of anything else.
+    let tab_scopes: Vec<Scope> = win.view.read_with(cx, |main, _| {
+        main.panes.workspace.panes()[main.panes.workspace.active_pane()]
+            .tabs()
+            .iter()
+            .map(|tab| tab.scope.clone())
+            .collect()
+    });
+    let listed = win.view.read_with(cx, |main, cx| {
+        tab_scopes
+            .iter()
+            .all(|scope| main.session().read(cx).outline().holds(scope))
+    });
+    assert!(listed, "{tab_scopes:?}");
     assert!(!naming(cx, &win));
     let made = win
         .folder

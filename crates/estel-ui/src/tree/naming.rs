@@ -170,14 +170,29 @@ impl MainWindow {
             width: NEW_MENU_WIDTH,
         };
         self.open_menu(menu, anchor, by_key, window, cx);
-        self.tree.plus_menu = if from_plus {
-            self.overlays
-                .menu
-                .as_ref()
-                .map(|menu| menu.view.entity_id())
-        } else {
-            None
+        let opened = self
+            .overlays
+            .menu
+            .as_ref()
+            .map(|menu| menu.view.entity_id());
+        self.tree.plus_menu = if from_plus { opened } else { None };
+        self.tree.row_menu = match (&origin, opened) {
+            (Origin::Row(id), Some(menu)) => Some((menu, id.clone())),
+            _ => None,
         };
+    }
+
+    /// Whether the menu of the row of `scope` is open.
+    pub(crate) fn menu_open_on(&self, scope: &Scope) -> bool {
+        let open = self
+            .overlays
+            .menu
+            .as_ref()
+            .map(|menu| menu.view.entity_id());
+        match (&self.tree.row_menu, scope) {
+            (Some((menu, id)), Scope::Container(row)) => open == Some(*menu) && id == row,
+            _ => false,
+        }
     }
 
     /// Whether the menu of `+` is open: the button then shows pressed.
