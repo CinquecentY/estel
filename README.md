@@ -14,7 +14,7 @@ Estel is a native desktop writing, worldbuilding, and revision studio for novels
 
 ## Status
 
-Estel is in active development toward v0.5.
+Estel is in active development toward v0.5. Current builds can create and reopen a story, organise arcs, chapters and scenes, write in one or two panes, and recover unsaved text after a crash. Canon, notes, version history and the proofreading tools are not built yet.
 
 ## Platforms
 
