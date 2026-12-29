@@ -720,3 +720,17 @@ async fn the_driver_can_read_the_dock_title_and_each_tooltip(cx: &mut TestAppCon
         Some("Drag to resize · double-click to reset")
     );
 }
+
+#[gpui_kit::test]
+async fn a_click_a_drag_and_a_click_do_not_reset_the_dock(cx: &mut TestAppContext) {
+    let shell = open(cx).await;
+    let dock = layout(cx, &shell).left_dock.expect("a dock");
+    let y = dock.y + dock.height / 2.0;
+    send_click(cx, &shell, dock.right(), y, 1);
+    assert_eq!(dock_width(cx, &shell), Some(244.0));
+    drag_edge(cx, &shell, 360.0);
+    assert_eq!(dock_width(cx, &shell), Some(320.0));
+    let dock = layout(cx, &shell).left_dock.expect("a dock");
+    send_click(cx, &shell, dock.right(), y, 1);
+    assert_eq!(dock_width(cx, &shell), Some(320.0), "the drag came between");
+}

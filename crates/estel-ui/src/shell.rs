@@ -371,6 +371,8 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) {
         self.edge_dragged = true;
+        // A click before the drag no longer pairs with one after it.
+        self.edge_click = None;
         let x = f32::from(event.event.position.x);
         let grab = self.edge_grab.unwrap_or(0.0);
         let left = self.layout.rail.right();
