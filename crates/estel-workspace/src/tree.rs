@@ -41,6 +41,8 @@ struct Filter {
     query: String,
     /// The folds from before the filter started.
     before: BTreeSet<String>,
+    /// The containers that held a matching row when last looked at.
+    holders: BTreeSet<String>,
 }
 
 /// The state of the tree: folds, focus row and filter.
@@ -378,6 +380,7 @@ impl ManuscriptTree {
             self.filter = Some(Filter {
                 query: String::new(),
                 before: self.collapsed.clone(),
+                holders: BTreeSet::new(),
             });
         }
     }
@@ -395,15 +398,25 @@ impl ManuscriptTree {
         };
         filter.query = query.to_owned();
         let mut collapsed = filter.before.clone();
-        let query = fold_case(query);
-        if !query.is_empty() {
-            let mut holders = Vec::new();
-            holding(items, &query, &label, &mut holders);
-            for id in holders {
-                collapsed.remove(&id);
-            }
+        filter.holders = holders_of(items, &filter.query, &label);
+        for id in &filter.holders {
+            collapsed.remove(id);
         }
         self.collapsed = collapsed;
+    }
+
+    /// The labels may have changed while the filter is open: a container
+    /// that holds a matching row only now is opened; the folds of the
+    /// others stay as they are.
+    pub fn labels_changed(&mut self, items: &[Item], label: impl Fn(&Scope) -> Option<String>) {
+        let Some(filter) = self.filter.as_mut() else {
+            return;
+        };
+        let holders = holders_of(items, &filter.query, &label);
+        for id in holders.difference(&filter.holders) {
+            self.collapsed.remove(id);
+        }
+        filter.holders = holders;
     }
 
     /// Closes the filter and puts the folds back as they were before it.
@@ -429,6 +442,21 @@ fn has_scene(items: &[Item], label: &impl Fn(&Scope) -> Option<String>) -> bool 
 
 /// Adds to `holders` every container among `items` that holds a row
 /// matching `query` below it; true when one of `items` matches or holds one.
+/// The containers holding a row whose label holds `query`; none for an
+/// empty one.
+fn holders_of(
+    items: &[Item],
+    query: &str,
+    label: &impl Fn(&Scope) -> Option<String>,
+) -> BTreeSet<String> {
+    let query = fold_case(query);
+    let mut holders = Vec::new();
+    if !query.is_empty() {
+        holding(items, &query, label, &mut holders);
+    }
+    holders.into_iter().collect()
+}
+
 fn holding(
     items: &[Item],
     query: &str,

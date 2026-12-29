@@ -354,3 +354,34 @@ fn nothing_matching_leaves_the_pinned_row_and_an_emptied_filter_shows_every_row(
     );
     assert!(tree.filtering());
 }
+
+#[test]
+fn a_retitle_during_the_filter_opens_a_container_that_now_holds_a_match_and_no_other() {
+    let story = Story::new();
+    let mut tree = ManuscriptTree::new(["arc_1".to_owned(), "ch_1".to_owned()]);
+    tree.start_filter();
+    tree.set_query(story.outline.items(), "vault", story.label());
+    // The writer folds a holder for the time being.
+    tree.toggle("ch_2");
+    // The scene of Chapter 1 is retitled to match.
+    let retitled = Story::with(&[
+        ("s1", "The Vault Door"),
+        ("s2", "Before the Seal"),
+        ("s3", "Inside the Vault"),
+        ("s4", "The Relic Chamber"),
+        ("s5", "Loose Leaf"),
+    ]);
+    tree.labels_changed(retitled.outline.items(), retitled.label());
+    let labels = retitled.labels(&tree);
+    assert!(
+        labels.contains(&"    01. The Vault Door".to_owned()),
+        "{labels:?}"
+    );
+    assert!(
+        !labels.contains(&"    02. Inside the Vault".to_owned()),
+        "a fold made during the filter stays: {labels:?}"
+    );
+    // Once the filter closes the writer's own folds come back.
+    tree.clear_filter();
+    assert_eq!(tree.folds(), ["arc_1", "ch_1"]);
+}

@@ -277,6 +277,13 @@ impl MainWindow {
 
     /// Builds the rows, the list's entries and their heights again.
     fn rebuild_tree(&mut self, cx: &App) {
+        if self.tree.model.filtering() {
+            // A retitle may make a folded container hold a match.
+            let session = self.session.read(cx);
+            self.tree
+                .model
+                .labels_changed(session.outline().items(), |scope| session.row_label(scope));
+        }
         let rows = self.tree_rows(cx);
         self.tree.model.keep_focus(&self.tree.rows, &rows);
         let mut entries = Vec::with_capacity(rows.len() + 2);
