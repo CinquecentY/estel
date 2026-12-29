@@ -54,9 +54,24 @@ pub struct ListedScene {
     pub path: PathBuf,
     /// The listed file is not on disk. It stays in the manifest.
     pub missing: bool,
-    /// The file was found by the walk over `manuscript/`, which follows no
-    /// link: it is inside the project, and reading it needs no other check.
-    pub checked: bool,
+    /// Set when the walk over `manuscript/` found the file: see [`Walked`].
+    pub walked: Option<Walked>,
+}
+
+/// A file the walk over `manuscript/` found. The walk follows no link, so the
+/// file is inside the project and reading it needs no other check. Only the
+/// walk makes one: the field is private and there is no other way to build
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Walked {
+    path: PathBuf,
+}
+
+impl Walked {
+    /// The file the walk found.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
 }
 
 /// An open project. The lock is held for as long as this lives.
@@ -443,9 +458,9 @@ fn listed_scenes(
         if walked.contains(on_disk.as_str()) {
             scenes.push(ListedScene {
                 id: scene.id.clone(),
+                walked: Some(Walked { path: path.clone() }),
                 path,
                 missing: false,
-                checked: true,
             });
             continue;
         }
@@ -464,7 +479,7 @@ fn listed_scenes(
             id: scene.id.clone(),
             path,
             missing,
-            checked: false,
+            walked: None,
         });
     }
     scenes

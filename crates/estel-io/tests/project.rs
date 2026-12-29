@@ -718,3 +718,39 @@ fn an_untracked_file_goes_to_the_container_whose_folder_is_nearest() {
     assert_eq!(holder["manuscript/Outer/Inner/deep/e.md"], "con_00000006");
     assert_eq!(holder["manuscript/Outer/f.md"], "con_00000005");
 }
+
+#[test]
+fn only_a_file_the_walk_found_is_marked_as_walked() {
+    let outside = tempfile::tempdir().unwrap();
+    write(
+        outside.path(),
+        "x.md",
+        "---\nid: scn_0000000a\n---\n\nOutside text.\n",
+    );
+    let dir = project();
+    let chapter = dir.path().join("manuscript/Arc One/Chapter One");
+    link_folder(outside.path(), &chapter.join("Link"));
+    let text = MANIFEST.replace(
+        "          - { id: scn_00000001, path: manuscript/Arc One/Chapter One/The Arrival.md }\n",
+        "          - { id: scn_00000001, path: manuscript/Arc One/Chapter One/The Arrival.md }\n          - { id: scn_0000000b, path: manuscript/Arc One/Chapter One/Gone.md }\n          - { id: scn_0000000a, path: manuscript/Arc One/Chapter One/Link/x.md }\n",
+    );
+    write(dir.path(), ".story/manifest.yaml", &text);
+    let opened = open(dir.path()).unwrap();
+    let scene = |id: &str| {
+        opened
+            .scenes
+            .iter()
+            .find(|scene| scene.id == id)
+            .unwrap_or_else(|| panic!("{id} is listed"))
+    };
+    // Found by the walk: marked, for that very file.
+    let found = scene("scn_00000001");
+    assert_eq!(
+        found.walked.as_ref().map(|walked| walked.path()),
+        Some(found.path.as_path())
+    );
+    // Listed but not on disk: not marked.
+    assert!(scene("scn_0000000b").walked.is_none());
+    // Below a linked folder: not marked.
+    assert!(scene("scn_0000000a").walked.is_none());
+}

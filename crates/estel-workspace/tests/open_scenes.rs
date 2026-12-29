@@ -201,3 +201,36 @@ fn nothing_below_a_linked_folder_is_read_listed_or_not() {
     session.release();
     assert_eq!(common::tree(outside.path()), before);
 }
+
+#[test]
+fn the_walks_mark_of_one_file_lets_no_other_path_skip_the_link_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    write(root, ".story/manifest.yaml", LINKED);
+    write(
+        root,
+        "manuscript/Chapter/a.md",
+        "---\nid: scn_00000001\n---\n\nA.\n",
+    );
+    write(
+        outside.path(),
+        "listed.md",
+        "---\nid: scn_00000002\n---\n\nListed.\n",
+    );
+    link_folder(outside.path(), &root.join("manuscript/Chapter/inner"));
+    let opened = estel_io::project::open(root).unwrap();
+    let found = opened
+        .scenes
+        .iter()
+        .find(|scene| scene.walked.is_some())
+        .expect("the file inside was found by the walk");
+    let walked = found.walked.as_ref();
+    assert!(estel_workspace::DocumentStore::read_scene(Some(root), &found.path, walked).is_ok());
+    // The mark of that file does not open the file below the link.
+    let linked = root.join("manuscript/Chapter/inner/listed.md");
+    assert!(
+        estel_workspace::DocumentStore::read_scene(Some(root), &linked, walked).is_err(),
+        "a path below a link is refused whatever mark comes with it"
+    );
+}

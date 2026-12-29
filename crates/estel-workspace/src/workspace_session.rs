@@ -765,7 +765,11 @@ fn read_scenes(
                     chunk
                         .iter()
                         .map(|scene| {
-                            DocumentStore::read_scene(Some(root), &scene.path, scene.checked)
+                            DocumentStore::read_scene(
+                                Some(root),
+                                &scene.path,
+                                scene.walked.as_ref(),
+                            )
                         })
                         .collect::<Vec<_>>()
                 })

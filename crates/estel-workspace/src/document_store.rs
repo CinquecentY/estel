@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use estel_core::{SceneDoc, SceneError};
 use estel_io::frontmatter::{Frontmatter, SceneMeta};
 use estel_io::fs::{FileError, Reach, make_folder, reach, read_text, write_atomic, write_new};
+use estel_io::project::Walked;
 use estel_io::text::is_blank;
 use thiserror::Error;
 
@@ -275,15 +276,16 @@ impl DocumentStore {
     }
 
     /// Reads and parses a scene file for [`Self::insert_read`], without
-    /// touching the store, so that many files can be read at once. A file
-    /// `checked` was found inside the project by a walk that follows no link
-    /// and is read without checking its path again; any other path below
-    /// `root` is checked. Every write keeps its own check.
+    /// touching the store, so that many files can be read at once. The file
+    /// the project's walk found at `path` (`walked`) is read without checking
+    /// its path again; any other path below `root` is checked. Every write
+    /// keeps its own check.
     pub fn read_scene(
         root: Option<&Path>,
         path: &Path,
-        checked: bool,
+        walked: Option<&Walked>,
     ) -> Result<ReadScene, StoreError> {
+        let checked = walked.is_some_and(|walked| walked.path() == path);
         Self::check_read(root, path, checked)?;
         let file = canonical(path)?;
         let doc = parse_file(path)?;
