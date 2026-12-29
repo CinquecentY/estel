@@ -1754,6 +1754,7 @@ dependencies = [
  "html5ever",
  "markup5ever_rcdom",
  "pulldown-cmark",
+ "similar",
  "unicode-linebreak",
  "unicode-segmentation",
 ]

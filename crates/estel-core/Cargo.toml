@@ -12,3 +12,4 @@ unicode-linebreak = "0.1"
 unicode-segmentation = "1"
 html5ever = "0.27"
 markup5ever_rcdom = "0.3"
+similar = { version = "2.7", default-features = false, features = ["text"] }
