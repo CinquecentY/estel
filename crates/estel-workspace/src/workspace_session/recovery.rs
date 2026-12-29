@@ -186,6 +186,16 @@ impl WorkspaceSession {
         self.journal.timer.is_some()
     }
 
+    /// Sends a copy of every scene with unsaved text to the writer now,
+    /// without waiting for the pause.
+    pub fn mirror_unsaved(&mut self) {
+        self.journal.timer = None;
+        self.journal.marked.clear();
+        for doc in self.store.ids().to_vec() {
+            self.mirror_now(doc);
+        }
+    }
+
     /// Sends a copy of every marked scene to the writer.
     fn mirror_marked(&mut self) {
         let marked = std::mem::take(&mut self.journal.marked);

@@ -586,7 +586,9 @@ impl WorkspaceSession {
     /// Lets go of the project's lock and removes its file. Nothing is
     /// written after this.
     pub fn release(&mut self) {
-        // Everything queued is written first; then nothing more.
+        // The text of every scene still unsaved goes to the journal, and
+        // everything queued is written first; then nothing more.
+        self.mirror_unsaved();
         self.journal.finish();
         self.store.close();
         self.lock = None;
