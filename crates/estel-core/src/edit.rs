@@ -7,6 +7,7 @@
 //! a selection and return the change and where the caret ends; they never
 //! touch the scene themselves.
 
+mod forms;
 mod map;
 mod markers;
 pub(crate) mod marks;
@@ -17,6 +18,7 @@ mod typed;
 
 use crate::scene::{Block, BlockId, BlockKind};
 
+pub use forms::{Style, insert_scene_break, selection_has, set_style, toggle_list};
 pub use map::{map_cursor, map_cursor_at};
 pub use markers::{collapse_edit, delete_marker, keep_as_text};
 pub use paste::{char_before, make_scene_breaks, paste, tidy_at};
@@ -128,6 +130,25 @@ impl Change {
 
     /// The bytes of text and marks the change stores, for the size of a
     /// history.
+    /// The change that turns the blocks `before` into `after`: the run
+    /// between what the two have alike at their start and at their end.
+    pub fn between(before: &[Block], after: &[Block]) -> Self {
+        let start = before.iter().zip(after).take_while(|(a, b)| a == b).count();
+        let most = before.len().min(after.len()) - start;
+        let end = before
+            .iter()
+            .rev()
+            .zip(after.iter().rev())
+            .take(most)
+            .take_while(|(a, b)| a == b)
+            .count();
+        Self {
+            at: start,
+            removed: before[start..before.len() - end].to_vec(),
+            inserted: after[start..after.len() - end].to_vec(),
+        }
+    }
+
     pub fn size(&self) -> usize {
         const BLOCK: usize = 64;
         let of = |blocks: &[Block]| {

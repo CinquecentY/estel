@@ -136,6 +136,33 @@ pub fn words_outside_markers(text: &str, escaped: &[usize]) -> usize {
     count + crate::text_breaks::word_count(&text[from..])
 }
 
+/// How many words of `text` the bytes `range` touch, every marker that is
+/// not escaped left out whole: a word the range's edge cuts counts once,
+/// and a marker's words never count, also when the range cuts through it.
+/// Over the whole text it is [`words_outside_markers`].
+pub fn words_in(text: &str, escaped: &[usize], range: std::ops::Range<usize>) -> usize {
+    let mut count = 0;
+    let mut from = 0;
+    let mut segments = Vec::new();
+    for marker in markers_in(text) {
+        if escaped.contains(&marker.range.start) {
+            continue;
+        }
+        segments.push(from..marker.range.start);
+        from = marker.range.end;
+    }
+    segments.push(from..text.len());
+    for segment in segments {
+        for word in crate::text_breaks::word_ranges(&text[segment.clone()]) {
+            let (start, end) = (segment.start + word.start, segment.start + word.end);
+            if start < range.end && range.start < end {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,6 +244,20 @@ mod tests {
         assert!(!plain_source("a [TODO]"));
         // Recognition does not ask it.
         assert_eq!(sources("[TODO: a*b]"), ["[TODO: a*b]"]);
+    }
+
+    #[test]
+    fn words_in_a_range_count_cut_words_once_and_never_a_marker() {
+        let text = "one two [TODO: five words of note] three";
+        assert_eq!(
+            words_in(text, &[], 0..text.len()),
+            words_outside_markers(text, &[])
+        );
+        assert_eq!(words_in(text, &[], 1..6), 2);
+        assert_eq!(words_in(text, &[], 4..20), 1);
+        assert_eq!(words_in(text, &[], 10..20), 0);
+        assert_eq!(words_in(text, &[], 3..3), 0);
+        assert_eq!(words_in("a [TODO] b", &[2], 0..10), 3);
     }
 
     #[test]
