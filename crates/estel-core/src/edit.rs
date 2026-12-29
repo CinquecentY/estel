@@ -420,9 +420,8 @@ mod replace_tests {
         edit.change.apply(&mut blocks).unwrap();
         let texts: Vec<&str> = blocks.iter().map(|b| b.text()).collect();
         assert_eq!(texts, ["One.", "Two and more.", "New.", "Three."]);
-        let mut ids: Vec<_> = blocks.iter().map(|b| b.id).collect();
-        ids.dedup();
-        assert_eq!(ids.len(), 4);
+        let ids: std::collections::BTreeSet<u64> = blocks.iter().map(|b| b.id.0).collect();
+        assert_eq!(ids.len(), 4, "every block has its own id");
         edit.change.unapply(&mut blocks).unwrap();
         assert_eq!(blocks, old.blocks);
         assert!(replace_all(&old.blocks, &old.blocks).is_none());
@@ -430,6 +429,25 @@ mod replace_tests {
         let edit = replace_all(&[], &new.blocks).unwrap();
         assert_eq!(edit.change.inserted.len(), 4);
         assert!(replace_all(&old.blocks, &[]).is_some());
+    }
+
+    #[test]
+    fn repeated_blocks_alike_are_kept_and_a_new_one_gets_its_own_id() {
+        let old = SceneDoc::parse("Again.\n\nAgain.\n").unwrap();
+        let new = SceneDoc::parse("Again.\n\nAgain.\n\nAgain.\n").unwrap();
+        let edit = replace_all(&old.blocks, &new.blocks).unwrap();
+        assert!(edit.change.removed.is_empty());
+        assert_eq!(edit.change.inserted.len(), 1);
+        let mut blocks = old.blocks.clone();
+        edit.change.apply(&mut blocks).unwrap();
+        assert_eq!(blocks.len(), 3);
+        assert!(blocks.iter().all(|b| b.text() == "Again."));
+        let ids: std::collections::BTreeSet<u64> = blocks.iter().map(|b| b.id.0).collect();
+        assert_eq!(ids.len(), 3, "every block has its own id");
+        // And back down to two.
+        let edit = replace_all(&blocks, &old.blocks).unwrap();
+        assert!(edit.change.inserted.is_empty());
+        assert_eq!(edit.change.removed.len(), 1);
     }
 
     #[test]

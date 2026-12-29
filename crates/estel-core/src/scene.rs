@@ -531,6 +531,33 @@ mod tests {
     }
 
     #[test]
+    fn a_block_is_the_same_only_when_it_is_written_the_same_way() {
+        let parsed = |text: &str| SceneDoc::parse(text).unwrap().blocks.remove(0);
+        let plain = parsed("Some [TODO] words.\n");
+        assert!(plain.same_as(&plain.renamed(BlockId(99))));
+        let heading = parsed("# Some words.\n");
+        let marked = parsed("*Some* words.\n");
+        let bold = parsed("__Some__ words.\n");
+        type Change = fn(&mut Block, &[&Block]);
+        let changes: [(&str, Change); 6] = [
+            ("kind", |b, donors| b.kind = donors[0].kind),
+            ("text", |b, _| b.text.push('!')),
+            ("marks", |b, donors| b.marks = donors[1].marks.clone()),
+            ("escaped", |b, _| b.escaped = vec![5]),
+            ("verbatim", |b, donors| {
+                b.verbatim = donors[2].verbatim.clone()
+            }),
+            ("sign", |b, _| b.sign = Some('*')),
+        ];
+        assert!(bold.verbatim.is_some(), "the donor is written another way");
+        for (field, change) in changes {
+            let mut other = plain.renamed(BlockId(99));
+            change(&mut other, &[&heading, &marked, &bold]);
+            assert!(!plain.same_as(&other), "{field}");
+        }
+    }
+
+    #[test]
     fn an_escape_belongs_to_the_start_of_a_marker_only() {
         let block = Block::new(BlockId(1), BlockKind::Paragraph, "a [TODO] [x]")
             .with_escaped(vec![2, 9, 40]);
