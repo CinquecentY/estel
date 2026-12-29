@@ -18,6 +18,7 @@ mod probe;
 pub mod prose;
 mod shell;
 pub mod shown_text;
+mod startup;
 pub mod tab_strip;
 pub mod theme;
 pub mod title_bar;
@@ -921,7 +922,7 @@ pub(crate) fn open_project_folder(folder: &std::path::Path) -> Result<WorkspaceS
 /// fresh copy of the sample scenes as a small project in the system's
 /// temporary folder. A folder that does not open is named in a notice and
 /// left as it is.
-fn open_project(options: &Options) -> Result<WorkspaceSession, Notice> {
+pub(crate) fn open_project(options: &Options) -> Result<WorkspaceSession, Notice> {
     let opened = match &options.folder {
         Some(folder) => WorkspaceSession::open_project(folder),
         None => WorkspaceSession::open_sample().map(|(session, folder, skipped)| {
@@ -953,10 +954,7 @@ pub fn run() {
     }
     // The project opens while the toolkit starts; the first window waits
     // for it, so it shows the page from its first frame.
-    let opening = {
-        let options = options.clone();
-        std::thread::spawn(move || open_project(&options))
-    };
+    let opening = startup::Opening::begin(&options);
     gpui_kit::application()
         .with_assets(assets::EstelAssets)
         .with_quit_mode(QuitMode::LastWindowClosed)
@@ -968,10 +966,7 @@ pub fn run() {
             }
             let config = config_folder(std::env::var_os("ESTEL_CONFIG_DIR"))
                 .map(|folder| ConfigFile::read(folder.join(config::FILE_NAME)));
-            let opened = opening
-                .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-            match opened {
+            match opening.finish() {
                 Ok(session) => open_window_of(
                     cx,
                     options.theme,

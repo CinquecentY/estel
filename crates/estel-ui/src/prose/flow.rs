@@ -46,6 +46,9 @@ pub struct SceneLayout {
     pub height: f32,
     /// The name the scene goes by on the page.
     pub title: String,
+    /// The openings at the top of the scene's place, when it has any: then
+    /// it has no divider.
+    pub openings: Option<super::opening::SharedOpenings>,
 }
 
 const ELLIPSIS: &str = "\u{2026}";
@@ -122,13 +125,33 @@ pub fn layout_scene(
     title: &str,
     ctx: &LayoutContext,
 ) -> SceneLayout {
+    let next = before_divider.then_some(ctx.typography.divider_margin_above);
+    layout_scene_with(blocks, first_on_page, next, title, None, ctx)
+}
+
+/// Stacks `blocks` as [`layout_scene`] does, under `openings` when the scene
+/// has any (then it has no divider). `next_space` is the space the scene
+/// after this one asks for above it (its divider's margin, or its first
+/// opening's space), none for the last scene of the page; the space after
+/// this scene is the larger of that and its last block's own margin.
+pub fn layout_scene_with(
+    blocks: Vec<Rc<BlockLayout>>,
+    first_on_page: bool,
+    next_space: Option<f32>,
+    title: &str,
+    openings: Option<super::opening::SharedOpenings>,
+    ctx: &LayoutContext,
+) -> SceneLayout {
     let t = ctx.typography;
     let mut y = 0.0;
     // The margin the next block has to collapse with: the divider's own
     // margin below it, or nothing at the very top of the page.
     let mut above: Option<f32> = None;
     let mut divider = None;
-    if !first_on_page {
+    if let Some(openings) = &openings {
+        y = openings.height;
+        above = Some(openings.below);
+    } else if !first_on_page {
         let height = t.divider_height();
         let content_top = t.divider_line_width + t.divider_padding;
         divider = Some(DividerLayout {
@@ -159,15 +182,15 @@ pub fn layout_scene(
         ));
     }
     let trailing = above.unwrap_or(0.0);
-    let trailing = if before_divider {
-        trailing.max(t.divider_margin_above)
-    } else {
-        trailing
+    let trailing = match next_space {
+        Some(space) => trailing.max(space),
+        None => trailing,
     };
     SceneLayout {
         blocks: placed,
         divider,
         height: y + trailing,
         title: title.to_owned(),
+        openings,
     }
 }

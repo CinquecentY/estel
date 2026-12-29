@@ -103,8 +103,8 @@ fn the_rows_of_the_scenes_come_in_the_order_of_the_scenes() {
     let page = open(&three_scenes());
     assert_eq!(
         page.rows_text(),
-        "Opening\nThe first scene begins here.\nb\nThe second scene follows it.\n\
-         c\nAnd the third scene ends the page."
+        "Opening\nThe first scene begins here.\n02. b\nThe second scene follows it.\n\
+         03. c\nAnd the third scene ends the page."
     );
 }
 
@@ -119,7 +119,11 @@ fn the_column_is_sixty_six_characters_wide_and_centred_under_the_padding() {
         "{} against {left}",
         rows[0].0
     );
-    assert_eq!(rows[0].1, 40.0, "the first row starts at the padding");
+    // A page of the whole story starts with the story's opening, at the
+    // padding, and the first row is below it.
+    let openings = page.openings();
+    assert_eq!(openings[0].0, 40.0, "the opening starts at the padding");
+    assert!(rows[0].1 > openings[0].0 + openings[0].1);
 }
 
 #[test]
@@ -200,7 +204,7 @@ fn a_screen_reader_finds_one_run_for_every_visible_row() {
         .into_owned();
     assert!(tree.contains("\"role\": \"MultilineTextInput\""));
     assert!(tree.contains(&format!("\"label\": \"{folder}\"")));
-    assert!(tree.contains("\"value\": \"Opening\\nThe first scene begins here.\\nb\\n"));
+    assert!(tree.contains("\"value\": \"Opening\\nThe first scene begins here.\\n02. b\\n"));
     let rows = page.rows();
     assert_eq!(runs.len(), rows.len(), "one run to a row");
     for (run, row) in runs.iter().zip(&rows) {
@@ -348,7 +352,8 @@ fn the_style_action_changes_the_rows_and_back() {
 #[test]
 fn a_resize_keeps_the_place_the_writer_was_reading() {
     let mut page = open(&tall_scenes(4));
-    wheel(&mut page, -3_000.0);
+    let opening = below_the_opening(&page);
+    wheel(&mut page, -3_000.0 - opening);
     let anchor = |page: &Page| {
         page.view.read_with(&page.cx, |window, cx| {
             window.prose().read(cx).page().anchor()
@@ -771,10 +776,13 @@ fn each_scene_after_the_first_starts_with_its_own_title() {
     let page = open(&files);
     let rows = page.rows();
     let texts: Vec<&str> = rows.iter().map(|row| row.3.as_str()).collect();
-    assert_eq!(texts[..5], ["One.", "Chapter Two", "Two.", "c", "Three."]);
+    assert_eq!(
+        texts[..5],
+        ["One.", "02. Chapter Two", "Two.", "03. c", "Three."]
+    );
     assert_eq!(texts.len(), 7, "one row for the long title, not several");
     assert!(texts[5].ends_with('\u{2026}'), "{:?}", texts[5]);
-    assert!(texts[5].starts_with("A very long title"));
+    assert!(texts[5].starts_with("04. A very long title"));
     assert_eq!(texts[6], "Four.");
 }
 
@@ -886,6 +894,12 @@ fn the_editor_value_and_the_screen_reader_runs_hold_the_writers_characters() {
     assert_eq!(tree.matches("\"role\": \"TextRun\"").count(), 1);
 }
 
+/// How far the story's opening at the top of the page puts the first row
+/// down.
+fn below_the_opening(page: &Page) -> f32 {
+    page.rows()[0].1 - T.pane_padding
+}
+
 /// The first row of the last frame that is at least partly on the screen.
 fn first_shown(page: &Page) -> RowGeometry {
     page.view.read_with(&page.cx, |window, cx| {
@@ -903,7 +917,8 @@ fn first_shown(page: &Page) -> RowGeometry {
 /// Scrolls a little at a time until the first row on the screen is a row of
 /// text with a good part of it above the edge, and gives that row.
 fn scroll_to_a_row_partly_above_the_edge(page: &mut Page) -> RowGeometry {
-    wheel(page, -3_000.0);
+    let opening = below_the_opening(page);
+    wheel(page, -3_000.0 - opening);
     for _ in 0..200 {
         let row = first_shown(page);
         if row.block.is_some() && row.range.start > 0 && row.y < -8.0 && row.y + row.height > 8.0 {

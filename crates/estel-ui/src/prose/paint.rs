@@ -50,6 +50,32 @@ fn thin_bounds(origin: (f32, f32), size_logical: (f32, f32), scale: f32) -> Boun
     )
 }
 
+/// Paints `line` with its baseline where its own paint would put it, each
+/// glyph moved right by `tracking` for every glyph before it. A glyph that
+/// cannot be drawn is skipped.
+fn paint_tracked(
+    window: &mut Window,
+    line: &ShapedLine,
+    origin: Point<Pixels>,
+    line_height: f32,
+    tracking: f32,
+    color: Hsla,
+) {
+    let padding = (px(line_height) - line.ascent - line.descent) / 2.0;
+    let baseline = origin.y + padding + line.ascent;
+    let glyphs = line
+        .runs
+        .iter()
+        .flat_map(|run| run.glyphs.iter().map(move |glyph| (run.font_id, glyph)));
+    for (index, (font, glyph)) in glyphs.enumerate() {
+        let at = point(
+            origin.x + glyph.position.x + px(tracking * index as f32),
+            baseline,
+        );
+        let _ = window.paint_glyph(at, font, glyph.id, line.font_size, color);
+    }
+}
+
 /// A line through struck text, drawn the way the text system draws one for
 /// text in one direction: through the height at which the middle of the
 /// letters is, from `strike.from` to `strike.to` along the line of text
@@ -407,6 +433,32 @@ impl Element for ProseCanvasElement {
                         );
                         quad.corner_radii = px(*radius).into();
                         window.paint_quad(quad);
+                    }
+                    PaintItem::Glyphs {
+                        line,
+                        x,
+                        y,
+                        line_height,
+                        tracking,
+                        color,
+                    } => {
+                        let origin = bounds.origin + point(px(*x), px(*y));
+                        paint_tracked(window, line, origin, *line_height, *tracking, *color);
+                    }
+                    PaintItem::Shape { corners, color } => {
+                        if let Some((first, rest)) = corners.split_first() {
+                            let at = |(cx, cy): (f32, f32)| bounds.origin + point(px(cx), px(cy));
+                            let mut path = PathBuilder::fill();
+                            path.move_to(at(*first));
+                            for &corner in rest {
+                                path.line_to(at(corner));
+                            }
+                            path.close();
+                            // An outline that cannot be built is skipped.
+                            if let Ok(path) = path.build() {
+                                window.paint_path(path, *color);
+                            }
+                        }
                     }
                     PaintItem::Pin {
                         left,

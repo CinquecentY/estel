@@ -17,6 +17,7 @@ mod marker_edit;
 pub mod motion;
 pub mod nav;
 pub mod notes;
+pub mod opening;
 pub mod paint;
 mod paste;
 pub mod pin_menu;

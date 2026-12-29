@@ -159,6 +159,20 @@ impl Page {
             .read_with(&self.cx, |window, cx| window.prose().read(cx).rows_text())
     }
 
+    /// The openings of the last frame: the top and height of each one's box,
+    /// with what a screen reader hears for it.
+    pub fn openings(&self) -> Vec<(f32, f32, String)> {
+        self.view.read_with(&self.cx, |window, cx| {
+            window
+                .prose()
+                .read(cx)
+                .opening_geometry()
+                .iter()
+                .map(|opening| (opening.y, opening.height, opening.heading.clone()))
+                .collect()
+        })
+    }
+
     /// The top and left of every row of the last frame, with its text.
     pub fn rows(&self) -> Vec<(f32, f32, f32, String)> {
         self.view.read_with(&self.cx, |window, cx| {

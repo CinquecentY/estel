@@ -151,7 +151,10 @@ fn make_page(
 ) -> Entity<ProseView> {
     let docs = session.read(cx).docs_of(scope);
     let view = cx.new(|cx| ProseView::of_docs(cx, session.clone(), &docs, style));
-    view.update(cx, |page, cx| page.attach(window, cx));
+    view.update(cx, |page, cx| {
+        page.set_scope(scope.clone());
+        page.attach(window, cx);
+    });
     view
 }
 

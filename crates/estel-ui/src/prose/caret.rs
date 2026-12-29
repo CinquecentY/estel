@@ -127,6 +127,7 @@ pub struct LivePage<'a> {
     cache: RefCell<&'a mut LayoutCache>,
     scenes: RefCell<HashMap<usize, Rc<SceneLayout>>>,
     editing: Option<EditingMarker>,
+    scope: Option<&'a estel_workspace::outline::Scope>,
 }
 
 impl<'a> LivePage<'a> {
@@ -145,7 +146,14 @@ impl<'a> LivePage<'a> {
             cache: RefCell::new(cache),
             scenes: RefCell::new(HashMap::new()),
             editing: None,
+            scope: None,
         }
+    }
+
+    /// The page as a page of `scope`, with its openings.
+    pub fn with_scope(mut self, scope: Option<&'a estel_workspace::outline::Scope>) -> Self {
+        self.scope = scope;
+        self
     }
 
     /// The page with the marker that is being edited shown as its source.
@@ -167,12 +175,14 @@ impl<'a> LivePage<'a> {
             &self.ctx,
             self.hash,
             self.editing,
+            self.scope,
         )
         .unwrap_or_else(|| SceneLayout {
             blocks: Vec::new(),
             divider: None,
             height: 0.0,
             title: String::new(),
+            openings: None,
         });
         let laid = Rc::new(laid);
         self.scenes.borrow_mut().insert(scene, laid.clone());
@@ -382,7 +392,8 @@ impl ProseView {
         let hash = typography.hash(self.style(), theme.name());
         let session = self.session.read(cx);
         let live = LivePage::new(session, self.page.slots(), ctx, hash, &mut self.cache)
-            .with_editing(self.editing);
+            .with_editing(self.editing)
+            .with_scope(self.scope.as_ref());
         Some(body(&live, &self.page))
     }
 
@@ -490,11 +501,27 @@ impl ProseView {
                     margin: f64::from(Typography::STANDARD.caret_margin()),
                     near: page.materialize_range().contains(&head.scene),
                 };
+                let row_height = live.row_height(head.scene, head.block, row);
+                // The first row of a scene under openings is shown with them,
+                // as they are read before it; on the first scene, with the
+                // top of the page.
+                let under_openings =
+                    head.block == 0 && row == 0 && live.scene(head.scene).openings.is_some();
+                let above = if head.scene == 0 {
+                    page.offset(0) as f32
+                } else {
+                    0.0
+                };
                 let show = |top: f32| {
+                    let (top, height) = if under_openings {
+                        (-above, top + above + row_height)
+                    } else {
+                        (top, row_height)
+                    };
                     scroll_to_show(
                         page.offset(head.scene),
                         f64::from(top),
-                        f64::from(live.row_height(head.scene, head.block, row)),
+                        f64::from(height),
                         reach,
                     )
                 };

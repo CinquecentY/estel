@@ -14,6 +14,7 @@ use super::motion::{PinKey, PinMotions, Pose};
 use super::nav::{Pos, row_of};
 use super::notes;
 use super::notes::NoteLines;
+use super::opening::OpeningsLayout;
 use super::pins::{self, Hovered, Side};
 use super::place::Selection;
 use super::scene_break;
@@ -92,6 +93,21 @@ pub enum PaintItem {
         right: f32,
         bottom: f32,
         radius: f32,
+        color: Hsla,
+    },
+    /// A line of an opening, each glyph moved right by `tracking` per glyph
+    /// before it.
+    Glyphs {
+        line: Rc<ShapedLine>,
+        x: f32,
+        y: f32,
+        line_height: f32,
+        tracking: f32,
+        color: Hsla,
+    },
+    /// A filled outline, its corners in pane coordinates: a part of the mark.
+    Shape {
+        corners: Vec<(f32, f32)>,
         color: Hsla,
     },
     /// A collapsed marker. Its edges are put on device pixels where it is
@@ -225,6 +241,19 @@ pub struct FrameRows {
     pins: Vec<PinGeometry>,
     texts: Vec<SharedString>,
     items: Vec<PaintItem>,
+    openings: Vec<OpeningGeometry>,
+}
+
+/// An opening of the last frame, in pane coordinates: what a screen reader
+/// hears for it and the box it takes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpeningGeometry {
+    pub scene: usize,
+    pub heading: String,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
 }
 
 impl FrameRows {
@@ -234,6 +263,11 @@ impl FrameRows {
 
     pub fn items(&self) -> &[PaintItem] {
         &self.items
+    }
+
+    /// The openings that show, top to bottom.
+    pub fn openings(&self) -> &[OpeningGeometry] {
+        &self.openings
     }
 
     /// The markers of the visible rows: where each is and what it shows.
@@ -470,6 +504,53 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
         });
     }
 
+    /// The openings at the top of a scene whose top is `top`.
+    fn add_openings(&mut self, slot: usize, top: f32, openings: &OpeningsLayout) {
+        let left = self.column_left;
+        for &(x, y, width) in &openings.rules {
+            self.frame.items.push(PaintItem::Rect {
+                x: left + x,
+                y: top + y,
+                width,
+                height: super::opening::ARC_RULE_WIDTH,
+                color: token_colour(self.ctx.theme, Token::BorderStrong),
+            });
+        }
+        for line in &openings.lines {
+            self.frame.items.push(PaintItem::Glyphs {
+                line: Rc::new(line.line.clone()),
+                x: left + line.x,
+                y: top + line.y,
+                line_height: line.line_height,
+                tracking: line.tracking,
+                color: line.color,
+            });
+        }
+        if let Some((x, y)) = openings.mark {
+            for (outline, token) in crate::mark::shapes(super::opening::STORY_MARK_SIZE) {
+                self.frame.items.push(PaintItem::Shape {
+                    corners: outline
+                        .into_iter()
+                        .map(|(px, py)| (left + x + px, top + y + py))
+                        .collect(),
+                    color: token_colour(self.ctx.theme, token),
+                });
+            }
+        }
+        // One box per opening for a screen reader: the whole stack, read in
+        // page order.
+        for heading in &openings.headings {
+            self.frame.openings.push(OpeningGeometry {
+                scene: slot,
+                heading: heading.clone(),
+                x: left,
+                y: top,
+                width: self.ctx.column,
+                height: openings.height,
+            });
+        }
+    }
+
     fn shows(&self, y: f32, height: f32) -> bool {
         y + height > 0.0 && y < self.viewport_height
     }
@@ -479,6 +560,11 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
     pub fn add_scene(&mut self, slot: usize, top: f32, scene: &SceneLayout) {
         let t = self.ctx.typography;
         let left = self.column_left;
+        if let Some(openings) = &scene.openings
+            && self.shows(top, openings.height)
+        {
+            self.add_openings(slot, top, openings);
+        }
         if let Some(divider) = &scene.divider
             && self.shows(top, divider.height)
         {

@@ -39,8 +39,8 @@ struct Target {
 /// beside the column lands at the start or the end of the row at its height;
 /// between two blocks, on the nearer row (the middle goes to the lower); above
 /// the first row on the first, below the last row on the last. A point over
-/// the line between two scenes lands at the start of the scene that follows
-/// it. Only the scenes in `laid` are looked at.
+/// the line between two scenes, or over the openings above a scene, lands at
+/// the start of the scene that follows it. Only the scenes in `laid` are looked at.
 pub fn hit_test(
     page: &MultibufferState,
     laid: &HashMap<usize, SceneLayout>,
@@ -56,12 +56,17 @@ pub fn hit_test(
     for &slot in &slots {
         let scene = &laid[&slot];
         let top = page.offset(slot) as f32 - scroll_top;
-        if let Some(divider) = &scene.divider
+        let above = scene
+            .divider
+            .as_ref()
+            .map(|divider| divider.height)
+            .or(scene.openings.as_ref().map(|openings| openings.height));
+        if let Some(height) = above
             && y >= top
-            && y < top + divider.height
+            && y < top + height
         {
-            // The line before a scene: the start of that scene, or of the
-            // next one that has text.
+            // The line or the openings before a scene: the start of that
+            // scene, or of the next one that has text.
             let first = slots
                 .iter()
                 .copied()

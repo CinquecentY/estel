@@ -21,6 +21,7 @@ mod keys;
 mod layout;
 mod linux_lists;
 mod nav;
+mod openings;
 mod orders;
 mod overlays;
 mod page;
