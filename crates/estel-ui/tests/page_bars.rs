@@ -688,11 +688,9 @@ fn long_scene_window_session() -> tempfile::TempDir {
     folder
 }
 
-#[gpui_kit::test]
-async fn a_click_on_the_timeline_jumps_and_the_wheel_over_it_scrolls(cx: &mut TestAppContext) {
+async fn open_folder(cx: &mut TestAppContext, folder: tempfile::TempDir) -> Win {
     cx.update(gpui_kit::init);
     cx.update(estel_ui::prepare_app);
-    let folder = long_scene_window_session();
     let (session, _) = WorkspaceSession::open_project(folder.path()).expect("a project");
     let (handle, view) = cx
         .update(|cx| open_main_window(cx, ThemeName::SlateDark, session))
@@ -704,10 +702,270 @@ async fn a_click_on_the_timeline_jumps_and_the_wheel_over_it_scrolls(cx: &mut Te
         view,
     };
     resize(cx, &win, 1440.0, 900.0);
-    let top = |cx: &mut TestAppContext| {
-        win.view
-            .read_with(cx, |main, cx| main.prose().read(cx).page().scroll_top())
-    };
+    win
+}
+
+fn scroll_top(cx: &mut TestAppContext, win: &Win) -> f64 {
+    win.view
+        .read_with(cx, |main, cx| main.prose().read(cx).page().scroll_top())
+}
+
+/// The quads drawn inside the rail, in window pixels.
+fn rail_quads(cx: &mut TestAppContext, win: &Win) -> Vec<(Rect, gpui_kit::Quad)> {
+    let rail = rect_of(cx, win, "story-timeline").expect("a timeline");
+    with(cx, win, |window, _| {
+        let scale = window.scale_factor();
+        window
+            .painted_quads()
+            .into_iter()
+            .filter_map(|quad| {
+                let b = quad.bounds;
+                let r = Rect::new(
+                    b.origin.x.0 / scale,
+                    b.origin.y.0 / scale,
+                    b.size.width.0 / scale,
+                    b.size.height.0 / scale,
+                );
+                let inside = r.x >= rail.x
+                    && r.right() <= rail.right() + 0.01
+                    && r.y >= rail.y
+                    && r.bottom() <= rail.bottom() + 0.01
+                    && r.width < rail.width - 1.0;
+                inside.then_some((r, quad))
+            })
+            .collect()
+    })
+}
+
+fn solid(theme: ThemeName, token: estel_ui::theme::Token) -> gpui_kit::Background {
+    let ink = gpui_kit::Hsla::from(estel_ui::theme::Theme::new(theme).color(token).rgba());
+    gpui_kit::fill(gpui_kit::Bounds::default(), ink).background
+}
+
+#[gpui_kit::test]
+async fn the_rail_s_ticks_and_pips_have_their_sizes_and_exact_inks_on_whole_pixels(
+    cx: &mut TestAppContext,
+) {
+    use estel_ui::theme::Token;
+    let win = open(cx, MANUSCRIPT_TAB).await;
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        cx.simulate_window_scale_factor_change(win.handle, scale);
+        for theme in ThemeName::ALL {
+            with(cx, &win, |window, cx| {
+                window.dispatch_action(Box::new(SetTheme(theme)), cx);
+            });
+            let quads = rail_quads(cx, &win);
+            let ticks: Vec<_> = quads
+                .iter()
+                .filter(|(_, q)| q.background == solid(theme, Token::BorderStrong))
+                .map(|(r, _)| (r.width, r.height))
+                .collect();
+            // Two chapters, three scenes: two long ticks and one short.
+            let mut lengths: Vec<f32> = ticks.iter().map(|t| t.0).collect();
+            lengths.sort_by(f32::total_cmp);
+            let near = |a: f32, b: f32| (a - b).abs() <= 1.0 / scale;
+            assert_eq!(lengths.len(), 3, "{scale} {theme:?}");
+            assert!(near(lengths[0], 6.0), "{lengths:?} {scale}");
+            assert!(
+                near(lengths[1], 10.0) && near(lengths[2], 10.0),
+                "{lengths:?}"
+            );
+            assert!(ticks.iter().all(|t| near(t.1, 1.0)), "{ticks:?}");
+            let pips: Vec<usize> = (0..quads.len())
+                .filter(|&at| quads[at].1.background == solid(theme, Token::MarkerTodo))
+                .collect();
+            assert_eq!(pips.len(), 1, "one pip in {theme:?} at {scale}");
+            let (pip, quad) = &quads[pips[0]];
+            assert!(near(pip.width, 8.0) && near(pip.height, 3.0), "{pip:?}");
+            // On whole device pixels, at full strength.
+            let b = quad.bounds;
+            for v in [b.origin.x.0, b.origin.y.0, b.size.width.0, b.size.height.0] {
+                assert_eq!(v, v.round(), "{scale} {theme:?} {b:?}");
+            }
+            // Nothing drawn after it covers it: the page is short, so the
+            // thumb spans the whole rail.
+            let covers = |r: &Rect| {
+                r.x < pip.right() && pip.x < r.right() && r.y < pip.bottom() && pip.y < r.bottom()
+            };
+            assert!(
+                quads[pips[0] + 1..].iter().all(|(r, _)| !covers(r)),
+                "the pip is drawn over in {theme:?} at {scale}"
+            );
+        }
+    }
+}
+
+#[gpui_kit::test]
+async fn a_short_page_has_a_full_thumb_and_no_thin_scrollbar(cx: &mut TestAppContext) {
+    let win = open(cx, SCENE_TAB).await;
+    let rail = rect_of(cx, &win, "story-timeline").expect("a timeline");
+    let thumb = value_of(cx, &win, "story-timeline").expect("the thumb");
+    // The canvas stands inside the rail's left border.
+    assert_eq!(thumb, format!("0 {}", rail.height));
+    hide_timeline(cx, &win);
+    assert!(rect_of(cx, &win, "page-scrollbar-band").is_some());
+    assert_eq!(bar_thumbs(cx, &win), 0, "no bar");
+    // A long page has one.
+    let long = open_folder(cx, long_scene_window_session()).await;
+    hide_timeline(cx, &long);
+    assert_eq!(bar_thumbs(cx, &long), 1, "a bar");
+}
+
+/// The thumbs of thin scrollbars drawn along the page's right edge: 4 px
+/// wide and taller than a mark.
+fn bar_thumbs(cx: &mut TestAppContext, win: &Win) -> usize {
+    let page = rect_of(cx, win, "prose-editor").expect("a page");
+    with(cx, win, |window, _| {
+        let scale = window.scale_factor();
+        window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| {
+                let b = quad.bounds;
+                let x = b.origin.x.0 / scale;
+                (b.size.width.0 / scale - 4.0).abs() < 0.01
+                    && b.size.height.0 / scale > 10.0
+                    && x > page.right() - 12.0
+                    && x < page.right()
+            })
+            .count()
+    })
+}
+
+fn hide_timeline(cx: &mut TestAppContext, win: &Win) {
+    with(cx, win, |window, cx| {
+        window.right_click("story-timeline", cx)
+    });
+    cx.executor().advance_clock(Duration::from_millis(200));
+    with(cx, win, |window, cx| window.click(("menu-row", 0usize), cx));
+    assert!(rect_of(cx, win, "story-timeline").is_none());
+}
+
+#[gpui_kit::test]
+async fn the_thumb_drags_with_the_pointer_even_off_the_rail(cx: &mut TestAppContext) {
+    let win = open_folder(cx, long_scene_window_session()).await;
+    let rail = rect_of(cx, &win, "story-timeline").expect("a timeline");
+    let (total, seen) = win.view.read_with(cx, |main, cx| {
+        let page = main.prose().read(cx).page();
+        (page.total_height(), page.viewport_height())
+    });
+    let (_, height) = estel_ui::prose::timeline::thumb(total, seen, 0.0, rail.height);
+    let mut visual = VisualTestContext::from_window(win.handle, cx);
+    let x = rail.x + rail.width / 2.0;
+    let held = rail.y + height / 2.0;
+    let none = gpui_kit::Modifiers::default();
+    visual.simulate_mouse_down(
+        gpui_kit::point(px(x), px(held)),
+        gpui_kit::MouseButton::Left,
+        none,
+    );
+    // A press on the thumb does not move the page.
+    assert_eq!(scroll_top(cx, &win), 0.0);
+    let mut visual = VisualTestContext::from_window(win.handle, cx);
+    visual.simulate_mouse_move(
+        gpui_kit::point(px(x), px(held + 100.0)),
+        Some(gpui_kit::MouseButton::Left),
+        none,
+    );
+    let wanted = estel_ui::prose::timeline::top_for(100.0, total, seen, rail.height);
+    assert!((scroll_top(cx, &win) - wanted).abs() < 1.0);
+    // Off the rail, over the page, the thumb still follows.
+    let mut visual = VisualTestContext::from_window(win.handle, cx);
+    visual.simulate_mouse_move(
+        gpui_kit::point(px(x - 400.0), px(held + 200.0)),
+        Some(gpui_kit::MouseButton::Left),
+        none,
+    );
+    let wanted = estel_ui::prose::timeline::top_for(200.0, total, seen, rail.height);
+    assert!((scroll_top(cx, &win) - wanted).abs() < 1.0);
+    let mut visual = VisualTestContext::from_window(win.handle, cx);
+    visual.simulate_mouse_up(
+        gpui_kit::point(px(x - 400.0), px(held + 200.0)),
+        gpui_kit::MouseButton::Left,
+        none,
+    );
+    // Let go, the pointer moves the page no more.
+    let before = scroll_top(cx, &win);
+    let mut visual = VisualTestContext::from_window(win.handle, cx);
+    visual.simulate_mouse_move(gpui_kit::point(px(x), px(held + 300.0)), None, none);
+    assert_eq!(scroll_top(cx, &win), before);
+}
+
+#[gpui_kit::test]
+async fn a_press_on_a_menu_or_the_picker_over_the_rail_never_reaches_it(cx: &mut TestAppContext) {
+    let win = open_folder(cx, long_scene_window_session()).await;
+    let rail = rect_of(cx, &win, "story-timeline").expect("a timeline");
+    // The rail's own menu opens at the press and covers part of the rail.
+    let near_bottom = gpui_kit::point(px(rail.x + rail.width - 2.0), px(rail.bottom() - 60.0));
+    let offset = near_bottom - gpui_kit::point(px(rail.x), px(rail.y));
+    with(cx, &win, |window, cx| {
+        window.click_with_options(
+            "story-timeline",
+            gpui_kit::test::ClickOptions::new()
+                .with_offset(offset)
+                .with_button(gpui_kit::MouseButton::Right),
+            cx,
+        )
+    });
+    cx.executor().advance_clock(Duration::from_millis(200));
+    let menu = rect_of(cx, &win, "menu").expect("a menu");
+    let over = gpui_kit::point(px(rail.x + 2.0), px(menu.y + menu.height / 2.0));
+    assert!(
+        menu.x < rail.x + 2.0 && menu.right() > rail.x + 2.0,
+        "{menu:?} {rail:?}"
+    );
+    let mut visual = VisualTestContext::from_window(win.handle, cx);
+    let none = gpui_kit::Modifiers::default();
+    visual.simulate_mouse_move(over, None, none);
+    let mut visual = VisualTestContext::from_window(win.handle, cx);
+    visual.simulate_event(gpui_kit::ScrollEvent {
+        position: over,
+        delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-300.0))),
+        ..Default::default()
+    });
+    assert_eq!(
+        scroll_top(cx, &win),
+        0.0,
+        "the wheel over the menu left the page"
+    );
+    let mut visual = VisualTestContext::from_window(win.handle, cx);
+    visual.simulate_mouse_down(over, gpui_kit::MouseButton::Left, none);
+    assert_eq!(scroll_top(cx, &win), 0.0, "the rail did not jump");
+    let mut visual = VisualTestContext::from_window(win.handle, cx);
+    visual.simulate_mouse_up(over, gpui_kit::MouseButton::Left, none);
+    let mut visual = VisualTestContext::from_window(win.handle, cx);
+    visual.simulate_mouse_move(
+        gpui_kit::point(px(rail.x + 2.0), px(rail.bottom() - 2.0)),
+        Some(gpui_kit::MouseButton::Left),
+        none,
+    );
+    assert_eq!(scroll_top(cx, &win), 0.0, "and holds no thumb");
+    // The picker's panel ends on the rail's left edge, over its top rows:
+    // a press on its last column stays with the panel.
+    with(cx, &win, |window, cx| window.press("escape", cx));
+    cx.executor().advance_clock(Duration::from_millis(200));
+    focus_page(cx, &win);
+    with(cx, &win, |window, cx| window.click("chronology-pill", cx));
+    let panel = rect_of(cx, &win, "chronology-picker").expect("the picker");
+    assert_eq!(panel.right(), rail.x, "{panel:?} {rail:?}");
+    assert!(panel.bottom() > rail.y, "{panel:?} {rail:?}");
+    let over = gpui_kit::point(px(panel.right() - 0.5), px(panel.bottom() - 2.0));
+    let mut visual = VisualTestContext::from_window(win.handle, cx);
+    visual.simulate_mouse_down(over, gpui_kit::MouseButton::Left, none);
+    let mut visual = VisualTestContext::from_window(win.handle, cx);
+    visual.simulate_mouse_move(
+        gpui_kit::point(px(rail.x + 2.0), px(rail.bottom() - 2.0)),
+        Some(gpui_kit::MouseButton::Left),
+        none,
+    );
+    assert_eq!(scroll_top(cx, &win), 0.0, "the rail did not jump or grab");
+    assert!(rect_of(cx, &win, "chronology-picker").is_some());
+}
+
+#[gpui_kit::test]
+async fn a_click_on_the_timeline_jumps_and_the_wheel_over_it_scrolls(cx: &mut TestAppContext) {
+    let win = open_folder(cx, long_scene_window_session()).await;
+    let top = |cx: &mut TestAppContext| scroll_top(cx, &win);
     assert_eq!(top(cx), 0.0);
     let rail = rect_of(cx, &win, "story-timeline").expect("a timeline");
     with(cx, &win, |window, cx| {

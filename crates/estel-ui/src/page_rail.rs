@@ -8,9 +8,10 @@ use std::rc::Rc;
 
 use gpui_kit::base::{Scrollbar, ScrollbarMode};
 use gpui_kit::{
-    AnyElement, App, Context, DispatchPhase, Entity, Hsla, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Role, ScrollEvent,
-    StatefulInteractiveElement, Styled, TestSupportExt, Window, canvas, div, fill, point, px, size,
+    AnyElement, App, Context, DispatchPhase, Entity, HitboxBehavior, Hsla, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Role,
+    ScrollEvent, StatefulInteractiveElement, Styled, TestSupportExt, Window, canvas, div, fill,
+    point, prelude::*, px, size,
 };
 
 use crate::MainWindow;
@@ -89,12 +90,25 @@ impl MainWindow {
         let page_view = view.clone();
         let main = cx.entity().downgrade();
         let painter = canvas(
-            |_, _, _| {},
-            move |bounds, _, window, _| {
+            // What is drawn over the rail, a menu or a panel, takes its own
+            // presses: the rail answers only where its hitbox is the one hit.
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |bounds, hitbox, window, _| {
                 let origin = bounds.origin;
                 let at = |x: f32, y: f32, w: f32, h: f32| {
                     gpui_kit::Bounds::new(origin + point(px(x), px(y)), size(px(w), px(h)))
                 };
+                // The thumb goes under the marks, so a tick or a pip shows in
+                // its token's colour at full strength wherever the thumb is.
+                window.paint_quad(fill(
+                    at(
+                        THUMB_INSET,
+                        thumb_top,
+                        TIMELINE - 1.0 - 2.0 * THUMB_INSET,
+                        thumb_height,
+                    ),
+                    thumb_colour,
+                ));
                 for &(row, long) in &marks.ticks {
                     let length = if long { TICK_LONG } else { TICK_SHORT };
                     window.paint_quad(fill(at(TIMELINE - 1.0 - length, row, length, 1.0), tick));
@@ -111,15 +125,6 @@ impl MainWindow {
                         ink,
                     ));
                 }
-                window.paint_quad(fill(
-                    at(
-                        THUMB_INSET,
-                        thumb_top,
-                        TIMELINE - 1.0 - 2.0 * THUMB_INSET,
-                        thumb_height,
-                    ),
-                    thumb_colour,
-                ));
                 let local = move |y: gpui_kit::Pixels| f32::from(y - origin.y);
                 let jump = {
                     let page = page_view.clone();
@@ -130,8 +135,11 @@ impl MainWindow {
                 };
                 window.on_mouse_event({
                     let (grab, jump, main) = (grab.clone(), jump.clone(), main.clone());
+                    let hitbox = hitbox.clone();
                     move |event: &MouseDownEvent, phase, window, cx| {
-                        if phase != DispatchPhase::Bubble || !bounds.contains(&event.position) {
+                        if phase != DispatchPhase::Bubble
+                            || !hitbox.is_hovered_at(event.position, window)
+                        {
                             return;
                         }
                         let y = local(event.position.y);
@@ -190,8 +198,8 @@ impl MainWindow {
                 });
                 window.on_mouse_event({
                     let page = page_view.clone();
-                    move |event: &ScrollEvent, phase, _, cx| {
-                        if phase == DispatchPhase::Bubble && bounds.contains(&event.position) {
+                    move |event: &ScrollEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Bubble && hitbox.should_handle_scroll(window) {
                             page.update(cx, |page, cx| {
                                 page.scroll(event.delta);
                                 cx.notify();
@@ -233,6 +241,8 @@ impl MainWindow {
             point(px(page.x), px(page.y)),
             size(px(page.width), px(page.height)),
         );
+        // A page that fits its view has nothing to scroll and no bar.
+        let scrolls = state.total_height() > state.viewport_height();
         let handle = self.page_scroll[pane].clone();
         handle.sync(bounds, state.scroll_top(), state.total_height());
         let thumb = tinted(colour(Token::TextMuted), THUMB_ALPHA * 2.0);
@@ -274,7 +284,7 @@ impl MainWindow {
         div()
             .absolute()
             .inset_0()
-            .child(bar)
+            .when(scrolls, |edge| edge.child(bar))
             .child(band)
             .into_any_element()
     }
