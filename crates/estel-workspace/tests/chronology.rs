@@ -1,0 +1,201 @@
+//! A scene's day label set from the app: only its line of the front matter
+//! changes on disk, through the store's one write gate; unsaved edits stay
+//! in memory and are saved later with the new block; a reopened project
+//! shows the label.
+
+mod common;
+
+use common::{chapter, project, type_at_end};
+use estel_workspace::{DocId, WorkspaceSession};
+use gpui_kit::{AppContext, TestAppContext};
+
+const SCENE: &str = "---\r\nid: scn_0000000a\r\n# kept comment\r\ntitle: The Arrival\r\nzeta: [1, 2]\r\n---\r\n\r\nFirst line.\r\n\r\nSecond *line*.\r\n";
+
+fn first(session: &WorkspaceSession) -> DocId {
+    session.store().ids()[0]
+}
+
+fn file(dir: &tempfile::TempDir) -> std::path::PathBuf {
+    chapter(dir.path()).join("a.md")
+}
+
+fn after_fence(text: &str) -> &str {
+    let at = text.match_indices("---").nth(1).unwrap().0;
+    &text[at + 3..]
+}
+
+#[gpui_kit::test]
+async fn only_the_label_line_changes_and_a_reopened_project_shows_it(cx: &mut TestAppContext) {
+    let (dir, session) = project(&[("a.md", SCENE)]);
+    let doc = first(&session);
+    let session = cx.new(|_| session);
+    let written = session.update(cx, |s, _| s.set_chronology(doc, Some("Day 14 — Dusk")));
+    assert!(written.unwrap());
+    let text = std::fs::read_to_string(file(&dir)).unwrap();
+    assert_eq!(
+        text,
+        "---\r\nid: scn_0000000a\r\n# kept comment\r\ntitle: The Arrival\r\nchronology: Day 14 — Dusk\r\nzeta: [1, 2]\r\n---\r\n\r\nFirst line.\r\n\r\nSecond *line*.\r\n"
+    );
+    assert_eq!(after_fence(&text), after_fence(SCENE));
+    session.read_with(cx, |s, _| {
+        assert_eq!(s.chronology(doc).as_deref(), Some("Day 14 — Dusk"));
+        // Nothing the writer typed is waiting, and nothing new is.
+        assert!(!s.is_dirty(doc));
+    });
+    // The same label again writes nothing.
+    let modified = std::fs::metadata(file(&dir)).unwrap().modified().unwrap();
+    let again = session.update(cx, |s, _| s.set_chronology(doc, Some(" Day 14 — Dusk ")));
+    assert!(!again.unwrap());
+    assert_eq!(
+        std::fs::metadata(file(&dir)).unwrap().modified().unwrap(),
+        modified
+    );
+    session.update(cx, |s, _| s.release());
+    let (reopened, _) = WorkspaceSession::open_project(dir.path()).unwrap();
+    assert_eq!(
+        reopened.chronology(first(&reopened)).as_deref(),
+        Some("Day 14 — Dusk")
+    );
+}
+
+#[gpui_kit::test]
+async fn unsaved_edits_stay_in_memory_and_are_saved_later_with_the_label(cx: &mut TestAppContext) {
+    for label_first in [true, false] {
+        let (dir, session) =
+            project(&[("a.md", "---\nid: scn_0000000a\ntitle: T\n---\n\nBody.\n")]);
+        let doc = first(&session);
+        let session = cx.new(|_| session);
+        type_at_end(&session, doc, " More", cx);
+        if !label_first {
+            // A save first, then the label, then more typing.
+            assert!(session.update(cx, |s, _| s.save_dirty()).is_empty());
+            type_at_end(&session, doc, " Again", cx);
+        }
+        session
+            .update(cx, |s, _| s.set_chronology(doc, Some("Day 2")))
+            .unwrap();
+        let on_disk = std::fs::read_to_string(file(&dir)).unwrap();
+        let old_body = if label_first {
+            "Body.\n"
+        } else {
+            "Body. More\n"
+        };
+        assert_eq!(
+            on_disk,
+            format!("---\nid: scn_0000000a\ntitle: T\nchronology: Day 2\n---\n\n{old_body}")
+        );
+        session.read_with(cx, |s, _| assert!(s.is_dirty(doc)));
+        assert!(session.update(cx, |s, _| s.save_dirty()).is_empty());
+        let saved = std::fs::read_to_string(file(&dir)).unwrap();
+        let new_body = if label_first {
+            "Body. More"
+        } else {
+            "Body. More Again"
+        };
+        assert_eq!(
+            saved,
+            format!("---\nid: scn_0000000a\ntitle: T\nchronology: Day 2\n---\n\n{new_body}\n")
+        );
+    }
+}
+
+#[gpui_kit::test]
+async fn an_empty_label_removes_the_line(cx: &mut TestAppContext) {
+    let (dir, session) = project(&[(
+        "a.md",
+        "---\nid: scn_0000000a\ntitle: T\nchronology: Day 3\nz: 1\n---\n\nBody.\n",
+    )]);
+    let doc = first(&session);
+    let session = cx.new(|_| session);
+    assert!(
+        session
+            .update(cx, |s, _| s.set_chronology(doc, Some("  ")))
+            .unwrap()
+    );
+    assert_eq!(
+        std::fs::read_to_string(file(&dir)).unwrap(),
+        "---\nid: scn_0000000a\ntitle: T\nz: 1\n---\n\nBody.\n"
+    );
+    session.read_with(cx, |s, _| assert_eq!(s.chronology(doc), None));
+}
+
+#[gpui_kit::test]
+async fn a_closed_project_writes_nothing_and_keeps_the_label(cx: &mut TestAppContext) {
+    let (dir, session) = project(&[(
+        "a.md",
+        "---\nid: scn_0000000a\ntitle: T\nchronology: Day 3\n---\n\nBody.\n",
+    )]);
+    let doc = first(&session);
+    let session = cx.new(|_| session);
+    let before = std::fs::read(file(&dir)).unwrap();
+    session.update(cx, |s, _| s.release());
+    assert!(
+        session
+            .update(cx, |s, _| s.set_chronology(doc, Some("Day 4")))
+            .is_err()
+    );
+    assert_eq!(std::fs::read(file(&dir)).unwrap(), before);
+    session.read_with(cx, |s, _| {
+        assert_eq!(s.chronology(doc).as_deref(), Some("Day 3"))
+    });
+}
+
+#[gpui_kit::test]
+async fn a_file_gone_from_disk_writes_nothing_and_keeps_the_label(cx: &mut TestAppContext) {
+    let (dir, session) = project(&[("a.md", "---\nid: scn_0000000a\ntitle: T\n---\n\nBody.\n")]);
+    let doc = first(&session);
+    let session = cx.new(|_| session);
+    std::fs::remove_file(file(&dir)).unwrap();
+    assert!(
+        session
+            .update(cx, |s, _| s.set_chronology(doc, Some("Day 4")))
+            .is_err()
+    );
+    assert!(!file(&dir).exists());
+    session.read_with(cx, |s, _| assert_eq!(s.chronology(doc), None));
+}
+
+#[test]
+fn nearby_labels_are_three_before_and_three_after_each_once() {
+    let scene = |n: usize, label: Option<&str>| {
+        let line = label
+            .map(|l| format!("chronology: {l}\n"))
+            .unwrap_or_default();
+        (
+            format!("s{n:02}.md"),
+            format!("---\nid: scn_000000{n:02}\ntitle: S{n}\n{line}---\n\nText {n}.\n"),
+        )
+    };
+    let labels = [
+        Some("Day 1"),
+        Some("Day 13"),
+        Some("Day 14 — Dawn"),
+        Some("Day 14 — Dusk"),
+        None,
+        Some("Day 14 — Dawn"),
+        Some("Day 15"),
+        Some("Day 16"),
+        Some("Day 17"),
+    ];
+    let files: Vec<(String, String)> = labels
+        .iter()
+        .enumerate()
+        .map(|(n, label)| scene(n + 1, *label))
+        .collect();
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    let (_dir, session) = project(&files);
+    let doc = session.store().of_scene("scn_00000005").unwrap();
+    assert_eq!(
+        session.nearby_chronology(doc),
+        [
+            "Day 13",
+            "Day 14 — Dawn",
+            "Day 14 — Dusk",
+            "Day 15",
+            "Day 16"
+        ]
+    );
+}

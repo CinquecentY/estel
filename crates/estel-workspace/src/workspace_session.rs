@@ -336,8 +336,94 @@ impl WorkspaceSession {
     }
 
     pub fn scene_words(&self, id: &str) -> Option<usize> {
-        let open = self.store.get(*self.scene_docs.get(id)?)?;
-        Some(estel_core::paste::words_of(&open.doc.blocks))
+        Some(self.store.get(*self.scene_docs.get(id)?)?.words)
+    }
+
+    /// The words of every scene of the reading order that is open.
+    pub fn manuscript_words(&self) -> usize {
+        self.outline
+            .scenes()
+            .iter()
+            .filter_map(|id| self.scene_words(id))
+            .sum()
+    }
+
+    /// The words of every scene inside the container `id`.
+    pub fn container_words(&self, id: &str) -> usize {
+        self.outline.container(id).map_or(0, |entry| {
+            entry
+                .scenes
+                .iter()
+                .filter_map(|scene| self.scene_words(scene))
+                .sum()
+        })
+    }
+
+    /// The short names of the containers that hold the scene of `doc`, the
+    /// outermost first, then the scene's own label: what the breadcrumb
+    /// shows. Empty for a document that is no scene of the reading order.
+    pub fn breadcrumb(&self, doc: DocId) -> Vec<String> {
+        let Some(id) = self.store.get(doc).and_then(|open| open.scene_id.clone()) else {
+            return Vec::new();
+        };
+        let mut parts: Vec<String> = self
+            .outline
+            .containers_of(&id)
+            .iter()
+            .filter_map(|container| self.outline.short_name(container))
+            .collect();
+        parts.push(self.label_of(&Scope::Scene(id)));
+        parts
+    }
+
+    /// The container that directly holds the scene of `doc`: its short
+    /// name and its id. None for a scene directly under the manuscript.
+    pub fn holder(&self, doc: DocId) -> Option<(String, String)> {
+        let scene = self.store.get(doc)?.scene_id.as_deref()?;
+        let id = self.outline.parent_of(scene)?.clone()?;
+        Some((self.outline.short_name(&id)?, id))
+    }
+
+    /// The day label of the scene of `doc`.
+    pub fn chronology(&self, doc: DocId) -> Option<String> {
+        self.store.chronology(doc)
+    }
+
+    /// The day labels of the scenes near the scene of `doc`: the three
+    /// before it, itself and the three after it in reading order, each
+    /// label once, in that order.
+    pub fn nearby_chronology(&self, doc: DocId) -> Vec<String> {
+        const NEAR: usize = 3;
+        let Some(id) = self
+            .store
+            .get(doc)
+            .and_then(|open| open.scene_id.as_deref())
+        else {
+            return self.chronology(doc).into_iter().collect();
+        };
+        let order = self.outline.scenes();
+        let Some(at) = order.iter().position(|scene| scene == id) else {
+            return self.chronology(doc).into_iter().collect();
+        };
+        let mut labels: Vec<String> = Vec::new();
+        for scene in &order[at.saturating_sub(NEAR)..(at + NEAR + 1).min(order.len())] {
+            let label = self
+                .scene_docs
+                .get(scene)
+                .and_then(|doc| self.store.chronology(*doc));
+            if let Some(label) = label
+                && !labels.contains(&label)
+            {
+                labels.push(label);
+            }
+        }
+        labels
+    }
+
+    /// Sets the day label of the scene of `doc` in its file (see
+    /// [`DocumentStore::set_chronology`]). Not a step of the history.
+    pub fn set_chronology(&mut self, doc: DocId, label: Option<&str>) -> Result<bool, StoreError> {
+        self.store.set_chronology(doc, label)
     }
 
     /// The label of `scope`'s row in the Manuscript tree: none for a scene
@@ -605,6 +691,7 @@ impl WorkspaceSession {
             .apply(&mut open.doc.blocks)
             .map_err(|_| EditError::Stale)?;
         open.version += 1;
+        count_change(open, &edit.change, false);
         let after = DocSelection {
             doc,
             anchor: edit.anchor,
@@ -721,6 +808,9 @@ impl WorkspaceSession {
             return false;
         }
         open.version += 1;
+        for operation in operations {
+            count_change(open, operation, backwards);
+        }
         for (index, operation) in operations.iter().enumerate() {
             // Told as a change that was applied.
             let change = if backwards {
@@ -743,6 +833,19 @@ impl WorkspaceSession {
         cx.notify();
         true
     }
+}
+
+/// Keeps the scene's word count right after `change` was applied, or taken
+/// back with `backwards`: the count is the sum of its blocks' counts.
+fn count_change(open: &mut crate::document_store::OpenDoc, change: &Change, backwards: bool) {
+    let (gone, came) = if backwards {
+        (&change.inserted, &change.removed)
+    } else {
+        (&change.removed, &change.inserted)
+    };
+    let came = estel_core::paste::words_of(came);
+    let gone = estel_core::paste::words_of(gone);
+    open.words = (open.words + came).saturating_sub(gone);
 }
 
 /// Reads and parses `scenes` on a few threads at once. The results are in

@@ -180,6 +180,12 @@ impl Outline {
         (all, items)
     }
 
+    /// The short name of the container `id`, its word and number ("Arc
+    /// II", "Chapter 14"): what the breadcrumb and an opening's label show.
+    pub fn short_name(&self, id: &str) -> Option<String> {
+        self.containers.get(id).map(container_name)
+    }
+
     pub fn container(&self, id: &str) -> Option<&ContainerEntry> {
         self.containers.get(id)
     }
@@ -287,7 +293,7 @@ impl Outline {
             };
             openings.push(Opening {
                 kind,
-                label: container_name(entry),
+                label: self.short_name(id).unwrap_or_default(),
                 title: entry.title.as_deref().and_then(one_line),
                 heading: self.label(&Scope::Container(id.clone()), None),
             });
@@ -447,6 +453,47 @@ manuscript:
             .into_iter()
             .map(|o| (o.kind, o.label, o.title))
             .collect()
+    }
+
+    /// The short names of the containers that hold `scene`, outermost first.
+    fn path(outline: &Outline, scene: &str) -> Vec<String> {
+        outline
+            .containers_of(scene)
+            .iter()
+            .filter_map(|id| outline.short_name(id))
+            .collect()
+    }
+
+    #[test]
+    fn the_path_above_a_scene_names_every_level_by_word_and_number() {
+        let outline = Outline::of(&manifest(TWO_ARCS));
+        assert_eq!(path(&outline, "s3"), ["Arc I", "Chapter 2"]);
+        assert_eq!(path(&outline, "s4"), ["Arc II", "Chapter 3"]);
+        let loose = Outline::of(&manifest(
+            "title: T
+manuscript:
+  - { id: s0, path: manuscript/z.md }
+  - id: arc_1
+    label: Arc
+    folder: manuscript/Arc
+    children:
+      - { id: s1, path: manuscript/Arc/a.md }
+      - id: part
+        label: Part
+        title: Ashes
+        folder: manuscript/Arc/Part
+        children:
+          - id: ch
+            label: Chapter
+            folder: manuscript/Arc/Part/Chapter
+            children:
+              - { id: s2, path: manuscript/Arc/Part/Chapter/b.md }
+",
+        ));
+        assert!(path(&loose, "s0").is_empty());
+        assert_eq!(path(&loose, "s1"), ["Arc I"]);
+        assert_eq!(path(&loose, "s2"), ["Arc I", "Part I", "Chapter 1"]);
+        assert_eq!(loose.short_name("nope"), None);
     }
 
     #[test]

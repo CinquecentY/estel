@@ -4,10 +4,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use estel_core::{SceneDoc, SceneError};
+use estel_io::frontmatter::split;
 use estel_io::frontmatter::{Frontmatter, SceneMeta};
 use estel_io::fs::{FileError, Reach, make_folder, reach, read_text, write_atomic, write_new};
 use estel_io::project::Walked;
-use estel_io::text::is_blank;
+use estel_io::text::{is_blank, normalize};
 use thiserror::Error;
 
 /// Names one open document for the length of a session. It is never written
@@ -30,6 +31,11 @@ pub enum StoreError {
     Closed { path: PathBuf },
     #[error("{} is reached through a link and is neither read nor written", path.display())]
     Outside { path: PathBuf },
+    #[error("the day label of {} was not set and the file is left as it is: {source}", path.display())]
+    Label {
+        path: PathBuf,
+        source: estel_io::chronology::ChronologyError,
+    },
 }
 
 /// One open scene.
@@ -48,6 +54,9 @@ pub struct OpenDoc {
     /// none, or has the id of another scene. Only a changed scene is saved,
     /// so a file nobody edited keeps its bytes.
     pub stamp: Option<String>,
+    /// How many words the scene holds by the app's one counting rule
+    /// (markers left out), kept as its blocks change.
+    pub words: usize,
 }
 
 impl OpenDoc {
@@ -89,6 +98,7 @@ impl OpenDoc {
 pub struct ReadScene {
     file: PathBuf,
     doc: SceneDoc,
+    words: usize,
 }
 
 /// A file of a folder that was not opened, and why.
@@ -261,7 +271,8 @@ impl DocumentStore {
             return Ok(*id);
         }
         let doc = parse_file(path)?;
-        Ok(self.insert_read(path, ReadScene { file, doc }))
+        let words = estel_core::paste::words_of(&doc.blocks);
+        Ok(self.insert_read(path, ReadScene { file, doc, words }))
     }
 
     fn check_read(root: Option<&Path>, path: &Path, checked: bool) -> Result<(), StoreError> {
@@ -289,7 +300,9 @@ impl DocumentStore {
         Self::check_read(root, path, checked)?;
         let file = canonical(path)?;
         let doc = parse_file(path)?;
-        Ok(ReadScene { file, doc })
+        // Counted here, so many scenes are counted at once.
+        let words = estel_core::paste::words_of(&doc.blocks);
+        Ok(ReadScene { file, doc, words })
     }
 
     /// Puts a scene read by [`Self::read_scene`] into the store, or returns
@@ -309,6 +322,7 @@ impl DocumentStore {
                 saved_version: 0,
                 scene_id: None,
                 stamp: None,
+                words: read.words,
             },
         );
         self.by_file.insert(read.file, id);
@@ -373,6 +387,44 @@ impl DocumentStore {
         if let Some(note) = saved.note() {
             eprintln!("{note}");
         }
+    }
+
+    /// The day label of a document, as its front matter holds it.
+    pub fn chronology(&self, id: DocId) -> Option<String> {
+        estel_io::chronology::label_of(self.docs.get(&id)?.doc.frontmatter.as_ref())
+    }
+
+    /// Sets the day label of a document in its file: only the label's line
+    /// of the front matter changes there, the body on disk keeps its bytes,
+    /// and nothing the writer changed in the document since its last save
+    /// is written. Once the file is written the document's front matter is
+    /// the new one, so its next save writes the same block. A label that is
+    /// already so writes nothing. Returns whether the file was written.
+    pub fn set_chronology(&mut self, id: DocId, label: Option<&str>) -> Result<bool, StoreError> {
+        let open = self.docs.get(&id).ok_or(StoreError::NotOpen(id))?;
+        let path = open.path.clone();
+        self.check(&path)?;
+        let file = read_text(&path)?;
+        let failed = |source| StoreError::Label {
+            path: path.clone(),
+            source,
+        };
+        let Some(text) = estel_io::chronology::set_label(&file, label).map_err(failed)? else {
+            return Ok(false);
+        };
+        let normalized = normalize(&text);
+        let yaml = split(&normalized)
+            .map_err(|source| failed(source.into()))?
+            .yaml
+            .map(str::to_owned);
+        let frontmatter = yaml
+            .as_deref()
+            .map(Frontmatter::parse)
+            .transpose()
+            .map_err(|source| failed(source.into()))?;
+        self.write(&path, &text)?;
+        self.docs.get_mut(&id).expect("still open").doc.frontmatter = frontmatter;
+        Ok(true)
     }
 
     /// Saves every document and returns the ones that failed, each with its
