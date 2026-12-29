@@ -644,47 +644,65 @@ fn close(page: &Page) -> bool {
     VisualTestContext::from_window(page.handle, &page.cx).simulate_close()
 }
 
+/// How many scenes the prompt about unsaved scenes names, while it shows.
+fn prompt(page: &Page) -> Option<usize> {
+    page.view.read_with(&page.cx, |main, _| {
+        main.save_prompt.as_ref().map(|p| p.failed)
+    })
+}
+
+fn press_in_prompt(page: &mut Page, button: &'static str) {
+    use gpui_kit::AppContext as _;
+    use gpui_kit::test::TestWindowExt as _;
+    page.cx
+        .update_window(page.handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(button, cx);
+        })
+        .unwrap();
+    page.cx.run_until_parked();
+}
+
 #[test]
-fn a_close_with_changes_that_cannot_be_written_is_refused_once_and_then_allowed() {
+fn a_close_with_changes_that_cannot_be_written_asks_and_closes_only_when_told() {
     let mut page = open(&[("a.md".into(), "One.\n".into())]);
     activate(&mut page);
     type_text(&mut page, "More ");
     let path = block_the_file(&page);
-    assert!(!close(&page), "the first close is refused");
+    assert!(!close(&page), "the close waits for an answer");
+    assert_eq!(prompt(&page), Some(1));
     assert!(any_dirty(&page));
-    assert!(
-        close(&page),
-        "the next one is allowed, the way still blocked"
-    );
+    // A second close meanwhile does nothing.
+    assert!(!close(&page));
+    assert_eq!(prompt(&page), Some(1));
+    // Cancel: the project stays open with its text.
+    press_in_prompt(&mut page, "dialog-cancel");
+    assert_eq!(prompt(&page), None);
+    assert!(any_dirty(&page));
+    assert!(page.folder.path().join(".story/.lock").exists());
+    // Close Anyway: the window goes, the way still blocked.
+    assert!(!close(&page));
+    press_in_prompt(&mut page, "dialog-middle");
+    assert!(!page.folder.path().join(".story/.lock").exists());
     assert!(path.is_dir());
 }
 
 #[test]
-fn a_close_writes_the_changes_and_the_refusal_is_forgotten_after_a_good_save() {
+fn retry_save_goes_on_with_the_close_once_the_way_is_clear() {
     let mut page = open(&[("a.md".into(), "One.\n".into())]);
     activate(&mut page);
     type_text(&mut page, "More ");
     let path = block_the_file(&page);
     assert!(!close(&page));
+    // Still blocked: the prompt stays.
+    press_in_prompt(&mut page, "dialog-primary");
+    assert_eq!(prompt(&page), Some(1));
     std::fs::remove_dir(&path).unwrap();
-    key(&mut page, "ctrl-s");
-    assert!(!any_dirty(&page));
+    press_in_prompt(&mut page, "dialog-primary");
+    assert_eq!(prompt(&page), None);
     assert_eq!(
         super::page::without_stamp(std::fs::read_to_string(&path).unwrap()),
         "More One.\n"
     );
-    // A later failure is refused once again, not allowed at once.
-    type_text(&mut page, "Again ");
-    std::fs::remove_file(&path).unwrap();
-    std::fs::create_dir(&path).unwrap();
-    assert!(!close(&page), "refused again after a good save in between");
-    assert!(close(&page));
-    // The close went ahead: the project is closed and nothing writes to it
-    // any more, even with the way clear.
-    std::fs::remove_dir(&path).unwrap();
-    assert!(close(&page), "a window whose project closed may close");
-    assert!(
-        !path.exists(),
-        "nothing is written after the project closed"
-    );
+    assert!(!page.folder.path().join(".story/.lock").exists(), "closed");
 }

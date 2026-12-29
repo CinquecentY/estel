@@ -796,19 +796,29 @@ async fn inside_a_project_a_save_that_fails_makes_no_new_project(cx: &mut TestAp
     let Some(_refusing) = refuse_writes(&scene) else {
         return;
     };
-    let before = names_and_bytes(places.parent.path());
+    // Everything but the journal, which takes the unsaved text.
+    let outside_journal = |root: &Path| {
+        names_and_bytes(root)
+            .into_iter()
+            .filter(|(name, _)| !name.replace('\\', "/").contains(".story/recovery"))
+            .collect::<Vec<_>>()
+    };
+    let before = outside_journal(places.parent.path());
     press(cx, &win, "ctrl-n");
     input(cx, &win, "New One");
     press(cx, &win, "enter");
-    assert_eq!(names_and_bytes(places.parent.path()), before);
+    assert_eq!(outside_journal(places.parent.path()), before);
     assert!(!places.parent.path().join("New One").exists());
-    // The dialog stays with what was typed; the project stays open with
-    // its text.
-    let typed = win.view.read_with(cx, |main, cx| {
-        main.new_project_dialog()
-            .map(|dialog| dialog.name.read(cx).value().to_string())
-    });
-    assert_eq!(typed.as_deref(), Some("New One"));
+    // The dialog has closed and the prompt asks; Cancel makes nothing and
+    // the project stays open with its text.
+    assert!(!dialog_open(cx, &win));
+    let failed = win
+        .view
+        .read_with(cx, |main, _| main.save_prompt.as_ref().map(|p| p.failed));
+    assert_eq!(failed, Some(1));
+    press(cx, &win, "escape");
+    assert!(win.view.read_with(cx, |main, _| main.save_prompt.is_none()));
+    assert_eq!(outside_journal(places.parent.path()), before);
     assert_eq!(project_folder(cx, &win).as_deref(), Some(current.as_path()));
     assert_eq!(first_scene_text(cx, &win), "Kept Words.");
 }

@@ -713,6 +713,8 @@ impl MainWindow {
             .line_height(px(STATUS_LINE))
             .text_color(colour(Token::TextSecondary))
             .child(counts)
+            .child(div().flex_1())
+            .children(self.save_state_items(cx))
             .test_support()
             .into_any_element()
     }

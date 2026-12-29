@@ -340,7 +340,7 @@ impl MainWindow {
     /// `root` with what floats over it, from the bottom up: the menu (and
     /// one that still fades), the toast, the dialog.
     pub(crate) fn with_overlays(
-        &self,
+        &mut self,
         root: gpui_kit::Div,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -352,6 +352,8 @@ impl MainWindow {
             .child(self.overlays.toast.clone())
             .children(self.dialog(top, cx))
             .children(self.new_project_surface(top, window, cx))
+            .children(self.recovery_surface(top, window, cx))
+            .children(self.save_prompt_surface(top, cx))
     }
 
     /// The toast's first link, while a toast is up: one more stop of `F6`.
@@ -467,6 +469,7 @@ impl MainWindow {
             .update(cx, |bar, cx| bar.set_title(parts.title, cx));
         self.watch_page(window, cx);
         self.focus_page(window, cx);
+        self.offer_recovery(window, cx);
         cx.notify();
     }
 }

@@ -23,6 +23,8 @@ pub mod panes;
 mod probe;
 mod project_switch;
 pub mod prose;
+pub mod recovery_window;
+pub mod save_guard;
 mod shell;
 pub mod shown_text;
 mod startup;
@@ -97,9 +99,12 @@ pub struct MainWindow {
     /// The panes, their tabs and a page for every tab.
     pub panes: panes::Panes,
     focus: FocusHandle,
-    /// A close was refused because changes could not be written. The next
-    /// request closes the window anyway.
-    close_refused: bool,
+    /// The prompt about scenes that could not be saved, while it shows.
+    pub save_prompt: Option<save_guard::SavePrompt>,
+    /// The window that offers recovered text back, while it is open.
+    pub recovery: Option<recovery_window::RecoveryWindow>,
+    /// Draws the window again when a slow write reaches a second.
+    saving_tick: save_guard::Tick,
     /// Why the folder named on the command line did not open, shown in
     /// place of a page.
     notice: Option<Notice>,
@@ -262,31 +267,30 @@ impl MainWindow {
         for (_, error) in &failed {
             eprintln!("estel: {error}");
         }
-        if failed.is_empty() {
-            self.close_refused = false;
-        }
+        cx.notify();
         failed.is_empty()
     }
 
-    /// Whether the window may close: it saves first. If that fails the close
-    /// is refused once, so the writer can see the message and try again, and
-    /// the next request closes the window.
+    /// Whether the window may close: it saves first. When a scene cannot
+    /// be saved the prompt asks what to do, and the window stays until it
+    /// is answered; a second request meanwhile does nothing.
     ///
     /// Closing writes the changed scenes, then where the page was, and
     /// only when the window really closes lets go of the project's lock.
-    fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
-        self.settle_naming_on_close(cx);
-        self.commit_chronology(cx);
-        let saved = self.save_changes(cx);
-        self.write_tabs(cx);
-        let closes = saved || self.close_refused;
-        if closes {
-            self.save_place();
-            self.session.update(cx, |session, _| session.release());
-        } else {
-            self.close_refused = true;
+    fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.save_or_ask(save_guard::AfterSave::Close, window, cx) {
+            return false;
         }
-        closes
+        self.close_project(cx);
+        true
+    }
+
+    /// Writes where the page was and the window's place, and lets go of
+    /// the project. Scenes not saved keep their text in the journal.
+    pub(crate) fn close_project(&mut self, cx: &mut Context<Self>) {
+        self.write_tabs(cx);
+        self.save_place();
+        self.session.update(cx, |session, _| session.release());
     }
 
     /// The program quits: what can be saved is saved, the page is written
@@ -535,6 +539,7 @@ impl Render for MainWindow {
         let has_project = self.has_project(cx);
         let viewport = window.viewport_size();
         self.follow_scrollbars(cx);
+        self.watch_saving(cx);
         self.lay_out(f32::from(viewport.width), f32::from(viewport.height), cx);
         let token = if has_page {
             Token::BgCanvas
@@ -825,7 +830,7 @@ fn open_window_of(
                 // frame: the same steps as a close the system asks for.
                 let close: title_bar::CloseWindow = Rc::new(move |window, cx| {
                     let closes = main
-                        .update(cx, |main: &mut MainWindow, cx| main.may_close(cx))
+                        .update(cx, |main: &mut MainWindow, cx| main.may_close(window, cx))
                         .unwrap_or(true);
                     if closes {
                         window.remove_window();
@@ -838,7 +843,9 @@ fn open_window_of(
                     prose: parts.prose,
                     panes: parts.panes,
                     focus: cx.focus_handle(),
-                    close_refused: false,
+                    save_prompt: None,
+                    recovery: None,
+                    saving_tick: None,
                     notice: None,
                     autosave: parts.autosave,
                     title_bar: cx.new(|_| TitleBar::new(parts.title, close)),
@@ -884,13 +891,16 @@ fn open_window_of(
                 main.remember_project(cx);
                 match notice {
                     Some(notice) => main.show_dialog(notice, window, cx),
-                    None => main.focus_page(window, cx),
+                    None => {
+                        main.focus_page(window, cx);
+                        main.offer_recovery(window, cx);
+                    }
                 }
                 main
             });
             let closing = view.clone();
-            window.on_window_should_close(cx, move |_, cx| {
-                closing.update(cx, |main: &mut MainWindow, cx| main.may_close(cx))
+            window.on_window_should_close(cx, move |window, cx| {
+                closing.update(cx, |main: &mut MainWindow, cx| main.may_close(window, cx))
             });
             view
         },
@@ -1049,6 +1059,32 @@ fn config_folder(variable: Option<std::ffi::OsString>) -> Option<PathBuf> {
 /// The system's Documents folder, the first place offered for a new
 /// project: known only to the program people use running with the real
 /// settings, never to a driver build or a run whose settings are elsewhere.
+/// The folder the program logs into, given the value of
+/// `ESTEL_CONFIG_DIR`: `logs` in the folder it names, in every build, when
+/// it names one. Otherwise a build for the verification driver logs
+/// nothing, and the program people use logs into the system's folder.
+fn log_folder(variable: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    if let Some(folder) = variable.filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(folder).join("logs"));
+    }
+    if cfg!(feature = "driver") {
+        None
+    } else {
+        config::system_log_folder()
+    }
+}
+
+/// How long every scene save is held back in a driver build, from
+/// `ESTEL_SLOW_WRITES_MS`: a stand-in for a slow disk. Never in the
+/// program people use.
+fn slow_writes() -> Option<std::time::Duration> {
+    if !cfg!(feature = "driver") {
+        return None;
+    }
+    let millis: u64 = std::env::var("ESTEL_SLOW_WRITES_MS").ok()?.parse().ok()?;
+    Some(std::time::Duration::from_millis(millis))
+}
+
 fn documents_folder(variable: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
     let redirected = variable.is_some_and(|v| !v.is_empty());
     if cfg!(feature = "driver") || redirected {
@@ -1060,7 +1096,7 @@ fn documents_folder(variable: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
 /// Opens the project in `folder`, or says why it does not open. Nothing in
 /// a folder that does not open is changed.
 pub(crate) fn open_project_folder(folder: &std::path::Path) -> Result<WorkspaceSession, Notice> {
-    match WorkspaceSession::open_project(folder) {
+    match WorkspaceSession::open_project_with(folder, slow_writes()) {
         Ok((session, skipped)) => {
             for file in skipped {
                 eprintln!("estel: {}", file.reason);
@@ -1078,6 +1114,7 @@ pub(crate) fn open_project_folder(folder: &std::path::Path) -> Result<WorkspaceS
 pub fn run() {
     #[cfg(feature = "driver")]
     probe::program_began();
+    estel_io::log::set_folder(log_folder(std::env::var_os("ESTEL_CONFIG_DIR").as_deref()));
     let options = Options::parse(std::env::args().skip(1));
     for problem in &options.problems {
         eprintln!("estel: {problem}");
@@ -1120,13 +1157,17 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{config_folder, documents_folder};
+    use super::{config_folder, documents_folder, log_folder};
 
     #[test]
     fn a_named_settings_folder_is_used_in_every_build() {
         assert_eq!(
             config_folder(Some("elsewhere".into())),
             Some(std::path::PathBuf::from("elsewhere"))
+        );
+        assert_eq!(
+            log_folder(Some(std::ffi::OsStr::new("elsewhere"))),
+            Some(std::path::Path::new("elsewhere").join("logs"))
         );
         // Settings kept elsewhere never lead to the real Documents folder.
         assert_eq!(
@@ -1141,6 +1182,8 @@ mod tests {
         assert_eq!(config_folder(None), None);
         assert_eq!(config_folder(Some("".into())), None);
         assert_eq!(documents_folder(None), None);
+        assert_eq!(log_folder(None), None);
+        assert_eq!(log_folder(Some(std::ffi::OsStr::new(""))), None);
     }
 
     #[cfg(not(feature = "driver"))]
@@ -1149,5 +1192,7 @@ mod tests {
         let system = estel_io::config::system_folder();
         assert_eq!(config_folder(None), system);
         assert_eq!(config_folder(Some("".into())), system);
+        let logs = estel_io::config::system_log_folder();
+        assert_eq!(log_folder(None), logs);
     }
 }

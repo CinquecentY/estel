@@ -2,8 +2,8 @@
 //! system's folder dialog, or after a new project was made.
 //!
 //! The order, when a project is open: its changed scenes are saved first,
-//! and when that fails it stays open with them and the new folder is not
-//! touched. Then the new project is opened and locked; a folder that does
+//! and when that fails the prompt asks; until it is answered the project
+//! stays open with them and the new folder is not touched. Then the new project is opened and locked; a folder that does
 //! not open shows its dialog over the current project, which stays open.
 //! Only then does the current project write its tabs and let go of its
 //! lock, and the new one takes the window. A new project is made only after
@@ -13,6 +13,7 @@ use std::path::PathBuf;
 
 use gpui_kit::{Context, PathPromptOptions, Window};
 
+use crate::save_guard::AfterSave;
 use crate::shown_text as shown;
 use crate::{MainWindow, open_project_folder};
 
@@ -65,22 +66,11 @@ impl MainWindow {
         .detach();
     }
 
-    /// Saves the open project's changes before another takes the window;
-    /// `false` when they could not be written (the reason goes to standard
-    /// error). With no project open there is nothing to save.
-    pub(crate) fn save_before_switch(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.session.read(cx).folder().is_none() {
-            return true;
-        }
-        self.settle_naming_on_close(cx);
-        self.commit_chronology(cx);
-        self.save_changes(cx)
-    }
-
     /// Opens the project in `folder` in this window. The folder of the
     /// project already open: nothing happens. Otherwise the current
-    /// project's changes are written first; when they cannot be, it stays
-    /// open with them in memory and the new folder is not touched. Then the
+    /// project's changes are written first; when they cannot be, the
+    /// prompt asks, and the new folder is not touched before it is
+    /// answered. Then the
     /// new project is opened and locked: a folder that does not open shows
     /// its dialog over the current project, which stays open. Only then
     /// does the current project write its tabs and let go of its lock.
@@ -102,10 +92,23 @@ impl MainWindow {
             }
             return;
         }
-        let open = self.session.read(cx).folder().is_some();
-        if !self.save_before_switch(cx) {
+        if !self.save_or_ask(AfterSave::Open(folder.clone()), window, cx) {
             return;
         }
+        self.open_folder_saved(folder, window, cx);
+    }
+
+    /// Opens the project in `folder` once the current one is saved, or
+    /// the writer chose to go on without: a folder that does not open
+    /// shows its dialog over the current project, which stays open. Only
+    /// then does the current project write its tabs and let go of its lock.
+    pub(crate) fn open_folder_saved(
+        &mut self,
+        folder: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let open = self.session.read(cx).folder().is_some();
         let session = match open_project_folder(&folder) {
             Ok(session) => session,
             Err(notice) => {

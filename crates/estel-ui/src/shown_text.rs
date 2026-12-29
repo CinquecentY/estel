@@ -152,6 +152,47 @@ pub const SELECTION: &str = "Selection";
 pub const WORDS: &str = "w";
 pub const COUNT_DOT: &str = "·";
 
+/// The window that offers unsaved text back after a crash.
+pub const RECOVER_TITLE: &str = "Recover Unsaved Text";
+pub const DECIDE_LATER: &str = "Decide later";
+pub const DECIDE_LATER_HINT: &str = "Decide later (Esc) — recovery copies are kept";
+pub const RECOVERED_FILES: &str = "Recovered files";
+pub const FILES_HEADING: &str = "Files ({count})";
+pub const TEXT_EDITED: &str = "Text edited";
+pub const CLOSED_UNEXPECTEDLY: &str = "Estel closed unexpectedly";
+pub const NOTHING_CHANGES: &str = "Nothing changes until you choose.";
+pub const RECOVERED_AT: &str = "Recovered";
+pub const VS_SAVED: &str = "vs saved";
+pub const SCENE_NOT_FOUND: &str = "Scene not found";
+pub const ADDED_WORDS: &str = "+";
+pub const REMOVED_WORDS: &str = "−";
+pub const WORDS_BETWEEN: &str = " / ";
+pub const RESTORE_RECOVERED: &str = "Restore Recovered Text";
+pub const DISCARD: &str = "Discard";
+pub const DISCARD_HINT: &str = "Discard deletes the recovered copy.";
+pub const ESC_TO_DECIDE_LATER: &str = "Esc to decide later";
+pub const RECOVERED_TEXT: &str = "Recovered text";
+/// The toast after journal files that could not be read were set aside.
+pub const DAMAGED_ONE: &str = "Couldn’t read the recovered text of “{title}”. It was set aside.";
+pub const DAMAGED_UNKNOWN: &str = "Couldn’t read the recovered text of a scene. It was set aside.";
+pub const DAMAGED_MANY: &str =
+    "Couldn’t read the recovered text of {count} scenes. It was set aside.";
+
+/// The save state at the right of the status bar.
+pub const SAVING: &str = "Saving…";
+pub const COULDNT_SAVE: &str = "Couldn’t save";
+pub const RETRY: &str = "Retry";
+pub const COULDNT_SAVE_TITLES: &str = "Couldn’t save: {titles}";
+pub const AND_MORE: &str = "and {count} more";
+pub const RECOVERY_PENDING: &str = "Recovery pending";
+pub const REVIEW: &str = "Review";
+/// The prompt when a close, a switch or a new project finds unsaved files.
+pub const COULDNT_SAVE_FILES: &str = "Estel couldn’t save {count} files.";
+pub const COULDNT_SAVE_ONE_FILE: &str = "Estel couldn’t save 1 file.";
+pub const KEPT_IN_JOURNAL: &str = "Your unsaved text is kept in the recovery journal.";
+pub const CLOSE_ANYWAY: &str = "Close Anyway";
+pub const RETRY_SAVE: &str = "Retry Save";
+
 /// Every constant above.
 #[cfg(test)]
 const ALL: &[&str] = &[
@@ -250,6 +291,40 @@ const ALL: &[&str] = &[
     SELECTION,
     WORDS,
     COUNT_DOT,
+    RECOVER_TITLE,
+    DECIDE_LATER,
+    DECIDE_LATER_HINT,
+    RECOVERED_FILES,
+    FILES_HEADING,
+    TEXT_EDITED,
+    CLOSED_UNEXPECTEDLY,
+    NOTHING_CHANGES,
+    RECOVERED_AT,
+    VS_SAVED,
+    SCENE_NOT_FOUND,
+    ADDED_WORDS,
+    REMOVED_WORDS,
+    WORDS_BETWEEN,
+    RESTORE_RECOVERED,
+    DISCARD,
+    DISCARD_HINT,
+    ESC_TO_DECIDE_LATER,
+    RECOVERED_TEXT,
+    DAMAGED_ONE,
+    DAMAGED_UNKNOWN,
+    DAMAGED_MANY,
+    SAVING,
+    COULDNT_SAVE,
+    RETRY,
+    COULDNT_SAVE_TITLES,
+    AND_MORE,
+    RECOVERY_PENDING,
+    REVIEW,
+    COULDNT_SAVE_FILES,
+    COULDNT_SAVE_ONE_FILE,
+    KEPT_IN_JOURNAL,
+    CLOSE_ANYWAY,
+    RETRY_SAVE,
 ];
 
 /// `count` with a comma between thousands, as counts are shown.
@@ -305,6 +380,72 @@ pub fn paste_toast(words: usize, breaks: usize) -> (String, String) {
     (line, link)
 }
 
+/// How many words were added and removed: “+84 w / −6 w”, each part apart.
+pub fn word_changes(added: usize, removed: usize) -> (String, String) {
+    (
+        format!("{ADDED_WORDS}{}", words(added)),
+        format!("{REMOVED_WORDS}{}", words(removed)),
+    )
+}
+
+/// The line above the recovered text: “Recovered 18:51 vs saved 18:40 · ”,
+/// or with the scene gone “Recovered 18:51 · Scene not found · ”.
+pub fn recovered_line(recovered: &str, saved: Option<&str>) -> String {
+    match saved {
+        Some(saved) => format!("{RECOVERED_AT} {recovered} {VS_SAVED} {saved} {COUNT_DOT} "),
+        None => format!("{RECOVERED_AT} {recovered} {COUNT_DOT} {SCENE_NOT_FOUND} {COUNT_DOT} "),
+    }
+}
+
+/// What a row of the recovered files says under its name: “Text edited”,
+/// with the time when one scene has more than one copy.
+pub fn edited_line(time: Option<&str>) -> String {
+    match time {
+        Some(time) => format!("{TEXT_EDITED} {COUNT_DOT} {time}"),
+        None => TEXT_EDITED.to_owned(),
+    }
+}
+
+pub fn recovered_files(count: usize) -> String {
+    FILES_HEADING.replace(COUNT, &thousands(count))
+}
+
+/// The toast after damaged journal files were set aside: the scene's title
+/// when there is one, how many when there are more.
+pub fn damaged_toast(titles: &[Option<String>]) -> String {
+    match titles {
+        [Some(title)] => DAMAGED_ONE.replace("{title}", title),
+        [None] => DAMAGED_UNKNOWN.to_owned(),
+        _ => DAMAGED_MANY.replace(COUNT, &thousands(titles.len())),
+    }
+}
+
+/// The tooltip of “Couldn’t save”: the titles of up to five scenes, then
+/// how many more.
+pub fn couldnt_save_titles(titles: &[String]) -> String {
+    const SHOWN: usize = 5;
+    let mut list = titles
+        .iter()
+        .take(SHOWN)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if titles.len() > SHOWN {
+        list.push(' ');
+        list.push_str(&AND_MORE.replace(COUNT, &thousands(titles.len() - SHOWN)));
+    }
+    COULDNT_SAVE_TITLES.replace("{titles}", &list)
+}
+
+/// The heading of the prompt about files that could not be saved.
+pub fn couldnt_save_files(count: usize) -> String {
+    if count == 1 {
+        COULDNT_SAVE_ONE_FILE.to_owned()
+    } else {
+        COULDNT_SAVE_FILES.replace(COUNT, &thousands(count))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ALL, container_count, paste_toast, status_counts, thousands};
@@ -344,6 +485,47 @@ mod tests {
             paste_toast(1, 1),
             ("Pasted 1 word".to_owned(), "Make 1 Scene Break".to_owned())
         );
+    }
+
+    #[test]
+    fn the_recovery_wording_reads_as_the_design_writes_it() {
+        use super::*;
+        let (added, removed) = word_changes(84, 6);
+        assert_eq!(
+            format!(
+                "{}{added}{WORDS_BETWEEN}{removed}",
+                recovered_line("18:51", Some("18:40"))
+            ),
+            "Recovered 18:51 vs saved 18:40 · +84 w / −6 w"
+        );
+        assert_eq!(
+            recovered_line("18:51", None),
+            "Recovered 18:51 · Scene not found · "
+        );
+        assert_eq!(edited_line(Some("18:51")), "Text edited · 18:51");
+        assert_eq!(recovered_files(2), "Files (2)");
+        assert_eq!(
+            damaged_toast(&[Some("The Gate".into())]),
+            "Couldn’t read the recovered text of “The Gate”. It was set aside."
+        );
+        assert_eq!(
+            damaged_toast(&[None]),
+            "Couldn’t read the recovered text of a scene. It was set aside."
+        );
+        assert_eq!(
+            damaged_toast(&[None, Some("A".into()), None]),
+            "Couldn’t read the recovered text of 3 scenes. It was set aside."
+        );
+        let titles: Vec<String> = ["A", "B", "C", "D", "E", "F", "G", "H"]
+            .map(String::from)
+            .to_vec();
+        assert_eq!(couldnt_save_titles(&titles[..2]), "Couldn’t save: A, B");
+        assert_eq!(
+            couldnt_save_titles(&titles),
+            "Couldn’t save: A, B, C, D, E and 3 more"
+        );
+        assert_eq!(couldnt_save_files(1), "Estel couldn’t save 1 file.");
+        assert_eq!(couldnt_save_files(2), "Estel couldn’t save 2 files.");
     }
 
     #[test]

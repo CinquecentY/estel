@@ -22,6 +22,7 @@ use crate::MainWindow;
 use crate::kit::dialog::{self as kit_dialog, ButtonKind, Press, dialog_opacity};
 use crate::kit::{field as kit_field, menu::overlay_shadow, ring};
 use crate::launcher::MONO_FONT;
+use crate::save_guard::AfterSave;
 use crate::shown_text as shown;
 use crate::theme::{ActiveTheme, Token, tinted};
 
@@ -262,9 +263,9 @@ impl MainWindow {
     }
 
     /// `Create Project`: saves the open project, makes the new one, then
-    /// opens it in this window. When the save fails nothing is made and
-    /// the dialog stays as it is; a failed creation keeps the dialog open
-    /// with its line under Location.
+    /// opens it in this window. When the save fails the dialog closes and
+    /// the prompt asks; nothing is made before it is answered. A failed
+    /// creation keeps the dialog open with its line under Location.
     pub(crate) fn create_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(dialog) = self.new_project.as_ref() else {
             return;
@@ -278,16 +279,49 @@ impl MainWindow {
         else {
             return;
         };
-        if !self.save_before_switch(cx) {
-            return;
+        let then = AfterSave::Create {
+            parent,
+            folder: found.folder,
+            title: typed.trim().to_owned(),
+        };
+        if self.session.read(cx).folder().is_some() {
+            self.settle_naming_on_close(cx);
+            self.commit_chronology(cx);
+            if !self.save_changes(cx) {
+                self.close_new_project(window, cx);
+                self.ask_about_unsaved(then, window, cx);
+                return;
+            }
         }
-        match scaffold::create_project(&parent, &found.folder, typed.trim()) {
+        if let AfterSave::Create {
+            parent,
+            folder,
+            title,
+        } = then
+        {
+            self.create_project_saved(&parent, &folder, &title, window, cx);
+        }
+    }
+
+    /// Makes the project and opens it here, the open one being saved or
+    /// let go of unsaved.
+    pub(crate) fn create_project_saved(
+        &mut self,
+        parent: &Path,
+        folder: &str,
+        title: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match scaffold::create_project(parent, folder, title) {
             Ok(root) => {
                 if let Some(config) = self.config.as_mut() {
-                    config.set_last_parent_folder(&parent);
+                    config.set_last_parent_folder(parent);
                 }
-                self.close_new_project(window, cx);
-                self.open_folder_here(root, window, cx);
+                if self.new_project.is_some() {
+                    self.close_new_project(window, cx);
+                }
+                self.open_folder_saved(root, window, cx);
             }
             Err(error) => {
                 eprintln!("estel: the project was not made: {error}");

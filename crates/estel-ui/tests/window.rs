@@ -387,7 +387,16 @@ async fn a_close_that_cannot_save_keeps_the_lock_until_the_window_really_closes(
     std::fs::create_dir(&path).expect("a folder in its place");
     assert!(!VisualTestContext::from_window(handle, cx).simulate_close());
     assert!(folder.path().join(".story/.lock").exists(), "still open");
-    assert!(VisualTestContext::from_window(handle, cx).simulate_close());
+    // A second request while the prompt asks does nothing.
+    assert!(!VisualTestContext::from_window(handle, cx).simulate_close());
+    assert!(folder.path().join(".story/.lock").exists(), "still open");
+    // `Close Anyway`.
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("dialog-middle", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
     assert!(!folder.path().join(".story/.lock").exists());
     // Once closed, nothing writes to the project any more, also when the
     // way is clear again and the program quits.
