@@ -395,6 +395,11 @@ async fn typing_in_the_page_keeps_the_built_rows_and_a_fold_a_filter_or_a_new_sc
 ) {
     let win = open(cx).await;
     double_click(cx, &win, row(&Scope::Container("ch_2".into())));
+    // Words enough that the other scene's bar is at its least: more words
+    // then change no bar's height.
+    with(cx, &win, |window, cx| window.input(&"word ".repeat(30), cx));
+    cx.run_until_parked();
+    draw(cx, &win);
     let kept = win.view.read_with(cx, |main, _| main.tree.built_rows());
     with(cx, &win, |window, cx| window.input("Some words.", cx));
     cx.run_until_parked();

@@ -218,6 +218,7 @@ impl MainWindow {
     /// Closing writes the changed scenes, then where the page was, and
     /// only when the window really closes lets go of the project's lock.
     fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
+        self.settle_naming_on_close(cx);
         let saved = self.save_changes(cx);
         self.write_tabs(cx);
         let closes = saved || self.close_refused;
@@ -236,6 +237,7 @@ impl MainWindow {
         if self.session.read(cx).is_released() {
             return;
         }
+        self.settle_naming_on_close(cx);
         self.save_changes(cx);
         self.write_tabs(cx);
         self.save_place();

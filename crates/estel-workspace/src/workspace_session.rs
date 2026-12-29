@@ -294,6 +294,17 @@ impl WorkspaceSession {
         self.outline.label(scope, title.as_deref())
     }
 
+    /// The title of the open scene `id` as the page names it, and its word
+    /// count by the app's rule (markers left out).
+    pub fn scene_title(&self, id: &str) -> Option<String> {
+        Some(self.store.get(*self.scene_docs.get(id)?)?.title())
+    }
+
+    pub fn scene_words(&self, id: &str) -> Option<usize> {
+        let open = self.store.get(*self.scene_docs.get(id)?)?;
+        Some(estel_core::paste::words_of(&open.doc.blocks))
+    }
+
     /// The label of `scope`'s row in the Manuscript tree: none for a scene
     /// that is not open.
     pub fn row_label(&self, scope: &Scope) -> Option<String> {

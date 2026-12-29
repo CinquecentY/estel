@@ -82,6 +82,16 @@ pub const ARC: &str = estel_workspace::outline::ARC;
 // The Manuscript tree.
 pub const FILTER_MANUSCRIPT: &str = "Filter manuscript…";
 pub const NO_MATCHES: &str = "No matches";
+/// The dock header's `+`, aloud, and its menu: also the menu of a
+/// container row. A new container's name field opens holding the item's
+/// words.
+pub const ADD: &str = "Add";
+pub const NEW_MENU: &str = "New";
+pub const NEW_SCENE: &str = "New Scene";
+pub const NEW_CHAPTER: &str = "New Chapter";
+pub const NEW_ARC: &str = "New Arc";
+/// The field a new row is named in, aloud.
+pub const NAME: &str = "Name";
 
 /// Every constant above.
 #[cfg(test)]
@@ -127,6 +137,12 @@ const ALL: &[&str] = &[
     CLOSE_TAB_KEY_MAC,
     FILTER_MANUSCRIPT,
     NO_MATCHES,
+    ADD,
+    NEW_MENU,
+    NEW_SCENE,
+    NEW_CHAPTER,
+    NEW_ARC,
+    NAME,
     FULL_MANUSCRIPT,
     UNTITLED_SCENE,
     CHAPTER,

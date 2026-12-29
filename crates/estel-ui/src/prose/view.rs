@@ -602,6 +602,63 @@ impl ProseView {
         }
     }
 
+    /// The page now shows `docs`, in that order: a scene made since it was
+    /// opened joins it. Every scene it showed keeps its height, the scene
+    /// at the top stays at the top, and the caret stays where it was.
+    pub fn set_docs(&mut self, docs: &[DocId], cx: &mut Context<Self>) {
+        let same = self.page.slots().len() == docs.len()
+            && self
+                .page
+                .slots()
+                .iter()
+                .zip(docs)
+                .all(|(slot, doc)| slot.doc == *doc);
+        if same {
+            return;
+        }
+        let known: HashMap<DocId, (f64, bool)> = self
+            .page
+            .slots()
+            .iter()
+            .enumerate()
+            .map(|(at, slot)| (slot.doc, (self.page.height(at), slot.measured)))
+            .collect();
+        let top = self
+            .page
+            .anchor()
+            .and_then(|(slot, distance)| Some((self.page.slots().get(slot)?.doc, distance)));
+        let session = self.session.read(cx);
+        let store = session.store();
+        let shown: Vec<(DocId, f64)> = docs
+            .iter()
+            .filter_map(|&doc| {
+                let height = match known.get(&doc) {
+                    Some((height, _)) => *height,
+                    None => estimate_scene_height(&store.get(doc)?.doc),
+                };
+                Some((doc, height))
+            })
+            .collect();
+        let mut page = MultibufferState::new(shown.iter().copied());
+        let pad = f64::from(Typography::STANDARD.pane_padding);
+        page.set_padding(pad, pad);
+        for (at, (doc, height)) in shown.iter().enumerate() {
+            if known.get(doc).is_some_and(|(_, measured)| *measured) {
+                page.set_measured_height(at, *height);
+            }
+        }
+        if let Some((doc, distance)) = top
+            && let Some(slot) = page.slots().iter().position(|slot| slot.doc == doc)
+        {
+            page.restore_anchor(slot, distance);
+        }
+        if self.caret.selection.is_none() {
+            self.caret.selection = first_place(session, page.slots()).map(Selection::caret);
+        }
+        self.page = page;
+        cx.notify();
+    }
+
     /// The column the caret keeps to for the next move up or down.
     pub fn goal_x(&self) -> Option<f32> {
         self.caret.goal_x

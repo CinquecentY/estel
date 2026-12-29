@@ -12,6 +12,8 @@ use estel_assets::icons::{self, Weight};
 use estel_workspace::outline::Scope;
 use estel_workspace::tabs::Opening;
 use estel_workspace::tree::{ManuscriptTree, Moved, Row, scene_bar};
+
+mod naming;
 use gpui_kit::base::input::{Input, InputEditorStyle, InputEvent, InputState};
 use gpui_kit::base::{VirtualListScrollHandle, v_virtual_list};
 use gpui_kit::{
@@ -20,6 +22,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Subscription, TestSupportExt, Window, div, px, size, svg,
 };
 use gpui_kit::{Focusable, Pixels, Size};
+pub use naming::{NAME_FIELD, NEW_MENU_WIDTH, Naming, first_words};
 
 use crate::MainWindow;
 use crate::kit::ring;
@@ -99,6 +102,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", TreeOpen, tree),
         KeyBinding::new("/", TreeFilter, tree),
         KeyBinding::new("escape", TreeEscape, tree),
+        KeyBinding::new("shift-f10", crate::OpenContextMenu, tree),
+        KeyBinding::new("menu", crate::OpenContextMenu, tree),
     ]);
 }
 
@@ -140,6 +145,15 @@ pub struct TreeView {
     /// What showed as active when last drawn: the pinned row, and the scene
     /// holding the caret.
     active: Option<(bool, Option<String>)>,
+    /// The new row being named.
+    naming: Option<Naming>,
+    /// The menu `+` opened, while it may still be open.
+    plus_menu: Option<gpui_kit::EntityId>,
+    /// Each scene's word count as last counted, and the height of each
+    /// scene row's bar as last built, at `scale` device pixels to a pixel.
+    words: HashMap<String, usize>,
+    bars: HashMap<String, f32>,
+    scale: f32,
 }
 
 impl TreeView {
@@ -160,6 +174,11 @@ impl TreeView {
             focus_before_filter: None,
             reveal: false,
             active: None,
+            naming: None,
+            plus_menu: None,
+            words: HashMap::new(),
+            bars: HashMap::new(),
+            scale: 1.0,
         }
     }
 
@@ -172,6 +191,12 @@ impl TreeView {
     /// they show changes.
     pub fn built_rows(&self) -> Rc<Vec<Row>> {
         self.rows.clone()
+    }
+
+    /// The height of the bar of scene `id`'s row as last built, when it has
+    /// one.
+    pub fn bar_of(&self, id: &str) -> Option<f32> {
+        self.bars.get(id).copied()
     }
 
     /// The filter field, while it is open.
@@ -207,12 +232,50 @@ pub fn caret_id(container: &str) -> SharedString {
 }
 
 impl MainWindow {
-    /// The rows of the tree now.
+    /// The rows of the tree now; while a new row is named, of the reading
+    /// order as it will be, the new row with no label of its own.
     fn tree_rows(&self, cx: &App) -> Vec<Row> {
         let session = self.session.read(cx);
-        self.tree
-            .model
-            .rows(session.outline().items(), |scope| session.row_label(scope))
+        match &self.tree.naming {
+            None => self
+                .tree
+                .model
+                .rows(session.outline().items(), |scope| session.row_label(scope)),
+            Some(naming) => {
+                let outline = &naming.preview.outline;
+                self.tree.model.rows(outline.items(), |scope| match scope {
+                    Scope::Scene(id) if *id == naming.preview.id => Some(String::new()),
+                    Scope::Scene(id) => session
+                        .scene_title(id)
+                        .map(|title| outline.label(scope, Some(&title))),
+                    _ => Some(outline.label(scope, None)),
+                })
+            }
+        }
+    }
+
+    /// The word count of the open scene `id`, counted when not yet known.
+    fn words_of(&mut self, id: &str, cx: &App) -> usize {
+        if let Some(words) = self.tree.words.get(id) {
+            return *words;
+        }
+        let words = self.session.read(cx).scene_words(id).unwrap_or(0);
+        self.tree.words.insert(id.to_owned(), words);
+        words
+    }
+
+    /// The bar of each scene in `group`: its length against the longest of
+    /// the group.
+    fn bars_of(&mut self, group: &[String], cx: &App) -> Vec<(String, Option<f32>)> {
+        let counts: Vec<(String, usize)> = group
+            .iter()
+            .map(|id| (id.clone(), self.words_of(id, cx)))
+            .collect();
+        let most = counts.iter().map(|(_, words)| *words).max().unwrap_or(0);
+        counts
+            .into_iter()
+            .map(|(id, words)| (id, scene_bar(words, most, self.tree.scale)))
+            .collect()
     }
 
     /// What shows as active: the pinned row while the manuscript's tab is
@@ -263,6 +326,27 @@ impl MainWindow {
                 size(px(0.0), px(height))
             })
             .collect();
+        let groups: Vec<Vec<String>> = {
+            let session = self.session.read(cx);
+            let outline = match &self.tree.naming {
+                Some(naming) => &naming.preview.outline,
+                None => session.outline(),
+            };
+            rows.iter()
+                .filter_map(|row| match &row.scope {
+                    Scope::Scene(id) => Some(outline.group_of(id).to_vec()),
+                    _ => None,
+                })
+                .collect()
+        };
+        self.tree.bars.clear();
+        for group in groups {
+            for (id, bar) in self.bars_of(&group, cx) {
+                if let Some(bar) = bar {
+                    self.tree.bars.insert(id, bar);
+                }
+            }
+        }
         self.tree.scene_rows = rows
             .iter()
             .enumerate()
@@ -290,7 +374,8 @@ impl MainWindow {
     }
 
     /// A scene changed: when its label is no longer the one its row shows,
-    /// the rows are built again. Text typed into a scene never changes it.
+    /// or a bar of its container no longer has its height, the rows are
+    /// built again. Typing changes neither on most keys.
     pub(crate) fn tree_scene_changed(&mut self, doc: estel_workspace::DocId, cx: &App) {
         let session = self.session.read(cx);
         let Some(id) = session
@@ -303,8 +388,23 @@ impl MainWindow {
         let Some(&at) = self.tree.scene_rows.get(&id) else {
             return;
         };
-        let label = session.row_label(&Scope::Scene(id));
-        if self.tree.rows.get(at).map(|row| &row.label) != label.as_ref() {
+        let label = session.row_label(&Scope::Scene(id.clone()));
+        if self.tree.naming.is_none()
+            && self.tree.rows.get(at).map(|row| &row.label) != label.as_ref()
+        {
+            self.tree_changed();
+        }
+        let words = session.scene_words(&id).unwrap_or(0);
+        if self.tree.words.get(&id) == Some(&words) {
+            return;
+        }
+        self.tree.words.insert(id.clone(), words);
+        let group = session.outline().group_of(&id).to_vec();
+        let moved = self
+            .bars_of(&group, cx)
+            .into_iter()
+            .any(|(scene, bar)| self.tree.bars.get(&scene).copied() != bar);
+        if moved {
             self.tree_changed();
         }
     }
@@ -313,6 +413,11 @@ impl MainWindow {
     /// what they show changed, the focus row of rows that went, and the
     /// active row into view when it changed.
     fn refresh_tree(&mut self, window: &Window, cx: &App) {
+        let scale = window.scale_factor();
+        if scale != self.tree.scale {
+            self.tree.scale = scale;
+            self.tree_changed();
+        }
         if self.tree.built != Some(self.tree.revision) {
             self.rebuild_tree(cx);
         }
@@ -425,6 +530,12 @@ impl MainWindow {
                 .on_action(cx.listener(|this, _: &TreeFilter, window, cx| {
                     this.open_filter(window, cx);
                 }))
+                .on_action(cx.listener(|this, _: &crate::OpenContextMenu, window, cx| {
+                    if let Some(Scope::Container(id)) = this.tree.model.focus().cloned() {
+                        let anchor = this.row_area(&Scope::Container(id.clone()));
+                        this.open_new_menu(Some(id), anchor, true, window, cx);
+                    }
+                }))
                 .on_action(cx.listener(|this, _: &TreeEscape, window, cx| {
                     if this.tree.model.filtering() {
                         this.close_filter(window, cx);
@@ -437,6 +548,38 @@ impl MainWindow {
                 .into_any_element(),
         );
         parts
+    }
+
+    /// Where the row of `scope` is in the window, about: for a menu opened
+    /// by a key, under the row.
+    fn row_area(&self, scope: &Scope) -> crate::kit::menu::Area {
+        let dock = self.layout.left_dock.unwrap_or_default();
+        let top = dock.y
+            + crate::shell::HEADER
+            + if self.tree.filter.is_some() {
+                FIELD_TOP + FIELD
+            } else {
+                0.0
+            };
+        let entry = self
+            .tree
+            .rows
+            .iter()
+            .position(|row| &row.scope == scope)
+            .and_then(|index| self.tree.entry_of(index))
+            .unwrap_or(0);
+        let above: f32 = self.tree.sizes[..entry.min(self.tree.sizes.len())]
+            .iter()
+            .map(|size| f32::from(size.height))
+            .sum();
+        let scrolled = f32::from(self.tree.scroll.base_handle().offset().y);
+        let first = if entry == 0 { LIST_PADDING } else { 0.0 };
+        crate::kit::menu::Area {
+            x: dock.x + ROW_MARGIN,
+            y: top + above + first + scrolled,
+            width: dock.width - 2.0 * ROW_MARGIN,
+            height: ROW,
+        }
     }
 
     /// How many rows a page of the tree is: the rows that fit its body.
@@ -800,7 +943,7 @@ impl MainWindow {
                     .into_any_element()
             }
             Scope::Scene(id) => {
-                let bar = scene_bar(id).map(|height| {
+                let bar = self.tree.bars.get(id).copied().map(|height| {
                     let (ink, alpha) = if caret_scene {
                         (Token::AccentPrimary, 0.8)
                     } else {
@@ -830,6 +973,17 @@ impl MainWindow {
             _ => ROW_LEFT + INDENT * row.depth as f32,
         };
         let scope = row.scope.clone();
+        let naming = self.is_naming(&row.scope);
+        let text = match naming.then(|| self.name_field(cx)).flatten() {
+            Some(field) => field,
+            None => div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(row.label.clone())
+                .into_any_element(),
+        };
         let mut shape = div()
             .relative()
             .flex()
@@ -847,15 +1001,10 @@ impl MainWindow {
                 FontWeight::NORMAL
             })
             .child(slot)
-            .child(
-                div()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(row.label.clone()),
-            );
-        shape = if highlighted {
+            .child(text);
+        shape = if naming {
+            shape
+        } else if highlighted {
             shape.bg(colour(Token::BgActive))
         } else {
             shape.hover(|style| style.bg(colour(Token::BgHover)))
@@ -872,6 +1021,7 @@ impl MainWindow {
                     .test_support(),
             );
         }
+        let menu_scope = row.scope.clone();
         let mut element = div()
             .id(row_id(&row.scope))
             .role(Role::TreeItem)
@@ -882,33 +1032,52 @@ impl MainWindow {
             .pt(px(top))
             .pb(px(ROW_GAP + bottom))
             .px(px(ROW_MARGIN))
-            .child(shape)
-            .on_mouse_down(
-                MouseButton::Left,
+            .child(shape);
+        if naming {
+            return element.test_support().into_any_element();
+        }
+        if let Scope::Container(id) = &menu_scope {
+            let id = id.clone();
+            element = element.on_mouse_down(
+                MouseButton::Right,
                 cx.listener(move |this, event: &gpui_kit::MouseDownEvent, window, cx| {
                     window.prevent_default();
+                    cx.stop_propagation();
                     this.tree.ring = false;
-                    this.tree.model.set_focus(Some(scope.clone()));
-                    if event.click_count >= 2 {
-                        this.open_from_tree(
-                            scope.clone(),
-                            Opening::Permanent,
-                            Then::FocusPage,
-                            window,
-                            cx,
-                        );
-                    } else {
-                        window.focus(&this.dock_focus, cx);
-                        this.open_from_tree(
-                            scope.clone(),
-                            Opening::Preview,
-                            Then::Stay,
-                            window,
-                            cx,
-                        );
-                    }
+                    this.tree
+                        .model
+                        .set_focus(Some(Scope::Container(id.clone())));
+                    window.focus(&this.dock_focus, cx);
+                    let anchor = crate::kit::menu::Area {
+                        x: f32::from(event.position.x),
+                        y: f32::from(event.position.y),
+                        width: 0.0,
+                        height: 0.0,
+                    };
+                    this.open_new_menu(Some(id.clone()), anchor, false, window, cx);
                 }),
             );
+        }
+        element = element.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, event: &gpui_kit::MouseDownEvent, window, cx| {
+                window.prevent_default();
+                this.tree.ring = false;
+                this.tree.model.set_focus(Some(scope.clone()));
+                if event.click_count >= 2 {
+                    this.open_from_tree(
+                        scope.clone(),
+                        Opening::Permanent,
+                        Then::FocusPage,
+                        window,
+                        cx,
+                    );
+                } else {
+                    window.focus(&this.dock_focus, cx);
+                    this.open_from_tree(scope.clone(), Opening::Preview, Then::Stay, window, cx);
+                }
+            }),
+        );
         if let Some(open) = row.open {
             element = element.aria_expanded(open);
         }

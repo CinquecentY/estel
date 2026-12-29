@@ -39,6 +39,12 @@ const RING_GAP: f32 = 1.0;
 pub const HEADER: f32 = 34.0;
 const HEADER_LEFT: f32 = 12.0;
 const HEADER_RIGHT: f32 = 6.0;
+/// The header's `+`: its square, its corners and its icon.
+pub const PLUS: f32 = 28.0;
+const PLUS_RADIUS: f32 = 4.0;
+const PLUS_ICON: f32 = 16.0;
+/// The element id of the header's `+`.
+pub const PLUS_ID: &str = "dock-plus";
 /// How far the edge's tooltip stands from the edge and below its middle.
 const HINT_RIGHT: f32 = 10.0;
 const HINT_DOWN: f32 = 22.0;
@@ -199,12 +205,15 @@ impl MainWindow {
     ) -> AnyElement {
         let theme = cx.global::<ActiveTheme>().0;
         let colour = |token| theme.color(token).rgba();
-        // The header does nothing: no hover, no tooltip, no click.
+        // The header itself does nothing: no hover, no tooltip, no click.
+        // Only its `+` acts.
+        let plus = self.plus_button(dock, cx);
         let header = div()
             .id("dock-header")
             .flex()
             .flex_none()
             .items_center()
+            .justify_between()
             .h(px(HEADER))
             .pl(px(HEADER_LEFT))
             .pr(px(HEADER_RIGHT))
@@ -222,6 +231,7 @@ impl MainWindow {
                     .child(DOCK_TITLE.text(shown::MANUSCRIPT))
                     .test_support(),
             )
+            .child(plus)
             .test_support();
         let body = self.tree_body(window, cx);
         at(dock)
@@ -239,6 +249,52 @@ impl MainWindow {
             .children(body)
             .test_support()
             .into_any_element()
+    }
+
+    /// The header's `+`: a menu of the three things it makes. It shows
+    /// pressed while that menu is open; it is no stop of the keyboard.
+    fn plus_button(&self, dock: Rect, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.global::<ActiveTheme>().0;
+        let colour = |token| theme.color(token).rgba();
+        let pressed = self.plus_menu_open();
+        // Its place in the window: at the header's right, inside the dock's
+        // hairline.
+        let anchor = crate::kit::menu::Area {
+            x: dock.right() - 1.0 - HEADER_RIGHT - PLUS,
+            y: dock.y + (HEADER - PLUS) / 2.0,
+            width: PLUS,
+            height: PLUS,
+        };
+        let mut button = div()
+            .id(PLUS_ID)
+            .role(Role::Button)
+            .aria_label(shown::ADD)
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(PLUS))
+            .h(px(PLUS))
+            .rounded(px(PLUS_RADIUS))
+            .child(
+                svg()
+                    .path(icons::path("plus", Weight::Regular))
+                    .size(px(PLUS_ICON))
+                    .text_color(colour(Token::TextSecondary)),
+            )
+            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                // The press leaves the keyboard focus where it was.
+                window.prevent_default();
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_new_menu(None, anchor, false, window, cx);
+            }));
+        button = if pressed {
+            button.bg(colour(Token::BgActive))
+        } else {
+            button.hover(|style| style.bg(colour(Token::BgHover)))
+        };
+        button.test_support().into_any_element()
     }
 
     /// The grip on the outer edge of the dock at `dock`, laid over the

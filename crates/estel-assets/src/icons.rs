@@ -91,6 +91,8 @@ icons! {
     "trash" => TRASH,
     // Drawn by the design on a pin's right-click menu (Keep as Text).
     "brackets-square" => BRACKETS_SQUARE,
+    // Drawn by the design beside New Arc on the Manuscript's menus.
+    "folders" => FOLDERS,
     "link" => LINK,
     "list-magnifying-glass" => LIST_MAGNIFYING_GLASS,
     // Command Palette, Raw Markdown Peek
@@ -191,6 +193,7 @@ mod tests {
         "eye-slash",
         "trash",
         "brackets-square",
+        "folders",
         "link",
         "list-magnifying-glass",
         "terminal-window",
