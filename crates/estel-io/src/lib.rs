@@ -1,6 +1,7 @@
 //! Pure file work: how text gets in and out of a scene file without harm,
 //! and the files of a project.
 
+pub mod chronology;
 pub mod clipboard;
 pub mod config;
 pub mod creation;

@@ -18,6 +18,10 @@ pub struct WorkspaceFile {
     /// that cannot be read leaves every container open.
     #[serde(deserialize_with = "lenient")]
     pub collapsed: Vec<String>,
+    /// Whether the story timeline is hidden in the window. A value that
+    /// cannot be read shows it.
+    #[serde(deserialize_with = "lenient")]
+    pub timeline_collapsed: bool,
 }
 
 /// Whether the left dock is open and how wide the writer made it.
@@ -139,6 +143,7 @@ mod tests {
             active_pane: 0,
             left_dock,
             collapsed: vec!["con_1".into()],
+            timeline_collapsed: false,
         }
     }
 
@@ -231,6 +236,24 @@ mod tests {
                 open: false,
                 width: 199.5
             }
+        );
+    }
+
+    #[test]
+    fn the_timeline_is_shown_unless_the_file_says_it_is_hidden() {
+        let read = |text: &str| WorkspaceFile::parse(text).unwrap().timeline_collapsed;
+        assert!(!read("{}"));
+        assert!(!read(r#"{ "timeline_collapsed": "yes" }"#));
+        assert!(!read(r#"{ "timeline_collapsed": null }"#));
+        assert!(read(r#"{ "timeline_collapsed": true }"#));
+        let file = WorkspaceFile {
+            timeline_collapsed: true,
+            ..WorkspaceFile::default()
+        };
+        assert!(
+            WorkspaceFile::parse(&file.to_text())
+                .unwrap()
+                .timeline_collapsed
         );
     }
 
