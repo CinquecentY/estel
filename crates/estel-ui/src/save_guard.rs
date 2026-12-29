@@ -92,6 +92,11 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // One floating window at a time: the recovery window goes as `Esc`
+        // would take it, every copy kept.
+        if self.recovery.is_some() {
+            self.decide_later(window, cx);
+        }
         // What the prompt says is true at once: the unsaved text is in the
         // journal.
         self.session

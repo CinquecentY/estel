@@ -824,6 +824,39 @@ async fn inside_a_project_a_save_that_fails_makes_no_new_project(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
+async fn a_project_that_cannot_be_made_after_the_prompt_says_so(cx: &mut TestAppContext) {
+    let places = Places::new().with_last_place();
+    let current = plain_project(places.parent.path(), "Current", "Current");
+    let (session, _) = WorkspaceSession::open_project(&current).unwrap();
+    let win = open_with(cx, session, Some(&places)).await;
+    input(cx, &win, "Kept ");
+    let scene = current.join("manuscript/Chapter/a.md");
+    let Some(_refusing) = refuse_writes(&scene) else {
+        return;
+    };
+    press(cx, &win, "ctrl-n");
+    input(cx, &win, "New One");
+    press(cx, &win, "enter");
+    assert!(win.view.read_with(cx, |main, _| main.save_prompt.is_some()));
+    // While the prompt asks, the name is taken by a file.
+    std::fs::write(places.parent.path().join("New One"), "mine").unwrap();
+    click(cx, &win, "dialog-middle");
+    let toast = win
+        .view
+        .read_with(cx, |main, cx| main.overlays.toast.read(cx).state().text());
+    assert_eq!(
+        toast.as_deref(),
+        Some("The project can’t be created here. Choose another location.")
+    );
+    assert_eq!(project_folder(cx, &win).as_deref(), Some(current.as_path()));
+    assert_eq!(first_scene_text(cx, &win), "Kept Words.");
+    assert_eq!(
+        std::fs::read_to_string(places.parent.path().join("New One")).unwrap(),
+        "mine"
+    );
+}
+
+#[gpui_kit::test]
 async fn inside_a_project_a_damaged_or_already_open_project_leaves_it_open(
     cx: &mut TestAppContext,
 ) {

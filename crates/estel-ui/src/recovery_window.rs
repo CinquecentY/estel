@@ -118,6 +118,8 @@ impl MainWindow {
         self.close_menu(cx);
         self.overlays.controller.open_floating(Floating::Dialog);
         gpui_kit::base::apply_system_reduce_motion(cx);
+        // The ring shows once a key moves the focus, as everywhere.
+        self.keyboard_ring = false;
         let focus = RecoveryFocus::new(cx);
         let give_back = window.focused(cx);
         window.focus(&focus.list, cx);
@@ -146,20 +148,38 @@ impl MainWindow {
         cx.notify();
     }
 
-    /// `Restore Recovered Text` for the selected copy.
+    /// `Restore Recovered Text` for the selected copy. A scene made for it
+    /// shows in the tree and in every open page that holds it, as a new
+    /// scene does. When it fails, the window stays with the copy listed.
     pub(crate) fn restore_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.recovery.as_ref().map(|open| open.selected) else {
             return;
         };
+        let session = self.session.read(cx);
+        let made_new = session
+            .recovery()
+            .get(index)
+            .is_some_and(|offered| session.doc_of_entry(&offered.entry).is_none());
         let result = self
             .session
             .update(cx, |session, cx| session.restore(index, Instant::now(), cx));
+        if made_new {
+            self.tree_changed();
+            self.pages_take_new_scene(cx);
+        }
         match result {
             Ok(doc) => {
                 self.tree_scene_changed(doc, cx);
                 self.after_choice(window, cx);
             }
-            Err(error) => eprintln!("estel: {error}"),
+            Err(error) => {
+                eprintln!("estel: {error}");
+                if let Some(open) = self.recovery.as_mut() {
+                    open.shown = None;
+                    window.focus(&open.focus.list, cx);
+                }
+                cx.notify();
+            }
         }
     }
 
@@ -268,7 +288,8 @@ impl MainWindow {
 
         // The header: the icon, the title and `×`.
         let close = press(Self::decide_later);
-        let close_focused = focus.close.is_focused(window);
+        let ring_shows = self.keyboard_ring;
+        let close_focused = ring_shows && focus.close.is_focused(window);
         let header = div()
             .h(px(HEADER))
             .flex_none()
@@ -357,7 +378,7 @@ impl MainWindow {
             });
 
         // The list of recovered files.
-        let list_focused = focus.list.is_focused(window);
+        let list_focused = ring_shows && focus.list.is_focused(window);
         let rows: Vec<AnyElement> = offered
             .iter()
             .enumerate()
@@ -422,7 +443,7 @@ impl MainWindow {
                     )
                     .children(
                         (chosen && list_focused)
-                            .then(|| ring::outside(colour(Token::AccentPrimary), 4.0)),
+                            .then(|| ring::found(colour(Token::AccentPrimary), 4.0)),
                     )
                     .on_click(move |_, window, cx| {
                         let _ = this.update(cx, |main, cx| {
@@ -462,6 +483,9 @@ impl MainWindow {
                 };
                 cx.stop_propagation();
                 let _ = keys.update(cx, |main, cx| {
+                    // Taken here, the key reaches no other watcher: it
+                    // moves the focus all the same.
+                    main.keyboard_ring = true;
                     let at = main.recovery.as_ref().map_or(0, |open| open.selected);
                     let next = at.saturating_add_signed(step).min(count.saturating_sub(1));
                     main.select_recovered(next, cx);
@@ -469,6 +493,12 @@ impl MainWindow {
             })
             .child(
                 div()
+                    .id("recovery-files")
+                    .role(Role::Heading)
+                    .aria_label(SharedString::from(
+                        shown::recovered_files(count).to_uppercase(),
+                    ))
+                    .test_support()
                     .px(px(8.0))
                     .pb(px(6.0))
                     .text_size(px(SMALL))
@@ -491,6 +521,10 @@ impl MainWindow {
             .pb(px(20.0))
             .child(
                 div()
+                    .id("recovery-heading")
+                    .role(Role::Heading)
+                    .aria_label(shown::CLOSED_UNEXPECTEDLY)
+                    .test_support()
                     .text_size(px(HEADING))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(colour(Token::TextPrimary))
@@ -498,6 +532,10 @@ impl MainWindow {
             )
             .child(
                 div()
+                    .id("recovery-sentence")
+                    .role(Role::Label)
+                    .aria_label(shown::NOTHING_CHANGES)
+                    .test_support()
                     .mt(px(4.0))
                     .mb(px(16.0))
                     .text_size(px(SMALL))
@@ -577,6 +615,10 @@ impl MainWindow {
             )
             .child(
                 div()
+                    .id("recovery-hint")
+                    .role(Role::Label)
+                    .aria_label(shown::DISCARD_HINT)
+                    .test_support()
                     .mt(px(12.0))
                     .text_size(px(SMALL))
                     .text_color(colour(Token::TextSecondary))
@@ -584,6 +626,10 @@ impl MainWindow {
             );
 
         let footer = div()
+            .id("recovery-footer")
+            .role(Role::Label)
+            .aria_label(shown::ESC_TO_DECIDE_LATER)
+            .test_support()
             .h(px(FOOTER))
             .flex_none()
             .flex()

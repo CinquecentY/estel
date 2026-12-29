@@ -519,7 +519,12 @@ mod tests {
         let titles: Vec<String> = ["A", "B", "C", "D", "E", "F", "G", "H"]
             .map(String::from)
             .to_vec();
+        assert_eq!(couldnt_save_titles(&titles[..1]), "Couldn’t save: A");
         assert_eq!(couldnt_save_titles(&titles[..2]), "Couldn’t save: A, B");
+        assert_eq!(
+            couldnt_save_titles(&titles[..6]),
+            "Couldn’t save: A, B, C, D, E and 1 more"
+        );
         assert_eq!(
             couldnt_save_titles(&titles),
             "Couldn’t save: A, B, C, D, E and 3 more"

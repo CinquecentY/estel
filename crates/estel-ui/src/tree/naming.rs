@@ -393,7 +393,7 @@ impl MainWindow {
 
     /// Every open page whose tab shows the whole manuscript or a container
     /// takes the scenes its scope now holds, keeping its place and caret.
-    fn pages_take_new_scene(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn pages_take_new_scene(&mut self, cx: &mut Context<Self>) {
         let tabs: Vec<_> = self
             .panes
             .workspace

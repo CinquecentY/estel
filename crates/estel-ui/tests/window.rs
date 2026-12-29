@@ -387,9 +387,27 @@ async fn a_close_that_cannot_save_keeps_the_lock_until_the_window_really_closes(
     std::fs::create_dir(&path).expect("a folder in its place");
     assert!(!VisualTestContext::from_window(handle, cx).simulate_close());
     assert!(folder.path().join(".story/.lock").exists(), "still open");
-    // A second request while the prompt asks does nothing.
+    let prompt = |cx: &mut TestAppContext| {
+        view.read_with(cx, |main, _| {
+            main.save_prompt
+                .as_ref()
+                .map(|prompt| (prompt.failed, prompt.then.clone()))
+        })
+    };
+    let asked = prompt(cx);
+    assert_eq!(asked, Some((1, estel_ui::save_guard::AfterSave::Close)));
+    // A second request while the prompt asks does nothing: the same prompt,
+    // with the focus where it was.
     assert!(!VisualTestContext::from_window(handle, cx).simulate_close());
     assert!(folder.path().join(".story/.lock").exists(), "still open");
+    assert_eq!(prompt(cx), asked);
+    let primary_focused = cx
+        .update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            view.read(cx).overlays.dialog.primary.is_focused(window)
+        })
+        .unwrap();
+    assert!(primary_focused, "the focus stays on Retry Save");
     // `Close Anyway`.
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);

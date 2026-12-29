@@ -327,6 +327,16 @@ impl MainWindow {
                 eprintln!("estel: the project was not made: {error}");
                 if let Some(dialog) = self.new_project.as_mut() {
                     dialog.failed = true;
+                } else {
+                    // The dialog went when the prompt asked: a toast says it.
+                    let content = crate::kit::toast::ToastContent {
+                        text: shown::CANNOT_CREATE.into(),
+                        links: Vec::new(),
+                        offers_undo: false,
+                    };
+                    self.overlays
+                        .toast
+                        .update(cx, |toast, cx| toast.show(content, window, cx));
                 }
                 cx.notify();
             }
