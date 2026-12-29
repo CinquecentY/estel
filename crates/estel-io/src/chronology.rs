@@ -102,12 +102,12 @@ pub fn set_label(file: &str, label: Option<&str>) -> Result<Option<String>, Chro
             let mut at = start.unwrap_or(inner.len());
             if let Some(start) = start {
                 let end = entry_end(&inner, start);
-                // A block scalar holds every indented line as text; any other
-                // value has comment lines among its lines, and they stay.
-                let scalar = block_scalar(&inner[start]);
+                // Only a plain value has comment lines among its lines; they
+                // are not part of it and stay.
+                let plain = value_kind(&inner[start]) == ValueKind::Plain;
                 let kept: Vec<String> = inner[start + 1..end]
                     .iter()
-                    .filter(|line| !scalar && is_comment(line))
+                    .filter(|line| plain && is_comment(line))
                     .cloned()
                     .collect();
                 inner.splice(start..end, kept);
@@ -194,40 +194,119 @@ fn is_comment(line: &str) -> bool {
     line.trim_start().starts_with('#')
 }
 
-/// Whether the entry on `line` has a block scalar (`|` or `>`) as its value.
-fn block_scalar(line: &str) -> bool {
+/// How the value on an entry's key line is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ValueKind {
+    /// A block value: `|` or `>`.
+    Block,
+    /// A quoted value whose quote does not close on the key line.
+    OpenQuote(char),
+    /// Anything else: a value on the key line, or plain lines, a list or a
+    /// map below it.
+    Plain,
+}
+
+/// The kind of the value on the key line `line`.
+fn value_kind(line: &str) -> ValueKind {
     let value = line
         .split_once(':')
         .map_or("", |(_, value)| value)
         .trim_start();
-    value.starts_with(['|', '>'])
-}
-
-/// Where the entry starting at `start` ends: past the lines that go on its
-/// value, and past comment lines that stand between such lines.
-fn entry_end(inner: &[String], start: usize) -> usize {
-    let scalar = block_scalar(&inner[start]);
-    let mut end = start + 1;
-    let mut probe = end;
-    while probe < inner.len() {
-        if continues(&inner[probe..], scalar) {
-            probe += 1;
-            end = probe;
-        } else if !scalar && is_comment(&inner[probe]) {
-            probe += 1;
-        } else {
-            break;
+    if value.starts_with(['|', '>']) {
+        return ValueKind::Block;
+    }
+    if let Some(quote) = value.chars().next().filter(|c| *c == '"' || *c == '\'') {
+        let (closed, _) = quote_closes(&value[1..], quote, false);
+        if !closed {
+            return ValueKind::OpenQuote(quote);
         }
     }
-    end
+    ValueKind::Plain
 }
 
-/// Whether the first of `lines` goes on the value of the entry above it: it
-/// is indented (and, outside a block scalar, no comment), an item of a list
-/// at the left edge, or blank with such a line after it.
-fn continues(lines: &[String], scalar: bool) -> bool {
+/// Whether a quote `quote` opened before `text` closes in it, and whether
+/// `text` ends inside an escape (a double-quoted value's `\` at a line's
+/// end), given whether it starts inside one.
+fn quote_closes(text: &str, quote: char, mut escaped: bool) -> (bool, bool) {
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if escaped {
+            escaped = false;
+        } else if quote == '"' && c == '\\' {
+            escaped = true;
+        } else if c == quote {
+            // In single quotes, two of them stand for one.
+            if quote == '\'' && chars.peek() == Some(&'\'') {
+                chars.next();
+            } else {
+                return (true, false);
+            }
+        }
+    }
+    (false, escaped)
+}
+
+/// Where the entry starting at `start` ends. The entry is its key line and:
+///
+/// - for a block value (`|`, `>`): every following line indented deeper,
+///   blank lines inside it included, whatever the lines start with;
+/// - for a quoted value that does not close on the key line: every line up
+///   to and including the one that closes the quote, whatever it starts with;
+/// - for a plain value over several lines (a list or a map included): the
+///   following deeper-indented lines and list items that are not comments;
+///   comment lines among them are not part of the value and stay.
+///
+/// Everything after the entry, comments included, is not part of it.
+fn entry_end(inner: &[String], start: usize) -> usize {
+    match value_kind(&inner[start]) {
+        ValueKind::OpenQuote(quote) => {
+            let mut escaped = false;
+            for (at, line) in inner.iter().enumerate().skip(start + 1) {
+                let (closed, still) = quote_closes(line, quote, escaped);
+                if closed {
+                    return at + 1;
+                }
+                escaped = still;
+            }
+            inner.len()
+        }
+        ValueKind::Block => {
+            let mut end = start + 1;
+            for (at, line) in inner.iter().enumerate().skip(start + 1) {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                if !line.starts_with([' ', '\t']) {
+                    break;
+                }
+                end = at + 1;
+            }
+            end
+        }
+        ValueKind::Plain => {
+            let mut end = start + 1;
+            let mut probe = end;
+            while probe < inner.len() {
+                if continues(&inner[probe..]) {
+                    probe += 1;
+                    end = probe;
+                } else if is_comment(&inner[probe]) {
+                    probe += 1;
+                } else {
+                    break;
+                }
+            }
+            end
+        }
+    }
+}
+
+/// Whether the first of `lines` goes on a plain value above it: it is
+/// indented and no comment, an item of a list at the left edge, or blank
+/// with such a line after it.
+fn continues(lines: &[String]) -> bool {
     let goes_on = |line: &str| {
-        line.starts_with([' ', '\t']) && !line.trim().is_empty() && (scalar || !is_comment(line))
+        line.starts_with([' ', '\t']) && !line.trim().is_empty() && !is_comment(line)
             || line == "-\n"
             || line == "-\r\n"
             || line.starts_with("- ")

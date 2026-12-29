@@ -209,6 +209,135 @@ fn each_shape_gives_exactly_the_expected_text() {
     }
 }
 
+/// What belongs to the entry, for each kind of value with a line inside it
+/// that starts with `#` and a real comment after it: the entry goes whole,
+/// the comment after it stays.
+#[test]
+fn each_kind_of_value_goes_whole_and_the_comment_after_it_stays() {
+    let cases: &[(&str, &str)] = &[
+        // A block value: every deeper line, a blank one inside included.
+        (
+            "---\nid: a\nchronology: |\n  Day 3\n  # inside\n\n  more\n# after\ntitle: T\n---\n\nB\n",
+            "---\nid: a\nchronology: new\n# after\ntitle: T\n---\n\nB\n",
+        ),
+        (
+            "---\nid: a\nchronology: >-\n  # first\n  Day 3\n  # after, indented\n# after\ntitle: T\n---\n\nB\n",
+            "---\nid: a\nchronology: new\n# after\ntitle: T\n---\n\nB\n",
+        ),
+        // A quoted value over several lines: up to the line that closes it.
+        (
+            "---\nid: a\nchronology: \"a\n  # b\n  c\"\n# after\ntitle: T\n---\n\nB\n",
+            "---\nid: a\nchronology: new\n# after\ntitle: T\n---\n\nB\n",
+        ),
+        (
+            "---\nid: a\nchronology: 'it''s\n  # b\n  c'   # after, on its line\n  # after\ntitle: T\n---\n\nB\n",
+            "---\nid: a\nchronology: new\n  # after\ntitle: T\n---\n\nB\n",
+        ),
+        (
+            "---\nid: a\nchronology: \"a \\\"quoted\\\"\n  # b \\\"\n  c\"\n# after\ntitle: T\n---\n\nB\n",
+            "---\nid: a\nchronology: new\n# after\ntitle: T\n---\n\nB\n",
+        ),
+        // A plain value over several lines: its lines go, comments stay.
+        (
+            "---\nid: a\nchronology: Day\n  three\n  # note\n# after\ntitle: T\n---\n\nB\n",
+            "---\nid: a\nchronology: new\n  # note\n# after\ntitle: T\n---\n\nB\n",
+        ),
+        (
+            "---\nid: a\nchronology:\n  - a\n  # note\n  - b\n# after\ntitle: T\n---\n\nB\n",
+            "---\nid: a\nchronology: new\n  # note\n# after\ntitle: T\n---\n\nB\n",
+        ),
+    ];
+    for (file, expected) in cases {
+        assert_eq!(
+            set_label(file, Some("new")).unwrap().as_deref(),
+            Some(*expected),
+            "{file:?}"
+        );
+    }
+    // Taken away, the same entries leave the same lines behind. A list is
+    // no label, so taking it away writes nothing.
+    for (file, expected) in cases.iter().filter(|(file, _)| shown(file).is_some()) {
+        let removed = expected.replace("chronology: new\n", "");
+        assert_eq!(
+            set_label(file, None).unwrap().as_deref(),
+            Some(removed.as_str()),
+            "{file:?}"
+        );
+    }
+}
+
+/// Files whose other lines, line ends and marks must all come back exactly.
+#[test]
+fn every_other_line_comes_back_exactly() {
+    let cases: &[(&str, Option<&str>, &str)] = &[
+        // Unknown keys with a comment on their line, a list and a nested map
+        // of another key.
+        (
+            "---\nid: a\nz_unknown: [1, 2]   # kept\nlist:\n  - x\n  - y\nmap:\n  inner: 1\n  deeper:\n    k: v\nchronology: old\ntitle: T # kept too\n---\n\nB\n",
+            Some("new"),
+            "---\nid: a\nz_unknown: [1, 2]   # kept\nlist:\n  - x\n  - y\nmap:\n  inner: 1\n  deeper:\n    k: v\nchronology: new\ntitle: T # kept too\n---\n\nB\n",
+        ),
+        (
+            "---\nchronology: old\nlist:\n- x\n- y\nmap:\n  inner: 1\n---\n",
+            None,
+            "---\nlist:\n- x\n- y\nmap:\n  inner: 1\n---\n",
+        ),
+        // A CRLF file with a block value.
+        (
+            "---\r\nid: a\r\nchronology: >\r\n  Day 3\r\n  at dusk\r\ntitle: T\r\n---\r\n\r\nB\r\n",
+            Some("new"),
+            "---\r\nid: a\r\nchronology: new\r\ntitle: T\r\n---\r\n\r\nB\r\n",
+        ),
+        // A CRLF file with a comment under the label.
+        (
+            "---\r\nchronology: old\r\n# under\r\ntitle: T\r\n---\r\n\r\nB\r\n",
+            Some("new"),
+            "---\r\nchronology: new\r\n# under\r\ntitle: T\r\n---\r\n\r\nB\r\n",
+        ),
+        // A file with a byte order mark.
+        (
+            "\u{feff}---\nid: a\nchronology: old\n---\n\nB\n",
+            Some("new"),
+            "\u{feff}---\nid: a\nchronology: new\n---\n\nB\n",
+        ),
+        (
+            "\u{feff}---\nid: a\n---\n\nB\n",
+            Some("new"),
+            "\u{feff}---\nid: a\nchronology: new\n---\n\nB\n",
+        ),
+        // A blank line, then an indented comment.
+        (
+            "---\nchronology: old\n\n  # indented note\ntitle: T\n---\n\nB\n",
+            Some("new"),
+            "---\nchronology: new\n\n  # indented note\ntitle: T\n---\n\nB\n",
+        ),
+        // Keys that only look like the label's are left alone.
+        (
+            "---\nchronology_order: 3\nxchronology: x\n\"chronology x\": y\ntitle: T\n---\n\nB\n",
+            Some("Day 1"),
+            "---\nchronology_order: 3\nxchronology: x\n\"chronology x\": y\ntitle: T\nchronology: Day 1\n---\n\nB\n",
+        ),
+        (
+            "---\nchronology_order: 3\nchronology: old\nxchronology: x\n\"chronology x\": y\n---\n\nB\n",
+            None,
+            "---\nchronology_order: 3\nxchronology: x\n\"chronology x\": y\n---\n\nB\n",
+        ),
+        // Lines starting with `#` inside a `|` value are its text.
+        (
+            "---\nchronology: |\n  # one\n  # two\ntitle: T\n---\n\nB\n",
+            Some("new"),
+            "---\nchronology: new\ntitle: T\n---\n\nB\n",
+        ),
+    ];
+    for (file, label, expected) in cases {
+        assert_eq!(
+            set_label(file, *label).unwrap().as_deref(),
+            Some(*expected),
+            "{file:?}"
+        );
+    }
+}
+
 #[test]
 fn a_new_line_goes_after_title_else_after_id_else_last() {
     let set = |file: &str| set_label(file, Some("D")).unwrap().unwrap();
