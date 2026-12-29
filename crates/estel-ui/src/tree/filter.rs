@@ -1,7 +1,7 @@
 //! The `/` filter field under the dock's header.
 
 use estel_assets::icons::{self, Weight};
-use gpui_kit::base::input::{Input, InputEditorStyle, InputEvent, InputState};
+use gpui_kit::base::input::{InputEvent, InputState};
 use gpui_kit::{
     AnyElement, AppContext, Context, Focusable, InteractiveElement, IntoElement, ParentElement,
     Role, ScrollStrategy, StatefulInteractiveElement, Styled, TestSupportExt, Window, div, px, svg,
@@ -95,14 +95,7 @@ impl MainWindow {
         let focused = field.focus_handle(cx).is_focused(window);
         let theme = cx.global::<ActiveTheme>().0;
         let colour = |token| theme.color(token).rgba();
-        let style = InputEditorStyle {
-            foreground: colour(Token::TextPrimary).into(),
-            muted_foreground: colour(Token::TextMuted).into(),
-            selection: colour(Token::SelectionBg).into(),
-            caret: colour(Token::TextPrimary).into(),
-            ..InputEditorStyle::default()
-        };
-        field.update(cx, |field, _| field.set_editor_style(style));
+        let text = crate::kit::field::field("tree-filter-text", &field, &theme, cx);
         Some(
             div()
                 .id("tree-filter")
@@ -129,7 +122,7 @@ impl MainWindow {
                         .flex_none()
                         .text_color(colour(Token::TextMuted)),
                 )
-                .child(div().flex_1().min_w_0().child(Input::new(&field)))
+                .child(text)
                 .relative()
                 .children(
                     focused

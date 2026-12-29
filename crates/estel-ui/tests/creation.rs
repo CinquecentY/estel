@@ -1054,3 +1054,59 @@ async fn every_bar_on_screen_follows_any_change_of_any_scene_of_its_container(
     press(cx, &win, "ctrl-y");
     bars_are_right(cx, &win, "other pane: redo");
 }
+
+/// The ink the text of the field carried by `id` was last laid out in.
+fn seen_ink(cx: &mut TestAppContext, win: &Win, id: &'static str) -> Option<Hsla> {
+    draw(cx, win);
+    cx.update(|cx| {
+        cx.global::<estel_ui::kit::field::SeenInks>()
+            .0
+            .borrow()
+            .get(id)
+            .copied()
+    })
+}
+
+#[gpui_kit::test]
+async fn every_text_field_draws_its_text_in_the_primary_ink_in_every_theme(
+    cx: &mut TestAppContext,
+) {
+    let win = open_folder(cx, project()).await;
+    for theme in ThemeName::ALL {
+        cx.update(|cx| cx.set_global(estel_ui::kit::field::SeenInks::default()));
+        with(cx, &win, |window, cx| {
+            window.dispatch_action(Box::new(estel_ui::SetTheme(theme)), cx);
+        });
+        let primary = Hsla::from(Theme::new(theme).color(Token::TextPrimary).rgba());
+        // The filter field.
+        focus_row_of(cx, &win, Scope::Scene("s2".into()));
+        press(cx, &win, "/");
+        assert_eq!(
+            seen_ink(cx, &win, "tree-filter-text"),
+            Some(primary),
+            "the filter in {theme:?}"
+        );
+        press(cx, &win, "escape");
+        // The name field of a new row.
+        focus_row_of(cx, &win, Scope::Scene("s2".into()));
+        click(cx, &win, PLUS);
+        choose(cx, &win, "New Scene");
+        assert!(naming(cx, &win));
+        assert_eq!(
+            seen_ink(cx, &win, "tree-name-text"),
+            Some(primary),
+            "the name field in {theme:?}"
+        );
+        press(cx, &win, "escape");
+        // The day-label picker's field.
+        click(cx, &win, row_id(&Scope::Scene("s2".into())));
+        click(cx, &win, "chronology-pill");
+        assert!(rect_of(cx, &win, "chronology-picker").is_some());
+        assert_eq!(
+            seen_ink(cx, &win, "chronology-text"),
+            Some(primary),
+            "the picker in {theme:?}"
+        );
+        press(cx, &win, "escape");
+    }
+}

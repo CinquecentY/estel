@@ -15,7 +15,7 @@ use estel_io::creation::{Kind, Origin};
 use estel_workspace::Preview;
 use estel_workspace::outline::{Item, Scope};
 use estel_workspace::tabs::Opening;
-use gpui_kit::base::input::{Input, InputEditorStyle, InputEvent, InputState};
+use gpui_kit::base::input::{InputEvent, InputState};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EntityId, Focusable, InteractiveElement,
     IntoElement, ParentElement, Role, ScrollStrategy, StatefulInteractiveElement, Styled,
@@ -415,14 +415,7 @@ impl MainWindow {
         let field = self.tree.naming.as_ref()?.field.clone();
         let theme = cx.global::<ActiveTheme>().0;
         let colour = |token| theme.color(token).rgba();
-        let style = InputEditorStyle {
-            foreground: colour(Token::TextPrimary).into(),
-            muted_foreground: colour(Token::TextMuted).into(),
-            selection: colour(Token::SelectionBg).into(),
-            caret: colour(Token::TextPrimary).into(),
-            ..InputEditorStyle::default()
-        };
-        field.update(cx, |field, _| field.set_editor_style(style));
+        let text = crate::kit::field::field("tree-name-text", &field, &theme, cx);
         let accent = colour(Token::AccentPrimary);
         Some(
             div()
@@ -456,7 +449,7 @@ impl MainWindow {
                         .opacity(GLOW_ALPHA)
                         .test_support(),
                 )
-                .child(div().flex_1().min_w_0().child(Input::new(&field)))
+                .child(text)
                 .capture_key_down(cx.listener(
                     |this, event: &gpui_kit::KeyDownEvent, window, cx| {
                         let composing = this
