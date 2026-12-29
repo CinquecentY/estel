@@ -98,8 +98,9 @@ pub fn heading(label: &str, above: f32, theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
-/// A row with an icon (or none) and its text, a Tab stop with the focus
-/// ring; a click or `Enter` presses it.
+/// A row with an icon (or none) and its text, a Tab stop; the focus ring
+/// shows when `ring` says the keyboard moved the focus. A click or `Enter`
+/// presses it.
 #[allow(clippy::too_many_arguments)]
 pub fn row(
     id: impl Into<gpui_kit::ElementId>,
@@ -107,12 +108,13 @@ pub fn row(
     label: SharedString,
     under: Option<SharedString>,
     focus: &FocusHandle,
+    ring: bool,
     theme: &Theme,
     window: &Window,
     on_press: Press,
 ) -> AnyElement {
     let colour = |token| theme.color(token).rgba();
-    let focused = focus.is_focused(window);
+    let focused = ring && focus.is_focused(window);
     let enter = on_press.clone();
     let text = div()
         .flex()
@@ -206,6 +208,7 @@ impl MainWindow {
                 shown::NEW_PROJECT.into(),
                 None,
                 &self.launcher.new_project,
+                self.keyboard_ring,
                 &theme,
                 window,
                 new_project,
@@ -216,6 +219,7 @@ impl MainWindow {
                 shown::OPEN_PROJECT.into(),
                 None,
                 &self.launcher.open_folder,
+                self.keyboard_ring,
                 &theme,
                 window,
                 open_folder,
@@ -235,6 +239,7 @@ impl MainWindow {
                     project.title.clone().into(),
                     Some(project.path.display().to_string().into()),
                     &self.launcher.rows[index],
+                    self.keyboard_ring,
                     &theme,
                     window,
                     open,

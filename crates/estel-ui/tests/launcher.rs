@@ -224,6 +224,12 @@ async fn without_a_project_the_launcher_shows_two_actions_and_the_recent_project
         .launcher_focus()
         .new_project
         .clone()));
+    // Tab goes from row to row.
+    press(cx, &win, "tab");
+    assert!(focused(cx, &win, |main, _| main
+        .launcher_focus()
+        .open_folder
+        .clone()));
     // Nothing is written by a launcher at rest.
     assert!(!places.recent_file().exists());
 
@@ -383,6 +389,10 @@ async fn a_folder_of_that_name_with_anything_in_it_stops_creation_and_an_empty_o
     click(cx, &win, "new-project-name");
     press(cx, &win, &["backspace"; 11].join(" "));
     assert!(!shows(cx, &win, "new-project-taken"));
+    assert!(
+        !shows(cx, &win, "new-project-helper"),
+        "no folder to name yet"
+    );
     press(cx, &win, "enter");
     assert_eq!(listing(places.parent.path()), before);
     input(cx, &win, "Empty One");

@@ -102,6 +102,7 @@ impl MainWindow {
                         shown::NEW_SCENE.into(),
                         None,
                         &self.panes.empty_focus,
+                        self.keyboard_ring,
                         &theme,
                         window,
                         new_scene,

@@ -140,6 +140,10 @@ pub struct MainWindow {
     documents: Option<PathBuf>,
     /// The New Project dialog, while it is open.
     new_project: Option<new_project::NewProject>,
+    /// The keyboard moved the focus last, so the rows of the launcher and
+    /// of the empty page show the focus ring; a press of the pointer hides
+    /// it.
+    keyboard_ring: bool,
     /// How many frames the window has drawn, for the driver.
     #[cfg(feature = "driver")]
     frames: u64,
@@ -627,6 +631,16 @@ impl Render for MainWindow {
                 if event.keystroke.key != "tab" {
                     this.end_tab_walk(cx);
                 }
+                if matches!(event.keystroke.key.as_str(), "tab" | "f6") && !this.keyboard_ring {
+                    this.keyboard_ring = true;
+                    cx.notify();
+                }
+            }))
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                if this.keyboard_ring {
+                    this.keyboard_ring = false;
+                    cx.notify();
+                }
             }))
             .on_drag_move(cx.listener(Self::drag_edge))
             .on_mouse_up(
@@ -843,6 +857,7 @@ fn open_window_of(
                     launcher: launcher::LauncherFocus::new(cx),
                     documents,
                     new_project: None,
+                    keyboard_ring: false,
                     config,
                     place: None,
                     #[cfg(feature = "driver")]

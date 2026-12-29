@@ -469,31 +469,35 @@ impl MainWindow {
                 .child(shown::CANNOT_CREATE)
                 .test_support()
         });
-        let helper = dialog.location.as_deref().map(|parent| {
-            let path = helper_path(parent, &found.folder);
-            div()
-                .id("new-project-helper")
-                .role(Role::Label)
-                .aria_label(SharedString::from(format!("{} {path}", shown::CREATES_IN)))
-                .mt(px(SECTION_GAP))
-                .text_size(px(LABEL_TEXT))
-                .line_height(px(HELPER_LINE))
-                .text_color(colour(Token::TextSecondary))
-                .flex()
-                .gap(px(4.0))
-                .child(shown::CREATES_IN)
-                .child(
-                    div()
-                        .font_family(MONO_FONT)
-                        .text_size(px(HELPER_MONO))
-                        .text_color(colour(Token::TextPrimary))
-                        .whitespace_nowrap()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .child(path),
-                )
-                .test_support()
-        });
+        let helper = dialog
+            .location
+            .as_deref()
+            .filter(|_| !found.blank)
+            .map(|parent| {
+                let path = helper_path(parent, &found.folder);
+                div()
+                    .id("new-project-helper")
+                    .role(Role::Label)
+                    .aria_label(SharedString::from(format!("{} {path}", shown::CREATES_IN)))
+                    .mt(px(SECTION_GAP))
+                    .text_size(px(LABEL_TEXT))
+                    .line_height(px(HELPER_LINE))
+                    .text_color(colour(Token::TextSecondary))
+                    .flex()
+                    .gap(px(4.0))
+                    .child(shown::CREATES_IN)
+                    .child(
+                        div()
+                            .font_family(MONO_FONT)
+                            .text_size(px(HELPER_MONO))
+                            .text_color(colour(Token::TextPrimary))
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(path),
+                    )
+                    .test_support()
+            });
         let create = if can_create {
             press(Self::create_new_project)
         } else {
