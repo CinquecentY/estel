@@ -162,7 +162,7 @@ pub fn row(
                 .text_color(colour(Token::TextSecondary))
         }))
         .child(text)
-        .children(focused.then(|| ring::outside(colour(Token::AccentPrimary), ROW_RADIUS)))
+        .children(focused.then(|| ring::found(colour(Token::AccentPrimary), ROW_RADIUS)))
         .track_focus(focus)
         .on_key_down(move |event, window, cx| {
             if event.keystroke.key == "enter" || event.keystroke.key == "space" {

@@ -164,6 +164,9 @@ pub struct MainWindow {
     /// the window first.
     _on_quit: gpui_kit::Subscription,
     _bounds: gpui_kit::Subscription,
+    /// Every key the window takes, also those a shortcut uses up: the
+    /// focus ring of the launcher and the empty page follows the keyboard.
+    _keys: gpui_kit::Subscription,
 }
 
 /// The program's `config.yaml` as it was read when the window opened.
@@ -631,10 +634,6 @@ impl Render for MainWindow {
                 if event.keystroke.key != "tab" {
                     this.end_tab_walk(cx);
                 }
-                if matches!(event.keystroke.key.as_str(), "tab" | "f6") && !this.keyboard_ring {
-                    this.keyboard_ring = true;
-                    cx.notify();
-                }
             }))
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
                 if this.keyboard_ring {
@@ -878,6 +877,7 @@ fn open_window_of(
                         // A menu belongs to the window as it was.
                         this.close_menu(cx);
                     }),
+                    _keys: keyboard_ring_follows_keys(window, cx),
                 };
                 main.track_place(window);
                 main.watch_page(window, cx);
@@ -895,6 +895,26 @@ fn open_window_of(
             view
         },
     )
+}
+
+/// Any key but a lone modifier, taken by this window, shows the focus ring
+/// of the launcher and the empty page; the pointer hides it again. Keys
+/// are watched after the window has dealt with them, so a key a shortcut
+/// uses up (`Tab` moving the focus) counts as much as any other.
+fn keyboard_ring_follows_keys(
+    window: &Window,
+    cx: &mut Context<MainWindow>,
+) -> gpui_kit::Subscription {
+    let own = window.window_handle().window_id();
+    cx.observe_keystrokes(move |main, event, window, cx| {
+        if window.window_handle().window_id() == own
+            && !event.keystroke.is_modifier_key()
+            && !main.keyboard_ring
+        {
+            main.keyboard_ring = true;
+            cx.notify();
+        }
+    })
 }
 
 /// What a window needs to show a session: the session and its page, the

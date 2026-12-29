@@ -30,9 +30,11 @@ pub const NOTE_TOP: f32 = 16.0;
 pub const NOTE_SIDE: f32 = 12.0;
 
 impl MainWindow {
-    /// Whether the project holds no scene at all.
+    /// Whether the project's reading order lists no scene at all. A scene
+    /// that is listed but could not be read still counts: its project shows
+    /// its pages, not this one.
     pub(crate) fn has_no_scene(&self, cx: &gpui_kit::App) -> bool {
-        self.session.read(cx).store().ids().is_empty()
+        self.session.read(cx).outline().scenes().is_empty()
     }
 
     /// The page over the panes' place `area`.

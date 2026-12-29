@@ -1,7 +1,13 @@
 //! Opening another project in this window: from the launcher, from the
-//! system's folder dialog, or after a new project was made. The new project
-//! is opened and locked first; only then does the current one close, and a
-//! save that fails keeps the current project open.
+//! system's folder dialog, or after a new project was made.
+//!
+//! The order, when a project is open: its changed scenes are saved first,
+//! and when that fails it stays open with them and the new folder is not
+//! touched. Then the new project is opened and locked; a folder that does
+//! not open shows its dialog over the current project, which stays open.
+//! Only then does the current project write its tabs and let go of its
+//! lock, and the new one takes the window. A new project is made only after
+//! that first save worked.
 
 use std::path::PathBuf;
 
@@ -59,6 +65,18 @@ impl MainWindow {
         .detach();
     }
 
+    /// Saves the open project's changes before another takes the window;
+    /// `false` when they could not be written (the reason goes to standard
+    /// error). With no project open there is nothing to save.
+    pub(crate) fn save_before_switch(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.session.read(cx).folder().is_none() {
+            return true;
+        }
+        self.settle_naming_on_close(cx);
+        self.commit_chronology(cx);
+        self.save_changes(cx)
+    }
+
     /// Opens the project in `folder` in this window. The folder of the
     /// project already open: nothing happens. Otherwise the current
     /// project's changes are written first; when they cannot be, it stays
@@ -85,12 +103,8 @@ impl MainWindow {
             return;
         }
         let open = self.session.read(cx).folder().is_some();
-        if open {
-            self.settle_naming_on_close(cx);
-            self.commit_chronology(cx);
-            if !self.save_changes(cx) {
-                return;
-            }
+        if !self.save_before_switch(cx) {
+            return;
         }
         let session = match open_project_folder(&folder) {
             Ok(session) => session,

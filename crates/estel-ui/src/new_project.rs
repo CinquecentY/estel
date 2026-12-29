@@ -261,8 +261,10 @@ impl MainWindow {
         .detach();
     }
 
-    /// `Create Project`: makes the project, then opens it in this window.
-    /// A failure keeps the dialog open with its line under Location.
+    /// `Create Project`: saves the open project, makes the new one, then
+    /// opens it in this window. When the save fails nothing is made and
+    /// the dialog stays as it is; a failed creation keeps the dialog open
+    /// with its line under Location.
     pub(crate) fn create_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(dialog) = self.new_project.as_ref() else {
             return;
@@ -276,6 +278,9 @@ impl MainWindow {
         else {
             return;
         };
+        if !self.save_before_switch(cx) {
+            return;
+        }
         match scaffold::create_project(&parent, &found.folder, typed.trim()) {
             Ok(root) => {
                 if let Some(config) = self.config.as_mut() {
@@ -558,6 +563,24 @@ impl MainWindow {
                     .on_click(move |_, window, cx| close(window, cx))
                     .test_support()
             });
+        let mut create_wrap = div()
+            .id("new-project-create-wrap")
+            .when_off(!can_create)
+            .child(kit_dialog::button(
+                "new-project-create",
+                shown::CREATE_PROJECT.into(),
+                ButtonKind::Primary,
+                &dialog.focus.create,
+                &theme,
+                window,
+                create,
+            ));
+        if !can_create {
+            // A button that cannot be pressed does not take the focus from
+            // the name field either.
+            create_wrap =
+                create_wrap.capture_any_mouse_down(|_, window, _| window.prevent_default());
+        }
         let buttons = div()
             .mt(px(BUTTONS_ABOVE))
             .flex()
@@ -572,20 +595,7 @@ impl MainWindow {
                 window,
                 close.clone(),
             ))
-            .child(
-                div()
-                    .id("new-project-create-wrap")
-                    .when_off(!can_create)
-                    .child(kit_dialog::button(
-                        "new-project-create",
-                        shown::CREATE_PROJECT.into(),
-                        ButtonKind::Primary,
-                        &dialog.focus.create,
-                        &theme,
-                        window,
-                        create,
-                    )),
-            );
+            .child(create_wrap);
         let body = div()
             .pt(px(BODY_TOP))
             .px(px(kit_dialog::PADDING_X))

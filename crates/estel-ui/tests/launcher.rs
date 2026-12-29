@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use estel_ui::kit::field::SeenInks;
+use estel_ui::kit::ring::SeenRing;
 use estel_ui::theme::{Theme, ThemeName, Token};
 use estel_ui::{ConfigFile, MainWindow, open_main_window, open_main_window_keeping_place};
 use estel_workspace::WorkspaceSession;
@@ -481,12 +482,12 @@ async fn esc_the_cross_and_cancel_make_nothing_and_give_the_focus_back(cx: &mut 
 }
 
 #[gpui_kit::test]
-async fn tab_stays_inside_the_dialog(cx: &mut TestAppContext) {
+async fn tab_and_shift_tab_stay_inside_the_dialog(cx: &mut TestAppContext) {
     let places = Places::new().with_last_place();
     let win = launcher(cx, &places).await;
     press(cx, &win, "ctrl-n");
-    for _ in 0..8 {
-        press(cx, &win, "tab");
+    for key in ["tab"; 8].into_iter().chain(["shift-tab"; 8]) {
+        press(cx, &win, key);
         let inside = with(cx, &win, |window, cx| {
             let main = win.view.read(cx);
             let dialog = main.new_project_dialog().unwrap();
@@ -501,7 +502,7 @@ async fn tab_stays_inside_the_dialog(cx: &mut TestAppContext) {
             .iter()
             .any(|focus| focus.is_focused(window))
         });
-        assert!(inside);
+        assert!(inside, "{key}");
     }
 }
 
@@ -759,4 +760,260 @@ async fn ctrl_n_and_ctrl_o_do_nothing_while_a_dialog_is_open(cx: &mut TestAppCon
         main.new_project_dialog().unwrap().location.clone()
     });
     assert_eq!(location, None);
+}
+
+/// The text of the project's first scene, as it is in memory.
+fn first_scene_text(cx: &mut TestAppContext, win: &Win) -> String {
+    win.view.read_with(cx, |main, cx| {
+        let session = main.session().read(cx);
+        let doc = session.store().ids()[0];
+        session.store().get(doc).unwrap().doc.blocks[0]
+            .text()
+            .to_owned()
+    })
+}
+
+fn names_and_bytes(root: &Path) -> Vec<(String, Option<Vec<u8>>)> {
+    listing(root)
+        .into_iter()
+        .map(|(name, (bytes, _))| (name, bytes))
+        .collect()
+}
+
+fn dialog_open(cx: &mut TestAppContext, win: &Win) -> bool {
+    win.view
+        .read_with(cx, |main, _| main.new_project_dialog().is_some())
+}
+
+#[gpui_kit::test]
+async fn inside_a_project_a_save_that_fails_makes_no_new_project(cx: &mut TestAppContext) {
+    let places = Places::new().with_last_place();
+    let current = plain_project(places.parent.path(), "Current", "Current");
+    let (session, _) = WorkspaceSession::open_project(&current).unwrap();
+    let win = open_with(cx, session, Some(&places)).await;
+    input(cx, &win, "Kept ");
+    let scene = current.join("manuscript/Chapter/a.md");
+    let Some(_refusing) = refuse_writes(&scene) else {
+        return;
+    };
+    let before = names_and_bytes(places.parent.path());
+    press(cx, &win, "ctrl-n");
+    input(cx, &win, "New One");
+    press(cx, &win, "enter");
+    assert_eq!(names_and_bytes(places.parent.path()), before);
+    assert!(!places.parent.path().join("New One").exists());
+    // The dialog stays with what was typed; the project stays open with
+    // its text.
+    let typed = win.view.read_with(cx, |main, cx| {
+        main.new_project_dialog()
+            .map(|dialog| dialog.name.read(cx).value().to_string())
+    });
+    assert_eq!(typed.as_deref(), Some("New One"));
+    assert_eq!(project_folder(cx, &win).as_deref(), Some(current.as_path()));
+    assert_eq!(first_scene_text(cx, &win), "Kept Words.");
+}
+
+#[gpui_kit::test]
+async fn inside_a_project_a_damaged_or_already_open_project_leaves_it_open(
+    cx: &mut TestAppContext,
+) {
+    let places = Places::new();
+    let current = plain_project(places.parent.path(), "Current", "Current");
+    let damaged = places.parent.path().join("Damaged");
+    std::fs::create_dir_all(damaged.join(".story")).unwrap();
+    std::fs::write(damaged.join(".story/manifest.yaml"), "title: [unclosed\n").unwrap();
+    let busy = plain_project(places.parent.path(), "Busy", "Busy");
+    let _held = WorkspaceSession::open_project(&busy).unwrap();
+    let (session, _) = WorkspaceSession::open_project(&current).unwrap();
+    let win = open_with(cx, session, Some(&places)).await;
+    input(cx, &win, "Kept ");
+    for other in [&damaged, &busy] {
+        let other_before = names_and_bytes(other);
+        with(cx, &win, |window, cx| {
+            win.view.update(cx, |main, cx| {
+                main.open_chosen(other.to_path_buf(), window, cx)
+            });
+        });
+        assert!(label(cx, &win, "dialog-title").is_some(), "{other:?}");
+        assert_eq!(project_folder(cx, &win).as_deref(), Some(current.as_path()));
+        assert!(matches!(
+            estel_io::project::open(&current),
+            Err(estel_io::project::OpenError::AlreadyOpen { .. })
+        ));
+        assert_eq!(first_scene_text(cx, &win), "Kept Words.");
+        assert_eq!(names_and_bytes(other), other_before, "{other:?}");
+        click(cx, &win, "dialog-cancel");
+        assert_eq!(project_folder(cx, &win).as_deref(), Some(current.as_path()));
+    }
+}
+
+#[gpui_kit::test]
+async fn esc_from_the_dialog_inside_a_project_gives_the_caret_back(cx: &mut TestAppContext) {
+    let places = Places::new().with_last_place();
+    let current = plain_project(places.parent.path(), "Current", "Current");
+    let (session, _) = WorkspaceSession::open_project(&current).unwrap();
+    let win = open_with(cx, session, Some(&places)).await;
+    press(cx, &win, "ctrl-n");
+    assert!(dialog_open(cx, &win));
+    press(cx, &win, "escape");
+    assert!(!dialog_open(cx, &win));
+    input(cx, &win, "Z");
+    assert_eq!(first_scene_text(cx, &win), "ZWords.");
+}
+
+#[gpui_kit::test]
+async fn ctrl_n_and_ctrl_o_do_nothing_while_a_menu_a_name_field_or_the_picker_is_open(
+    cx: &mut TestAppContext,
+) {
+    let places = Places::new().with_last_place();
+    let current = plain_project(places.parent.path(), "Current", "Current");
+    let (session, _) = WorkspaceSession::open_project(&current).unwrap();
+    let win = open_with(cx, session, Some(&places)).await;
+    let neither = |cx: &mut TestAppContext, what: &str| {
+        press(cx, &win, "ctrl-n");
+        assert!(!dialog_open(cx, &win), "{what}");
+        press(cx, &win, "ctrl-o");
+        assert!(!cx.did_prompt_for_paths(), "{what}");
+        assert_eq!(project_folder(cx, &win).as_deref(), Some(current.as_path()));
+    };
+    // A menu.
+    click(cx, &win, "dock-plus");
+    assert!(
+        win.view
+            .read_with(cx, |main, _| main.overlays.menu.is_some())
+    );
+    neither(cx, "menu");
+    press(cx, &win, "escape");
+    // The tree's name field.
+    click(cx, &win, "dock-plus");
+    click(cx, &win, ("menu-row", 0usize));
+    assert!(win.view.read_with(cx, |main, _| main.naming().is_some()));
+    neither(cx, "name field");
+    press(cx, &win, "escape");
+    assert!(win.view.read_with(cx, |main, _| main.naming().is_none()));
+    // The day-label picker.
+    let scene = win.view.read_with(cx, |main, cx| {
+        main.session().read(cx).outline().scenes()[0].clone()
+    });
+    click(
+        cx,
+        &win,
+        estel_ui::tree::row_id(&estel_workspace::outline::Scope::Scene(scene)),
+    );
+    click(cx, &win, "chronology-pill");
+    assert!(win.view.read_with(cx, |main, _| main.picker.is_some()));
+    neither(cx, "picker");
+    press(cx, &win, "escape");
+}
+
+#[gpui_kit::test]
+async fn only_a_reading_order_with_no_scene_shows_the_empty_page(cx: &mut TestAppContext) {
+    // Listed scenes that cannot be read: the pages show, not the empty page.
+    let places = Places::new();
+    let unreadable = plain_project(places.parent.path(), "Unreadable", "Unreadable");
+    std::fs::write(
+        unreadable.join("manuscript/Chapter/a.md"),
+        [0xff, 0xfe, 0x00, 0xc3],
+    )
+    .unwrap();
+    let (session, _) = WorkspaceSession::open_project(&unreadable).unwrap();
+    assert!(session.store().ids().is_empty(), "the scene was not read");
+    let win = open_with(cx, session, Some(&places)).await;
+    assert!(!shows(cx, &win, "empty-project"));
+    assert!(!shows(cx, &win, "no-scenes"));
+    // A project whose reading order is empty: the empty page.
+    let root = estel_io::scaffold::create_project(places.parent.path(), "Fresh", "Fresh").unwrap();
+    let (session, _) = WorkspaceSession::open_project(&root).unwrap();
+    let win = open_with(cx, session, Some(&places)).await;
+    assert!(shows(cx, &win, "empty-project"));
+}
+
+#[gpui_kit::test]
+async fn a_click_on_create_that_cannot_create_leaves_the_name_field_its_focus(
+    cx: &mut TestAppContext,
+) {
+    let places = Places::new().with_last_place();
+    let win = launcher(cx, &places).await;
+    press(cx, &win, "ctrl-n");
+    click(cx, &win, "new-project-create");
+    let name_focused = |cx: &mut TestAppContext| {
+        focused(cx, &win, |main, cx| {
+            use gpui_kit::Focusable;
+            main.new_project_dialog().unwrap().name.focus_handle(cx)
+        })
+    };
+    assert!(name_focused(cx));
+    assert!(!shows(cx, &win, "focus-ring"));
+    input(cx, &win, "Typed");
+    let typed = win.view.read_with(cx, |main, cx| {
+        main.new_project_dialog()
+            .map(|dialog| dialog.name.read(cx).value().to_string())
+    });
+    assert_eq!(typed.as_deref(), Some("Typed"));
+}
+
+/// Whether a ring is drawn round `row`, in the theme's focus colour.
+fn ring_round(cx: &mut TestAppContext, win: &Win, row: &'static str) -> bool {
+    cx.update(|cx| *cx.global::<SeenRing>().0.borrow_mut() = None);
+    let found = with(cx, win, |window, _| {
+        let ring = window.try_find("focus-ring")?.bounds();
+        Some(ring == window.find(row).bounds())
+    });
+    let seen = cx.update(|cx| *cx.global::<SeenRing>().0.borrow());
+    found == Some(true) && seen == Some(colour(Token::AccentPrimary))
+}
+
+#[gpui_kit::test]
+async fn the_rows_show_the_focus_ring_after_a_key_and_not_after_a_click(cx: &mut TestAppContext) {
+    let places = Places::new().with_last_place();
+    let win = launcher(cx, &places).await;
+    cx.update(|cx| cx.set_global(SeenRing::default()));
+    // At rest the first row has the focus, with no ring.
+    assert!(!shows(cx, &win, "focus-ring"));
+    press(cx, &win, "tab");
+    assert!(ring_round(cx, &win, "launcher-open-folder"));
+    press(cx, &win, "shift-tab");
+    assert!(ring_round(cx, &win, "launcher-new-project"));
+    // A click: the row has the focus, the ring is gone.
+    click(cx, &win, "launcher-open-folder");
+    cx.simulate_path_prompt_response(|_| None);
+    cx.run_until_parked();
+    assert!(focused(cx, &win, |main, _| main
+        .launcher_focus()
+        .open_folder
+        .clone()));
+    assert!(!shows(cx, &win, "focus-ring"));
+    // A dialog opened from a row by the keyboard gives it back with the ring.
+    press(cx, &win, "shift-tab");
+    press(cx, &win, "enter");
+    assert!(dialog_open(cx, &win));
+    press(cx, &win, "escape");
+    assert!(focused(cx, &win, |main, _| main
+        .launcher_focus()
+        .new_project
+        .clone()));
+    assert!(ring_round(cx, &win, "launcher-new-project"));
+
+    // The empty page's `+ New Scene` row.
+    press(cx, &win, "enter");
+    input(cx, &win, "Fresh");
+    press(cx, &win, "enter");
+    assert!(shows(cx, &win, "empty-project"));
+    click(cx, &win, "empty-project-title");
+    assert!(!shows(cx, &win, "focus-ring"));
+    with(cx, &win, |window, cx| {
+        let focus = win.view.read(cx).panes.empty_focus.clone();
+        window.focus(&focus, cx);
+    });
+    assert!(!shows(cx, &win, "focus-ring"), "focus set by the program");
+    press(cx, &win, "tab");
+    let stops = 8;
+    for _ in 0..stops {
+        if focused(cx, &win, |main, _| main.panes.empty_focus.clone()) {
+            break;
+        }
+        press(cx, &win, "tab");
+    }
+    assert!(focused(cx, &win, |main, _| main.panes.empty_focus.clone()));
+    assert!(ring_round(cx, &win, "empty-project-new-scene"));
 }
