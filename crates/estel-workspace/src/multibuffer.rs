@@ -2,12 +2,20 @@
 //! need to be ready for what is on screen.
 
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::document_store::DocId;
 use crate::height_map::HeightMap;
 
 /// How far above and below the window scenes are made ready, in pixels.
 pub const OVERSCAN_PX: f64 = 700.0;
+
+/// A number no earlier call gave, in this run of the program: what a
+/// changed page or text is known by.
+pub fn next_revision() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
 
 /// One scene on the page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +34,8 @@ pub struct MultibufferState {
     /// Empty space above the first scene and below the last one.
     padding_top: f64,
     padding_bottom: f64,
+    /// Changes whenever a scene's place or height may have changed.
+    revision: u64,
 }
 
 impl MultibufferState {
@@ -50,7 +60,14 @@ impl MultibufferState {
             viewport_height: 0.0,
             padding_top: 0.0,
             padding_bottom: 0.0,
+            revision: next_revision(),
         }
+    }
+
+    /// Changes whenever a scene's place or height may have changed; scrolling
+    /// leaves it as it is.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Puts empty space above the first scene and below the last one. Scene
@@ -59,6 +76,7 @@ impl MultibufferState {
     pub fn set_padding(&mut self, top: f64, bottom: f64) {
         self.padding_top = top.max(0.0);
         self.padding_bottom = bottom.max(0.0);
+        self.revision = next_revision();
         self.scroll_top = self.clamp(self.scroll_top);
     }
 
@@ -75,6 +93,7 @@ impl MultibufferState {
             "one estimate for every scene"
         );
         self.heights = heights;
+        self.revision = next_revision();
         for slot in &mut self.slots {
             slot.measured = false;
         }
@@ -196,8 +215,11 @@ impl MultibufferState {
             .slot_at((self.scroll_top - self.padding_top).max(0.0));
         let before = self.heights.height(slot);
         self.heights.set_height(slot, height);
-        self.slots[slot].measured = true;
         let change = self.heights.height(slot) - before;
+        if change != 0.0 || !self.slots[slot].measured {
+            self.revision = next_revision();
+        }
+        self.slots[slot].measured = true;
         if first_visible.is_some_and(|first| slot < first) {
             self.scroll_top = self.clamp(self.scroll_top + change);
         } else {
@@ -224,6 +246,26 @@ mod tests {
             })
             .collect();
         MultibufferState::new(ids.into_iter().map(|id| (id, 500.0)))
+    }
+
+    #[test]
+    fn the_revision_changes_with_a_height_and_never_with_a_scroll() {
+        let mut page = page();
+        let first = page.revision();
+        page.set_viewport(700.0, 400.0);
+        page.scroll_by(120.0);
+        page.scroll_to(30.0);
+        assert_eq!(page.revision(), first);
+        page.set_measured_height(2, 640.0);
+        let measured = page.revision();
+        assert_ne!(measured, first);
+        // The same height measured again changes nothing.
+        page.set_measured_height(2, 640.0);
+        assert_eq!(page.revision(), measured);
+        page.set_padding(40.0, 300.0);
+        assert_ne!(page.revision(), measured);
+        // Another page never shares a revision.
+        assert_ne!(MultibufferState::new([]).revision(), first);
     }
 
     #[test]

@@ -8,7 +8,6 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use estel_core::marker::markers_in;
@@ -134,6 +133,10 @@ pub fn marker_shares(doc: &estel_core::SceneDoc) -> Vec<(f32, usize)> {
     shares
 }
 
+/// What the marks were made from: the page's and the text's revisions,
+/// the outline's stamp and the rail's height.
+type MarksKey = (u64, u64, u64, u32);
+
 /// The markers of one scene, as [`marker_shares`] gives them.
 type Shares = Rc<Vec<(f32, usize)>>;
 
@@ -142,7 +145,7 @@ type Shares = Rc<Vec<(f32, usize)>>;
 #[derive(Default)]
 pub struct TimelineCache {
     docs: HashMap<DocId, (u64, Shares)>,
-    made: Option<(u64, Rc<Marks>)>,
+    made: Option<(MarksKey, Rc<Marks>)>,
 }
 
 impl TimelineCache {
@@ -150,19 +153,13 @@ impl TimelineCache {
     pub fn marks(&mut self, page: &ProseView, session: &WorkspaceSession, rail: f32) -> Rc<Marks> {
         let state = page.page();
         let store = session.store();
-        let mut hasher = std::hash::DefaultHasher::new();
-        state.slots().len().hash(&mut hasher);
-        state.total_height().to_bits().hash(&mut hasher);
-        rail.to_bits().hash(&mut hasher);
-        session.outline_stamp().hash(&mut hasher);
-        for slot in state.slots() {
-            slot.doc.hash(&mut hasher);
-            store
-                .get(slot.doc)
-                .map_or(0, |open| open.version)
-                .hash(&mut hasher);
-        }
-        let key = hasher.finish();
+        // Known by revisions: nothing walks the scenes while none changed.
+        let key = (
+            state.revision(),
+            session.text_revision(),
+            session.outline_stamp(),
+            rail.to_bits(),
+        );
         if let Some((made, marks)) = &self.made
             && *made == key
         {

@@ -97,6 +97,11 @@ pub struct WorkspaceSession {
     folds: Vec<String>,
     /// The reading order as last written, for a session with a project.
     manifest: Option<estel_io::manifest::Manifest>,
+    /// Changes whenever the text of a scene changes.
+    text_revision: u64,
+    /// The words of the reading order's open scenes, with the outline stamp
+    /// it was counted for, kept up to date by each edit's count.
+    manuscript_total: std::cell::Cell<Option<(u64, usize)>>,
 }
 
 mod creation;
@@ -203,6 +208,8 @@ impl WorkspaceSession {
                 keep_session_file,
                 folds: restored.collapsed.clone(),
                 restored,
+                text_revision: crate::next_revision(),
+                manuscript_total: Default::default(),
             },
             skipped,
         ))
@@ -339,13 +346,46 @@ impl WorkspaceSession {
         Some(self.store.get(*self.scene_docs.get(id)?)?.words)
     }
 
-    /// The words of every scene of the reading order that is open.
+    /// The words of every scene of the reading order that is open. Counted
+    /// once for each outline, then kept by each edit.
     pub fn manuscript_words(&self) -> usize {
-        self.outline
+        if let Some((stamp, total)) = self.manuscript_total.get()
+            && stamp == self.outline_stamp
+        {
+            return total;
+        }
+        let total = self
+            .outline
             .scenes()
             .iter()
             .filter_map(|id| self.scene_words(id))
-            .sum()
+            .sum();
+        self.manuscript_total.set(Some((self.outline_stamp, total)));
+        total
+    }
+
+    /// Changes whenever the text of a scene changes.
+    pub fn text_revision(&self) -> u64 {
+        self.text_revision
+    }
+
+    /// An edit of `doc` took its count from `before` words to what it holds
+    /// now: the kept total follows, if `doc` is in it.
+    fn follow_words(&mut self, doc: DocId, before: usize) {
+        self.text_revision = crate::next_revision();
+        let Some(open) = self.store.get(doc) else {
+            return;
+        };
+        let counted = open.scene_id.as_deref().is_some_and(|id| {
+            self.scene_docs.get(id) == Some(&doc) && self.outline.scene_number(id).is_some()
+        });
+        if let Some((stamp, total)) = self.manuscript_total.get()
+            && stamp == self.outline_stamp
+            && counted
+        {
+            self.manuscript_total
+                .set(Some((stamp, (total + open.words).saturating_sub(before))));
+        }
     }
 
     /// The words of every scene inside the container `id`.
@@ -694,7 +734,9 @@ impl WorkspaceSession {
             .apply(&mut open.doc.blocks)
             .map_err(|_| EditError::Stale)?;
         open.version += 1;
+        let before = open.words;
         count_change(open, &edit.change, false);
+        self.follow_words(doc, before);
         let after = DocSelection {
             doc,
             anchor: edit.anchor,
@@ -811,9 +853,11 @@ impl WorkspaceSession {
             return false;
         }
         open.version += 1;
+        let before = open.words;
         for operation in operations {
             count_change(open, operation, backwards);
         }
+        self.follow_words(doc, before);
         for (index, operation) in operations.iter().enumerate() {
             // Told as a change that was applied.
             let change = if backwards {

@@ -22,7 +22,7 @@ pub use history::{
     DocSelection, EditHistory, EditTransaction, GROUP_WINDOW, HistoryLimits, Intent, Status, Step,
     typed_space_after_word,
 };
-pub use multibuffer::{MultibufferState, OVERSCAN_PX, SceneSlot};
+pub use multibuffer::{MultibufferState, OVERSCAN_PX, SceneSlot, next_revision};
 pub use workspace_session::{
     ChangeKind, CreateError, Created, EditError, PageState, Preview, SessionEvent, Stamp,
     WorkspaceSession, estimate_scene_height, offset_in_scene, place_in_scene,
