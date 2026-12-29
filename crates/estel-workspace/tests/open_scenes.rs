@@ -233,4 +233,16 @@ fn the_walks_mark_of_one_file_lets_no_other_path_skip_the_link_check() {
         estel_workspace::DocumentStore::read_scene(Some(root), &linked, walked).is_err(),
         "a path below a link is refused whatever mark comes with it"
     );
+    // Nor in another letter case, through `..`, or from the project folder.
+    for other in [
+        root.join("manuscript/Chapter/INNER/listed.md"),
+        root.join("manuscript/Chapter/inner/../inner/listed.md"),
+        std::path::PathBuf::from("manuscript/Chapter/inner/listed.md"),
+    ] {
+        assert!(
+            estel_workspace::DocumentStore::read_scene(Some(root), &other, walked).is_err(),
+            "{}",
+            other.display()
+        );
+    }
 }
