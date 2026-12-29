@@ -104,6 +104,8 @@ icons! {
     // Status and warnings
     "warning-circle" => WARNING_CIRCLE,
     "check-circle" => CHECK_CIRCLE,
+    // The window that offers unsaved text back.
+    "lifebuoy" => LIFEBUOY,
     // Milestones and progressions
     "push-pin-simple" => PUSH_PIN_SIMPLE + duotone,
     "diamonds-four" => DIAMONDS_FOUR,
@@ -205,6 +207,7 @@ mod tests {
         "code",
         "warning-circle",
         "check-circle",
+        "lifebuoy",
         "push-pin-simple",
         "diamonds-four",
         "user",
