@@ -193,9 +193,37 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(picker) = self.picker.take() else {
+        let Some((picker, give_back)) = self.settle_chronology(commit, cx) else {
             return;
         };
+        if refocus {
+            match give_back {
+                Some(focus) => window.focus(&focus, cx),
+                None => {
+                    let focus = picker.page.read(cx).focus_handle().clone();
+                    window.focus(&focus, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Closes the picker without moving the focus, as a closing tab, window
+    /// or program does: what the field holds is written.
+    pub(crate) fn commit_chronology(&mut self, cx: &mut Context<Self>) {
+        if self.settle_chronology(true, cx).is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Takes the picker away, writing its label with `commit`; gives back
+    /// the picker and where the focus was before it opened.
+    fn settle_chronology(
+        &mut self,
+        commit: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<(Picker, Option<gpui_kit::FocusHandle>)> {
+        let picker = self.picker.take()?;
         let give_back = self.overlays.controller.close_transient(picker.transient);
         if commit {
             let rows = picker.shown(cx);
@@ -213,16 +241,7 @@ impl MainWindow {
                 }
             }
         }
-        if refocus {
-            match give_back {
-                Some(focus) => window.focus(&focus, cx),
-                None => {
-                    let focus = picker.page.read(cx).focus_handle().clone();
-                    window.focus(&focus, cx);
-                }
-            }
-        }
-        cx.notify();
+        Some((picker, give_back))
     }
 
     fn step_chronology(&mut self, back: bool, cx: &mut Context<Self>) {

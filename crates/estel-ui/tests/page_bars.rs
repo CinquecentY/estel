@@ -480,6 +480,47 @@ async fn the_day_label_is_written_by_enter_and_esc_puts_it_back(cx: &mut TestApp
     );
 }
 
+const DAWN: &str =
+    "---\nid: s1\ntitle: Inside the Vault\nchronology: Day 15 — Dawn\n---\n\nOne two three.\n";
+
+/// Opens the picker on the first scene and types a new label into it.
+async fn typed_label(cx: &mut TestAppContext) -> (Win, std::path::PathBuf) {
+    let win = open(cx, SCENE_TAB).await;
+    focus_page(cx, &win);
+    let file = win.folder.path().join("manuscript/One/a.md");
+    with(cx, &win, |window, cx| window.click("chronology-pill", cx));
+    press(cx, &win, "backspace");
+    type_text(cx, &win, "Day 15 — Dawn");
+    assert!(rect_of(cx, &win, "chronology-picker").is_some());
+    (win, file)
+}
+
+#[gpui_kit::test]
+async fn closing_the_tab_writes_the_label_typed_into_the_picker(cx: &mut TestAppContext) {
+    let (win, file) = typed_label(cx).await;
+    press(cx, &win, "ctrl-w");
+    assert!(rect_of(cx, &win, "chronology-picker").is_none());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), DAWN);
+}
+
+#[gpui_kit::test]
+async fn closing_the_window_writes_the_label_typed_into_the_picker(cx: &mut TestAppContext) {
+    let (win, file) = typed_label(cx).await;
+    assert!(VisualTestContext::from_window(win.handle, cx).simulate_close());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), DAWN);
+}
+
+#[gpui_kit::test]
+async fn a_click_on_the_page_writes_the_label_typed_into_the_picker(cx: &mut TestAppContext) {
+    let (win, file) = typed_label(cx).await;
+    cx.update_window(win.handle, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    with(cx, &win, |window, cx| window.click("prose-editor", cx));
+    assert!(rect_of(cx, &win, "chronology-picker").is_none());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), DAWN);
+}
+
 #[gpui_kit::test]
 async fn the_picker_lists_nearby_labels_and_arrows_pick_one(cx: &mut TestAppContext) {
     let win = open(cx, MANUSCRIPT_TAB).await;

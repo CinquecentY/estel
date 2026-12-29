@@ -259,6 +259,8 @@ impl MainWindow {
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut Workspace) -> R,
     ) -> R {
+        // An open picker writes its label before its tab can go.
+        self.commit_chronology(cx);
         let result = change(&mut self.panes.workspace);
         self.sync_pages(window, cx);
         if then == Then::FocusPage {
