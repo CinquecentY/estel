@@ -88,20 +88,29 @@ pub fn set_label(file: &str, label: Option<&str>) -> Result<Option<String>, Chro
     let new_text = match block {
         None => match &label {
             None => return Ok(None),
-            Some(label) => format!("{bom}---\n{}\n---\n\n{text}", line_of(label)),
+            Some(label) => {
+                // The new block takes the line ends the file already uses.
+                let eol = lines.first().map_or("\n", |line| end_of(line));
+                format!("{bom}---{eol}{}{eol}---{eol}{eol}{text}", line_of(label))
+            }
         },
         Some(close) => {
             let eol = end_of(lines[0]);
             let mut inner: Vec<String> = lines[1..close].iter().map(|s| (*s).to_owned()).collect();
             // The entry: its key line and the lines that go on its value.
-            let start = inner.iter().position(|line| is_key_line(line));
+            let start = inner.iter().position(|line| key_line(line, KEY));
             let mut at = start.unwrap_or(inner.len());
             if let Some(start) = start {
-                let mut end = start + 1;
-                while end < inner.len() && continues(&inner[end..]) {
-                    end += 1;
-                }
-                inner.drain(start..end);
+                let end = entry_end(&inner, start);
+                // A block scalar holds every indented line as text; any other
+                // value has comment lines among its lines, and they stay.
+                let scalar = block_scalar(&inner[start]);
+                let kept: Vec<String> = inner[start + 1..end]
+                    .iter()
+                    .filter(|line| !scalar && is_comment(line))
+                    .cloned()
+                    .collect();
+                inner.splice(start..end, kept);
                 at = start;
             } else {
                 at = place_for_new(&inner).unwrap_or(at);
@@ -170,18 +179,55 @@ fn check(old: &str, new: &str, label: Option<&str>) -> Result<String, Chronology
     Ok(new.to_owned())
 }
 
-/// Whether `line` starts the entry of the key, at the left edge.
-fn is_key_line(line: &str) -> bool {
-    line.strip_prefix(KEY)
-        .is_some_and(|rest| rest.starts_with(':'))
+/// Whether `line` starts the entry of `key` at the left edge, written plain,
+/// in single or double quotes, with or without blanks before its colon.
+fn key_line(line: &str, key: &str) -> bool {
+    let forms = [key.to_owned(), format!("\"{key}\""), format!("'{key}'")];
+    forms.iter().any(|form| {
+        line.strip_prefix(form.as_str())
+            .is_some_and(|rest| rest.trim_start_matches([' ', '\t']).starts_with(':'))
+    })
+}
+
+/// Whether `line` is a comment and nothing else.
+fn is_comment(line: &str) -> bool {
+    line.trim_start().starts_with('#')
+}
+
+/// Whether the entry on `line` has a block scalar (`|` or `>`) as its value.
+fn block_scalar(line: &str) -> bool {
+    let value = line
+        .split_once(':')
+        .map_or("", |(_, value)| value)
+        .trim_start();
+    value.starts_with(['|', '>'])
+}
+
+/// Where the entry starting at `start` ends: past the lines that go on its
+/// value, and past comment lines that stand between such lines.
+fn entry_end(inner: &[String], start: usize) -> usize {
+    let scalar = block_scalar(&inner[start]);
+    let mut end = start + 1;
+    let mut probe = end;
+    while probe < inner.len() {
+        if continues(&inner[probe..], scalar) {
+            probe += 1;
+            end = probe;
+        } else if !scalar && is_comment(&inner[probe]) {
+            probe += 1;
+        } else {
+            break;
+        }
+    }
+    end
 }
 
 /// Whether the first of `lines` goes on the value of the entry above it: it
-/// is indented, an item of a list at the left edge, or blank with such a
-/// line after it.
-fn continues(lines: &[String]) -> bool {
+/// is indented (and, outside a block scalar, no comment), an item of a list
+/// at the left edge, or blank with such a line after it.
+fn continues(lines: &[String], scalar: bool) -> bool {
     let goes_on = |line: &str| {
-        line.starts_with([' ', '\t']) && !line.trim().is_empty()
+        line.starts_with([' ', '\t']) && !line.trim().is_empty() && (scalar || !is_comment(line))
             || line == "-\n"
             || line == "-\r\n"
             || line.starts_with("- ")
@@ -204,15 +250,8 @@ fn continues(lines: &[String]) -> bool {
 /// for the end of the block.
 fn place_for_new(inner: &[String]) -> Option<usize> {
     let after = |key: &str| {
-        let start = inner.iter().position(|line| {
-            line.strip_prefix(key)
-                .is_some_and(|rest| rest.starts_with(':'))
-        })?;
-        let mut end = start + 1;
-        while end < inner.len() && continues(&inner[end..]) {
-            end += 1;
-        }
-        Some(end)
+        let start = inner.iter().position(|line| key_line(line, key))?;
+        Some(entry_end(inner, start))
     };
     after("title").or_else(|| after("id"))
 }

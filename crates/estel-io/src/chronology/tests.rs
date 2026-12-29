@@ -25,32 +25,6 @@ fn raw_body(file: &str) -> &str {
     text
 }
 
-/// The lines of the front matter other than the label's entry.
-fn other_lines(file: &str) -> Vec<String> {
-    let text = file.trim_start_matches('\u{feff}');
-    let mut out = Vec::new();
-    let mut lines = text.split_inclusive('\n');
-    if !lines.next().is_some_and(is_fence) {
-        return out;
-    }
-    let mut skipping = false;
-    for line in lines {
-        if is_fence(line) {
-            break;
-        }
-        if line.starts_with("chronology:") {
-            skipping = true;
-            continue;
-        }
-        if skipping && (line.starts_with([' ', '\t', '-']) || line.trim().is_empty()) {
-            continue;
-        }
-        skipping = false;
-        out.push(line.to_owned());
-    }
-    out
-}
-
 const TYPED: &[&str] = &[
     "Day 14",
     "Day 14 — Dusk",
@@ -148,11 +122,6 @@ fn the_body_and_every_other_line_keep_their_bytes() {
                 body.strip_prefix('\n').unwrap()
             };
             assert_eq!(body, raw_body(file), "{file:?} {label:?}");
-            assert_eq!(
-                other_lines(&written),
-                other_lines(file),
-                "{file:?} {label:?}"
-            );
             if file.starts_with('\u{feff}') {
                 assert!(written.starts_with('\u{feff}'));
             }
@@ -164,8 +133,80 @@ fn the_body_and_every_other_line_keep_their_bytes() {
 fn a_file_without_front_matter_gets_a_block_above_its_untouched_body() {
     let file = "Just prose.\r\n";
     let written = set_label(file, Some("Day 1")).unwrap().unwrap();
-    assert_eq!(written, "---\nchronology: Day 1\n---\n\nJust prose.\r\n");
+    // The block takes the file's own line ends.
+    assert_eq!(
+        written,
+        "---\r\nchronology: Day 1\r\n---\r\n\r\nJust prose.\r\n"
+    );
     assert_eq!(set_label(file, None).unwrap(), None);
+    let plain = "Just prose.\n";
+    assert_eq!(
+        set_label(plain, Some("Day 1")).unwrap().unwrap(),
+        "---\nchronology: Day 1\n---\n\nJust prose.\n"
+    );
+}
+
+/// Each file with the label set (or taken away) gives exactly this text.
+#[test]
+fn each_shape_gives_exactly_the_expected_text() {
+    let cases: &[(&str, Option<&str>, &str)] = &[
+        // A comment under the label stays where it is.
+        (
+            "---\nid: a\nchronology: old\n  # keep me\ntitle: T\n---\n\nB\n",
+            Some("new"),
+            "---\nid: a\nchronology: new\n  # keep me\ntitle: T\n---\n\nB\n",
+        ),
+        (
+            "---\nid: a\nchronology: old\n# keep me too\ntitle: T\n---\n\nB\n",
+            None,
+            "---\nid: a\n# keep me too\ntitle: T\n---\n\nB\n",
+        ),
+        // Comments between the items of a list stay; the items go.
+        (
+            "---\nchronology:\n  - a\n  # note\n  - b\ntitle: T\n---\n\nB\n",
+            Some("Day 2"),
+            "---\nchronology: Day 2\n  # note\ntitle: T\n---\n\nB\n",
+        ),
+        // A folded value is one entry, every indented line of it.
+        (
+            "---\nchronology: >\n  Day 3\n  # part of the text\ntitle: T\n---\n\nB\n",
+            Some("Day 4"),
+            "---\nchronology: Day 4\ntitle: T\n---\n\nB\n",
+        ),
+        // Quoted keys and blanks before the colon are the same key.
+        (
+            "---\n\"chronology\": old\ntitle: T\n---\n\nB\n",
+            Some("new"),
+            "---\nchronology: new\ntitle: T\n---\n\nB\n",
+        ),
+        (
+            "---\n'chronology': old\ntitle: T\n---\n\nB\n",
+            Some("new"),
+            "---\nchronology: new\ntitle: T\n---\n\nB\n",
+        ),
+        (
+            "---\nchronology : old\ntitle: T\n---\n\nB\n",
+            None,
+            "---\ntitle: T\n---\n\nB\n",
+        ),
+        (
+            "---\n'title': T\nid: a\n---\n\nB\n",
+            Some("Day 1"),
+            "---\n'title': T\nchronology: Day 1\nid: a\n---\n\nB\n",
+        ),
+        (
+            "---\r\nid: a\r\ntitle: T\r\n---\r\n\r\nB\r\n",
+            Some("Day 1"),
+            "---\r\nid: a\r\ntitle: T\r\nchronology: Day 1\r\n---\r\n\r\nB\r\n",
+        ),
+    ];
+    for (file, label, expected) in cases {
+        assert_eq!(
+            set_label(file, *label).unwrap().as_deref(),
+            Some(*expected),
+            "{file:?}"
+        );
+    }
 }
 
 #[test]
