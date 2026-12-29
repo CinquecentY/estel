@@ -626,3 +626,259 @@ async fn scene_bars_measure_length_against_the_longest_in_the_container(cx: &mut
     input(cx, &win, "Some words now");
     assert!(bar(cx, "s4").is_some());
 }
+
+fn field_text(cx: &mut TestAppContext, win: &Win) -> Option<String> {
+    win.view.read_with(cx, |main, cx| {
+        main.naming()
+            .map(|naming| naming.field.read(cx).value().to_string())
+    })
+}
+
+fn all_tabs(cx: &mut TestAppContext, win: &Win) -> (Vec<Scope>, Option<Scope>) {
+    win.view.read_with(cx, |main, _| {
+        let tabs = main
+            .panes
+            .workspace
+            .panes()
+            .iter()
+            .flat_map(|pane| pane.tabs().iter().map(|tab| tab.scope.clone()))
+            .collect();
+        let active = main
+            .panes
+            .workspace
+            .active_tab()
+            .map(|tab| tab.scope.clone());
+        (tabs, active)
+    })
+}
+
+#[gpui_kit::test]
+async fn a_bar_follows_typing_done_while_its_container_was_folded(cx: &mut TestAppContext) {
+    let win = open_folder(cx, project()).await;
+    let scale = with(cx, &win, |window, _| window.scale_factor());
+    // s2 has ten words, s3 five.
+    let bar =
+        |cx: &mut TestAppContext, id: &str| win.view.read_with(cx, |main, _| main.tree.bar_of(id));
+    assert_eq!(
+        bar(cx, "s3"),
+        estel_workspace::tree::scene_bar(5, 10, scale)
+    );
+    with(cx, &win, |window, cx| {
+        window.double_click(row_id(&Scope::Scene("s2".into())), cx)
+    });
+    click(cx, &win, estel_ui::tree::caret_id("ch_2"));
+    assert!(
+        !rows(cx, &win)
+            .iter()
+            .any(|row| row.ends_with("Inside the Vault"))
+    );
+    with(cx, &win, |window, cx| {
+        let page = win.view.read(cx).prose().read(cx).focus_handle().clone();
+        window.focus(&page, cx);
+    });
+    press(cx, &win, "ctrl-end");
+    input(cx, &win, &" more".repeat(24));
+    click(cx, &win, estel_ui::tree::caret_id("ch_2"));
+    assert!(
+        rows(cx, &win)
+            .iter()
+            .any(|row| row.ends_with("Inside the Vault"))
+    );
+    assert_eq!(
+        bar(cx, "s3"),
+        estel_workspace::tree::scene_bar(5, 34, scale)
+    );
+}
+
+#[gpui_kit::test]
+async fn the_hairline_belongs_to_the_pinned_row(cx: &mut TestAppContext) {
+    let win = open_folder(cx, empty_project()).await;
+    click(cx, &win, PLUS);
+    choose(cx, &win, "New Chapter");
+    press(cx, &win, "enter");
+    assert_eq!(rows(cx, &win), ["Chapter 1"]);
+    assert!(rect_of(cx, &win, "tree-hairline").is_none());
+    click(cx, &win, PLUS);
+    choose(cx, &win, "New Scene");
+    press(cx, &win, "enter");
+    assert_eq!(rows(cx, &win)[0], "Full Manuscript");
+    assert!(rect_of(cx, &win, "tree-hairline").is_some());
+}
+
+#[gpui_kit::test]
+async fn the_windows_shortcuts_do_nothing_while_a_name_is_open(cx: &mut TestAppContext) {
+    let win = open_folder(cx, project()).await;
+    // Two tabs, so that every tab key would have something to do.
+    with(cx, &win, |window, cx| {
+        window.double_click(row_id(&Scope::Scene("s1".into())), cx)
+    });
+    let before_files = files(&win);
+    let before_tabs = all_tabs(cx, &win);
+    let dock_open = win.view.read_with(cx, |main, _| main.shell().left.open);
+    right_click(cx, &win, row_id(&Scope::Container("ch_3".into())));
+    choose(cx, &win, "New Scene");
+    input(cx, &win, "Kept");
+    for key in [
+        "ctrl-w",
+        "ctrl-tab",
+        "ctrl-shift-tab",
+        "ctrl-pageup",
+        "ctrl-pagedown",
+        "ctrl-1",
+        "ctrl-2",
+        "f6",
+        "shift-f6",
+        "tab",
+        "shift-tab",
+        "ctrl-k b",
+        "ctrl-k m",
+        "ctrl-s",
+    ] {
+        press(cx, &win, key);
+        assert_eq!(field_text(cx, &win).as_deref(), Some("Kept"), "{key}");
+        assert_eq!(all_tabs(cx, &win), before_tabs, "{key}");
+        assert_eq!(files(&win), before_files, "{key}");
+        assert_eq!(
+            win.view.read_with(cx, |main, _| main.shell().left.open),
+            dock_open,
+            "{key}"
+        );
+    }
+    press(cx, &win, "enter");
+    assert!(
+        win.folder
+            .path()
+            .join("manuscript/Vaults/Ash/Kept.md")
+            .is_file()
+    );
+}
+
+#[gpui_kit::test]
+async fn a_click_elsewhere_settles_the_name_and_the_click_wins(cx: &mut TestAppContext) {
+    let win = open_folder(cx, project()).await;
+    right_click(cx, &win, row_id(&Scope::Container("ch_3".into())));
+    choose(cx, &win, "New Scene");
+    input(cx, &win, "Behind");
+    click(cx, &win, row_id(&Scope::Scene("s1".into())));
+    assert!(!naming(cx, &win));
+    let (tabs, active) = all_tabs(cx, &win);
+    assert_eq!(active, Some(Scope::Scene("s1".into())));
+    let made = win.view.read_with(cx, |main, cx| {
+        main.session()
+            .read(cx)
+            .outline()
+            .container("ch_3")
+            .unwrap()
+            .scenes[0]
+            .clone()
+    });
+    assert!(tabs.contains(&Scope::Scene(made)), "{tabs:?}");
+    assert!(tree_focused(cx, &win));
+    // The same for a click on a tab.
+    right_click(cx, &win, row_id(&Scope::Container("ch_3".into())));
+    choose(cx, &win, "New Scene");
+    let first_tab = win
+        .view
+        .read_with(cx, |main, _| main.panes.workspace.panes()[0].tabs()[0].id);
+    with(cx, &win, |window, cx| {
+        window.click(("tab", first_tab.0 as usize), cx)
+    });
+    assert!(!naming(cx, &win));
+    assert_eq!(all_tabs(cx, &win).1, Some(Scope::Manuscript));
+}
+
+#[gpui_kit::test]
+async fn an_item_of_plus_that_cannot_be_made_for_the_selection_is_muted_and_does_nothing(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        ".story/manifest.yaml",
+        "title: Deep
+manuscript:
+  - id: p
+    label: Part
+    folder: manuscript/P
+    children:
+      - id: q
+        label: Part
+        folder: manuscript/P/Q
+        children:
+          - id: r
+            label: Arc
+            folder: manuscript/P/Q/R
+            children:
+              - { id: s1, path: manuscript/P/Q/R/a.md }
+",
+    );
+    write(
+        dir.path(),
+        "manuscript/P/Q/R/a.md",
+        "---\nid: s1\ntitle: One\n---\n\nText.\n",
+    );
+    let win = open_folder(cx, dir).await;
+    focus_row_of(cx, &win, Scope::Container("r".into()));
+    click(cx, &win, PLUS);
+    assert_eq!(
+        menu_rows(cx, &win),
+        ["New Scene", "New Chapter (muted)", "New Arc"]
+    );
+    choose(cx, &win, "New Chapter (muted)");
+    assert!(!naming(cx, &win));
+    // The keys pass over it.
+    press(cx, &win, "escape");
+    click(cx, &win, PLUS);
+    press(cx, &win, "down down enter");
+    assert!(naming(cx, &win));
+    assert_eq!(field_text(cx, &win).as_deref(), Some("New Arc"));
+}
+
+#[gpui_kit::test]
+async fn esc_after_typing_keeps_the_default_and_does_one_step_only(cx: &mut TestAppContext) {
+    let win = open_folder(cx, project()).await;
+    let before_tabs = all_tabs(cx, &win);
+    right_click(cx, &win, row_id(&Scope::Container("arc_2".into())));
+    choose(cx, &win, "New Chapter");
+    input(cx, &win, "Typed Then Dropped");
+    press(cx, &win, "escape");
+    assert!(!naming(cx, &win));
+    assert!(!menu_open(cx, &win));
+    assert!(tree_focused(cx, &win));
+    assert_eq!(all_tabs(cx, &win), before_tabs, "nothing else moved");
+    assert!(
+        win.view
+            .read_with(cx, |main, _| main.tree.filter().is_none())
+    );
+    let m = manifest(&win);
+    let estel_io::manifest::Node::Container(arc) = &m.manuscript[1] else {
+        panic!()
+    };
+    let estel_io::manifest::Node::Container(new) = arc.children.last().unwrap() else {
+        panic!()
+    };
+    assert_eq!(new.title.as_deref(), Some(""));
+    assert!(
+        !win.folder
+            .path()
+            .join("manuscript/Vaults/Typed Then Dropped")
+            .exists()
+    );
+    // A scene: "Untitled Scene", never the typed text.
+    right_click(cx, &win, row_id(&Scope::Container("ch_3".into())));
+    choose(cx, &win, "New Scene");
+    input(cx, &win, "Not This");
+    press(cx, &win, "escape");
+    assert!(
+        win.folder
+            .path()
+            .join("manuscript/Vaults/Ash/Untitled Scene.md")
+            .is_file()
+    );
+    assert!(
+        !win.folder
+            .path()
+            .join("manuscript/Vaults/Ash/Not This.md")
+            .exists()
+    );
+}

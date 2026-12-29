@@ -482,7 +482,9 @@ impl Render for MainWindow {
                 this.save_changes(cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleLeftDock, window, cx| {
-                this.toggle_left_dock(window, cx);
+                if !this.something_floats() {
+                    this.toggle_left_dock(window, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &FocusNextRegion, window, cx| {
                 if !this.something_floats() {

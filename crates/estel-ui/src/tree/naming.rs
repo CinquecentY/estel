@@ -27,6 +27,23 @@ use crate::kit::menu::{Area, MenuEntry, MenuItem, MenuSpec};
 use crate::shown_text as shown;
 use crate::theme::{ActiveTheme, Token};
 
+/// The key context of the name field, in which Tab and Shift+Tab are
+/// taken so that the keys never move the focus out of it, and the page's
+/// chord does nothing.
+const NAME_CONTEXT: &str = "TreeNameField";
+
+gpui_kit::actions!(estel, [StayInNameField]);
+
+/// Binds the keys the name field keeps to itself.
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        gpui_kit::KeyBinding::new("tab", StayInNameField, Some(NAME_CONTEXT)),
+        gpui_kit::KeyBinding::new("shift-tab", StayInNameField, Some(NAME_CONTEXT)),
+        // The page's chord does nothing here, and its second key is no text.
+        gpui_kit::KeyBinding::new("ctrl-k m", StayInNameField, Some(NAME_CONTEXT)),
+    ]);
+}
+
 /// The width of the menus that make new rows, as the design draws them.
 pub const NEW_MENU_WIDTH: f32 = 164.0;
 /// The name field: its height, the space inside it, its border and the
@@ -134,10 +151,17 @@ impl MainWindow {
         ];
         let this = cx.entity().downgrade();
         let mut entries = Vec::new();
+        // A container's menu leaves out what it cannot make there; `+`
+        // shows all three, one it cannot make for the selection as muted.
+        let offered = match &origin {
+            Origin::Row(id) => session.offered(id),
+            Origin::Plus { .. } => Vec::new(),
+        };
         for (kind, icon, label) in kinds {
-            let possible = session.preview(kind, &origin).is_some();
-            // A container's menu leaves out what it cannot make there; `+`
-            // shows all three, one it cannot make there as muted.
+            let possible = match &origin {
+                Origin::Row(_) => offered.contains(&kind),
+                Origin::Plus { .. } => session.placeable(kind, &origin),
+            };
             if !possible && matches!(origin, Origin::Row(_)) {
                 continue;
             }
@@ -313,10 +337,20 @@ impl MainWindow {
             Ok(created) => {
                 self.pages_take_new_scene(cx);
                 match created.doc {
-                    Some(_) => {
+                    // Enter opens the new scene and its page takes the
+                    // focus; when the name was settled by a click elsewhere,
+                    // the click wins and the scene's tab opens behind.
+                    Some(_) if refocus => {
                         let scope = Scope::Scene(created.id.clone());
                         self.tree.model.set_focus(Some(scope.clone()));
                         self.open_scope(scope, Opening::Permanent, window, cx);
+                    }
+                    Some(_) => {
+                        let scope = Scope::Scene(created.id.clone());
+                        let pane = self.panes.workspace.active_pane();
+                        self.change_tabs(crate::panes::Then::Stay, window, cx, |w| {
+                            w.open_behind(pane, scope)
+                        });
                     }
                     None => {
                         self.tree
@@ -393,6 +427,8 @@ impl MainWindow {
         Some(
             div()
                 .id(NAME_FIELD)
+                .key_context(NAME_CONTEXT)
+                .on_action(|_: &StayInNameField, _, _| {})
                 .role(Role::Group)
                 .aria_label(shown::NAME)
                 .relative()
@@ -428,11 +464,15 @@ impl MainWindow {
                             .naming
                             .as_ref()
                             .is_some_and(|naming| naming.field.read(cx).is_composing());
-                        if composing || event.keystroke.key != "escape" {
+                        if composing {
                             return;
                         }
-                        // One step: the naming ends with the default name.
-                        this.end_naming(false, true, window, cx);
+                        match event.keystroke.key.as_str() {
+                            // One step: the naming ends with the default name.
+                            "escape" => this.end_naming(false, true, window, cx),
+                            _ => return,
+                        }
+                        window.prevent_default();
                         cx.stop_propagation();
                     },
                 ))

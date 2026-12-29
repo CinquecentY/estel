@@ -11,21 +11,22 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use estel_assets::icons::{self, Weight};
 use estel_workspace::outline::Scope;
 use estel_workspace::tabs::Opening;
-use estel_workspace::tree::{ManuscriptTree, Moved, Row, scene_bar};
+use estel_workspace::tree::{ManuscriptTree, Moved, Row};
 
+mod bars;
+mod filter;
 mod naming;
-use gpui_kit::base::input::{Input, InputEditorStyle, InputEvent, InputState};
+use gpui_kit::base::input::InputState;
 use gpui_kit::base::{VirtualListScrollHandle, v_virtual_list};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    KeyBinding, MouseButton, ParentElement, Role, ScrollStrategy, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, TestSupportExt, Window, div, px, size, svg,
+    AnyElement, App, Context, Entity, FontWeight, InteractiveElement, IntoElement, KeyBinding,
+    MouseButton, ParentElement, Role, ScrollStrategy, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, TestSupportExt, Window, div, px, size, svg,
 };
-use gpui_kit::{Focusable, Pixels, Size, prelude::FluentBuilder};
+use gpui_kit::{Pixels, Size, prelude::FluentBuilder};
 pub use naming::{NAME_FIELD, NEW_MENU_WIDTH, Naming, first_words};
 
 use crate::MainWindow;
-use crate::kit::ring;
 use crate::panes::Then;
 use crate::shown_text as shown;
 use crate::theme::{ActiveTheme, Token};
@@ -89,6 +90,7 @@ gpui_kit::actions!(
 
 /// Binds the tree's keys.
 pub fn bind_keys(cx: &mut App) {
+    naming::bind_keys(cx);
     let tree = Some(TREE_CONTEXT);
     cx.bind_keys([
         KeyBinding::new("up", TreeUp, tree),
@@ -257,30 +259,6 @@ impl MainWindow {
         }
     }
 
-    /// The word count of the open scene `id`, counted when not yet known.
-    fn words_of(&mut self, id: &str, cx: &App) -> usize {
-        if let Some(words) = self.tree.words.get(id) {
-            return *words;
-        }
-        let words = self.session.read(cx).scene_words(id).unwrap_or(0);
-        self.tree.words.insert(id.to_owned(), words);
-        words
-    }
-
-    /// The bar of each scene in `group`: its length against the longest of
-    /// the group.
-    fn bars_of(&mut self, group: &[String], cx: &App) -> Vec<(String, Option<f32>)> {
-        let counts: Vec<(String, usize)> = group
-            .iter()
-            .map(|id| (id.clone(), self.words_of(id, cx)))
-            .collect();
-        let most = counts.iter().map(|(_, words)| *words).max().unwrap_or(0);
-        counts
-            .into_iter()
-            .map(|(id, words)| (id, scene_bar(words, most, self.tree.scale)))
-            .collect()
-    }
-
     /// What shows as active: the pinned row while the manuscript's tab is
     /// active, and the scene the caret of the active pane is in.
     fn tree_active(&self, cx: &App) -> (bool, Option<String>) {
@@ -302,9 +280,10 @@ impl MainWindow {
         let rows = self.tree_rows(cx);
         self.tree.model.keep_focus(&self.tree.rows, &rows);
         let mut entries = Vec::with_capacity(rows.len() + 2);
-        for index in 0..rows.len() {
+        for (index, row) in rows.iter().enumerate() {
             entries.push(Entry::Row(index));
-            if index == 0 {
+            // The hairline belongs to the pinned row.
+            if index == 0 && row.is_pinned() {
                 entries.push(Entry::Hairline);
             }
         }
@@ -329,27 +308,7 @@ impl MainWindow {
                 size(px(0.0), px(height))
             })
             .collect();
-        let groups: Vec<Vec<String>> = {
-            let session = self.session.read(cx);
-            let outline = match &self.tree.naming {
-                Some(naming) => &naming.preview.outline,
-                None => session.outline(),
-            };
-            rows.iter()
-                .filter_map(|row| match &row.scope {
-                    Scope::Scene(id) => Some(outline.group_of(id).to_vec()),
-                    _ => None,
-                })
-                .collect()
-        };
-        self.tree.bars.clear();
-        for group in groups {
-            for (id, bar) in self.bars_of(&group, cx) {
-                if let Some(bar) = bar {
-                    self.tree.bars.insert(id, bar);
-                }
-            }
-        }
+        self.rebuild_bars(&rows, cx);
         self.tree.scene_rows = rows
             .iter()
             .enumerate()
@@ -374,42 +333,6 @@ impl MainWindow {
     /// the next frame.
     pub(crate) fn tree_changed(&mut self) {
         self.tree.revision = next_revision();
-    }
-
-    /// A scene changed: when its label is no longer the one its row shows,
-    /// or a bar of its container no longer has its height, the rows are
-    /// built again. Typing changes neither on most keys.
-    pub(crate) fn tree_scene_changed(&mut self, doc: estel_workspace::DocId, cx: &App) {
-        let session = self.session.read(cx);
-        let Some(id) = session
-            .store()
-            .get(doc)
-            .and_then(|open| open.scene_id.clone())
-        else {
-            return;
-        };
-        let Some(&at) = self.tree.scene_rows.get(&id) else {
-            return;
-        };
-        let label = session.row_label(&Scope::Scene(id.clone()));
-        if self.tree.naming.is_none()
-            && self.tree.rows.get(at).map(|row| &row.label) != label.as_ref()
-        {
-            self.tree_changed();
-        }
-        let words = session.scene_words(&id).unwrap_or(0);
-        if self.tree.words.get(&id) == Some(&words) {
-            return;
-        }
-        self.tree.words.insert(id.clone(), words);
-        let group = session.outline().group_of(&id).to_vec();
-        let moved = self
-            .bars_of(&group, cx)
-            .into_iter()
-            .any(|(scene, bar)| self.tree.bars.get(&scene).copied() != bar);
-        if moved {
-            self.tree_changed();
-        }
     }
 
     /// Brings the rows up to date before they are drawn: built again when
@@ -647,177 +570,6 @@ impl MainWindow {
     ) {
         let pane = self.panes.workspace.active_pane();
         self.change_tabs(then, window, cx, |w| w.open(pane, scope, opening));
-    }
-
-    /// `/`: opens the filter field under the header, or gives it the focus.
-    fn open_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tree.filter.is_none() {
-            let field =
-                cx.new(|cx| InputState::new(window, cx).placeholder(shown::FILTER_MANUSCRIPT));
-            let watch = cx.subscribe(
-                &field,
-                |this: &mut MainWindow, field, event: &InputEvent, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        let query = field.read(cx).value().to_string();
-                        let session = this.session.read(cx);
-                        this.tree
-                            .model
-                            .set_query(session.outline().items(), &query, |scope| {
-                                session.row_label(scope)
-                            });
-                        this.tree_changed();
-                        this.tree.scroll.scroll_to_item(0, ScrollStrategy::Top);
-                        cx.notify();
-                    }
-                },
-            );
-            self.tree.focus_before_filter = self.tree.model.focus().cloned();
-            self.tree.model.start_filter();
-            self.tree_changed();
-            self.tree.filter = Some(field);
-            self.tree._filter_watch = Some(watch);
-        }
-        if let Some(field) = self.tree.filter.clone() {
-            field.update(cx, |field, cx| field.focus(window, cx));
-        }
-        cx.notify();
-    }
-
-    /// `Esc`: clears the filter, puts the folds back, and gives the tree
-    /// the focus.
-    fn close_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.tree.model.clear_filter();
-        self.tree.filter = None;
-        self.tree._filter_watch = None;
-        self.rebuild_tree(cx);
-        // The focus row goes back to where it was before the filter, when
-        // that row shows.
-        if let Some(before) = self.tree.focus_before_filter.take()
-            && self.tree.rows.iter().any(|row| row.scope == before)
-        {
-            self.tree.model.set_focus(Some(before));
-        }
-        self.tree.ring = true;
-        window.focus(&self.dock_focus, cx);
-        cx.notify();
-    }
-
-    /// Down or Enter in the field: the first matching row takes the focus,
-    /// and the tree the keyboard.
-    fn leave_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let rows = self.tree_rows(cx);
-        let first = rows
-            .iter()
-            .find(|row| !row.is_pinned())
-            .or(rows.first())
-            .map(|row| row.scope.clone());
-        self.tree.model.set_focus(first);
-        self.tree.ring = true;
-        window.focus(&self.dock_focus, cx);
-        cx.notify();
-    }
-
-    /// The filter field, when it is open.
-    fn filter_field(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let field = self.tree.filter.clone()?;
-        let focused = field.focus_handle(cx).is_focused(window);
-        let theme = cx.global::<ActiveTheme>().0;
-        let colour = |token| theme.color(token).rgba();
-        let style = InputEditorStyle {
-            foreground: colour(Token::TextPrimary).into(),
-            muted_foreground: colour(Token::TextMuted).into(),
-            selection: colour(Token::SelectionBg).into(),
-            caret: colour(Token::TextPrimary).into(),
-            ..InputEditorStyle::default()
-        };
-        field.update(cx, |field, _| field.set_editor_style(style));
-        Some(
-            div()
-                .id("tree-filter")
-                .role(Role::Group)
-                .aria_label(shown::FILTER_MANUSCRIPT)
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(FIELD_PADDING))
-                .mt(px(FIELD_TOP))
-                .mx(px(FIELD_SIDE))
-                .h(px(FIELD))
-                .px(px(FIELD_PADDING))
-                .border(px(FIELD_BORDER))
-                .border_color(colour(Token::BorderSubtle))
-                .rounded(px(ROW_RADIUS))
-                .bg(colour(Token::BgApp))
-                .text_size(px(TEXT))
-                .text_color(colour(Token::TextPrimary))
-                .child(
-                    svg()
-                        .path(icons::path("magnifying-glass", Weight::Regular))
-                        .size(px(FIELD_ICON))
-                        .flex_none()
-                        .text_color(colour(Token::TextMuted)),
-                )
-                .child(div().flex_1().min_w_0().child(Input::new(&field)))
-                .relative()
-                .children(
-                    focused
-                        .then(|| {
-                            // The keyboard focus of an input: the ring outside the
-                            // field and a soft band of the accent beyond it.
-                            let out = ring::WIDTH + ring::GAP;
-                            let accent = theme.color(Token::AccentPrimary).rgba();
-                            [
-                                div()
-                                    .id("tree-filter-glow")
-                                    .absolute()
-                                    .top(px(-(FIELD_BORDER + out + GLOW)))
-                                    .left(px(-(FIELD_BORDER + out + GLOW)))
-                                    .right(px(-(FIELD_BORDER + out + GLOW)))
-                                    .bottom(px(-(FIELD_BORDER + out + GLOW)))
-                                    .rounded(px(ROW_RADIUS + out + GLOW))
-                                    .border(px(GLOW))
-                                    .border_color(accent)
-                                    .opacity(GLOW_ALPHA)
-                                    .test_support()
-                                    .into_any_element(),
-                                div()
-                                    .id("tree-filter-ring")
-                                    .absolute()
-                                    .top(px(-(FIELD_BORDER + out)))
-                                    .left(px(-(FIELD_BORDER + out)))
-                                    .right(px(-(FIELD_BORDER + out)))
-                                    .bottom(px(-(FIELD_BORDER + out)))
-                                    .rounded(px(ROW_RADIUS + out))
-                                    .border(px(ring::WIDTH))
-                                    .border_color(accent)
-                                    .test_support()
-                                    .into_any_element(),
-                            ]
-                        })
-                        .into_iter()
-                        .flatten(),
-                )
-                .capture_key_down(cx.listener(
-                    |this, event: &gpui_kit::KeyDownEvent, window, cx| {
-                        let composing = this
-                            .tree
-                            .filter
-                            .as_ref()
-                            .is_some_and(|field| field.read(cx).is_composing());
-                        if composing {
-                            return;
-                        }
-                        match event.keystroke.key.as_str() {
-                            "escape" => this.close_filter(window, cx),
-                            "down" | "enter" => this.leave_filter(window, cx),
-                            _ => return,
-                        }
-                        cx.stop_propagation();
-                    },
-                ))
-                .test_support()
-                .into_any_element(),
-        )
     }
 
     /// The entries of the list in `range`.

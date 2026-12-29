@@ -271,10 +271,12 @@ impl MainWindow {
         cx.notify();
     }
 
-    /// Whether a menu or a dialog is open: the tab and region keys then do
-    /// nothing.
+    /// Whether a menu or a dialog is open, or a new row is being named:
+    /// the window's own shortcuts then do nothing.
     pub(crate) fn something_floats(&self) -> bool {
-        self.overlays.menu.is_some() || self.overlays.controller.floating().is_some()
+        self.overlays.menu.is_some()
+            || self.overlays.controller.floating().is_some()
+            || self.naming().is_some()
     }
 
     /// `Split Pane`.
