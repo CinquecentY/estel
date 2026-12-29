@@ -14,7 +14,7 @@ use estel_workspace::tabs::Opening;
 use gpui_kit::VisualTestContext;
 use gpui_kit::test::TestWindowExt;
 
-use super::caret::{head, key, scroll_top};
+use super::caret::{head, head_row, key, scroll_top};
 use super::page::Page;
 
 const MANIFEST: &str = "title: The Long Road
@@ -251,11 +251,26 @@ fn the_caret_and_the_keys_never_enter_an_opening_and_copying_takes_only_scene_te
         key(&mut page, "down");
     }
     assert_eq!(head(&page), (1, 0, 0), "the first place below the openings");
+    let below = head_row(&page).expect("the caret's row shows").0;
     key(&mut page, "left");
     assert_eq!(
         head(&page).0,
         0,
         "one step back is the end of the scene above"
+    );
+    let (above, height) = head_row(&page).expect("the caret's row shows");
+    // The second arc's and chapter's openings stand between the two places.
+    let between: Vec<String> = page
+        .openings()
+        .into_iter()
+        .filter(|(top, box_height, _)| *top >= above + height && top + box_height <= below)
+        .map(|(_, _, heading)| heading)
+        .collect();
+    assert!(
+        between
+            .iter()
+            .any(|heading| heading == "Chapter 2: The Deep Vault"),
+        "{between:?}"
     );
     key(&mut page, "ctrl-home ctrl-a ctrl-a ctrl-c");
     let copied = clipboard.last().expect("a copy").text;
@@ -324,7 +339,20 @@ fn showing_every_kind_of_page_end_to_end_and_closing_it_writes_nothing() {
         Scope::Manuscript,
     ] {
         show(&mut page, scope.clone());
-        read_down(&mut page);
+        let expected: &[&str] = match &scope {
+            Scope::Scene(_) => &[],
+            Scope::Container(id) if id == "ch_2" => &["Chapter 2: The Deep Vault"],
+            Scope::Container(_) => &["Chapter 2: The Deep Vault", "Chapter 3"],
+            Scope::Manuscript => &[
+                "The Long Road",
+                "Arc I: The Rust Road",
+                "Chapter 1: The Gate",
+                "Arc II: Deep Vaults",
+                "Chapter 2: The Deep Vault",
+                "Chapter 3",
+            ],
+        };
+        assert_eq!(read_down(&mut page).0, expected, "{scope:?}");
         key(&mut page, "ctrl-end ctrl-home");
         key(&mut page, "ctrl-w");
         page.cx.run_until_parked();
@@ -387,17 +415,25 @@ fn the_page_holds_the_row_being_read_when_an_opening_above_it_comes_in() {
     }
     let first = page.rows()[0].clone();
     assert!(first.3.starts_with("Paragraph 4 of"), "{first:?}");
-    // A second arc: now the first arc has an opening, above the scene being
-    // read.
+    // A second arc with a scene: now the first arc has an opening, above the
+    // scene being read.
     page.view.update(&mut page.cx, |main, cx| {
         main.session().update(cx, |session, _| {
-            session
+            let arc = session
                 .create(
                     estel_io::creation::Kind::Arc,
                     &estel_io::creation::Origin::Plus { selected: None },
                     None,
                 )
                 .expect("a new arc");
+            // An arc counts once it shows a scene.
+            session
+                .create(
+                    estel_io::creation::Kind::Scene,
+                    &estel_io::creation::Origin::Row(arc.id),
+                    None,
+                )
+                .expect("a scene in it");
         });
         let docs = main.session().read(cx).docs_of(&Scope::Manuscript);
         main.prose()
@@ -558,4 +594,44 @@ fn the_openings_are_set_at_their_sizes_trackings_colours_and_distances() {
         chapter.1 + chapter.2 + 22.0,
         "prose below the title",
     );
+    // The faces: the labels in Inter 600, in capitals; the titles in the
+    // display serif at 400. A screen reader hears the label as written.
+    let faces: Vec<(f32, String, gpui_kit::Font)> = page.with_window(|window, _| {
+        items
+            .iter()
+            .filter_map(|item| match item {
+                PaintItem::Glyphs { line, .. } => {
+                    let id = line.runs.first()?.font_id;
+                    let font = window.text_system().get_font_for_id(id)?;
+                    Some((f32::from(line.font_size), line.text.to_string(), font))
+                }
+                _ => None,
+            })
+            .collect()
+    });
+    let labels: Vec<_> = faces.iter().filter(|face| face.0 == 11.0).collect();
+    assert_eq!(
+        labels
+            .iter()
+            .map(|face| face.1.as_str())
+            .collect::<Vec<_>>(),
+        ["ARC I", "CHAPTER 1"]
+    );
+    for label in &labels {
+        assert_eq!(label.2.family.as_ref(), "Inter");
+        assert_eq!(label.2.weight, gpui_kit::FontWeight(600.0));
+    }
+    let titles: Vec<_> = faces.iter().filter(|face| face.0 != 11.0).collect();
+    assert!(titles.len() >= 3);
+    for title in &titles {
+        assert_eq!(title.2.family.as_ref(), "Fraunces 72pt", "{}", title.1);
+        assert_eq!(title.2.weight, gpui_kit::FontWeight(400.0), "{}", title.1);
+    }
+    let headings: Vec<String> = page
+        .openings()
+        .into_iter()
+        .map(|(_, _, heading)| heading)
+        .collect();
+    assert!(headings.contains(&"Arc I: The Rust Road".to_owned()));
+    assert!(headings.contains(&"Chapter 1: The Gate".to_owned()));
 }

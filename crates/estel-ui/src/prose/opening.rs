@@ -334,7 +334,7 @@ pub fn lay_out_openings(
                         &mut laid.lines,
                     );
                 }
-                laid.headings.push(heading(opening));
+                laid.headings.push(opening.heading.clone());
             }
             OpeningKind::Chapter => {
                 let line = label_line(ctx, &opening.label.to_uppercase());
@@ -363,7 +363,7 @@ pub fn lay_out_openings(
                         &mut laid.lines,
                     );
                 }
-                laid.headings.push(heading(opening));
+                laid.headings.push(opening.heading.clone());
             }
         }
         below = Some(own_below);
@@ -371,15 +371,6 @@ pub fn lay_out_openings(
     laid.height = y;
     laid.below = below.unwrap_or(0.0);
     laid
-}
-
-/// What a screen reader hears for an arc or chapter opening: "Chapter 14:
-/// The Deep Vault", as the tree writes it.
-fn heading(opening: &Opening) -> String {
-    match &opening.title {
-        Some(title) => format!("{}: {title}", opening.label),
-        None => opening.label.clone(),
-    }
 }
 
 /// Laid-out openings are kept by what they show and how.
@@ -442,6 +433,7 @@ mod tests {
             kind,
             label: String::new(),
             title: None,
+            heading: String::new(),
         };
         assert_eq!(space_above(&[opening(OpeningKind::Chapter)]), Some(72.0));
         assert_eq!(space_above(&[opening(OpeningKind::Arc)]), Some(88.0));

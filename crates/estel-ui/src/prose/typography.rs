@@ -291,8 +291,8 @@ pub mod opening {
     pub const CHAPTER_TITLE_TRACKING_EM: f32 = -0.01;
     pub const CHAPTER_TITLE_GAP: f32 = 4.0;
     pub const CHAPTER_SPACE_BELOW: f32 = 22.0;
-    /// The space above a chapter opening that follows text: no source draws it;
-    /// settled so, and kept in this one place.
+    /// The space above a chapter opening that follows the text of the scene
+    /// before it.
     pub const CHAPTER_OPENING_SPACE_ABOVE: f32 = 72.0;
 }
 
