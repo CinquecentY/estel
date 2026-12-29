@@ -107,7 +107,7 @@ pub struct WorkspaceSession {
 mod creation;
 mod recovery;
 pub use creation::{CreateError, Created, Preview};
-pub use recovery::{MIRROR_EVERY, RecoveryError, SaveState};
+pub use recovery::{MIRROR_EVERY, RecoveryError, SaveState, damaged_line};
 
 /// Where a page was, in documents of this session: the scene at the top of
 /// the view and how far below its top, and the selection in one scene as

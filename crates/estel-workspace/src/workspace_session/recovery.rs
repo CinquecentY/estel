@@ -112,26 +112,7 @@ impl Journal {
                 .flatten()
         });
         for damaged in &promotion.damaged {
-            let shown = |path: &Path| {
-                path.strip_prefix(&root)
-                    .unwrap_or(path)
-                    .to_string_lossy()
-                    .replace('\\', "/")
-            };
-            let line = match &damaged.to {
-                Some(to) => format!(
-                    "{} moved to {}: {}",
-                    shown(&damaged.from),
-                    shown(to),
-                    damaged.damage.reason()
-                ),
-                None => format!(
-                    "{} could not be read ({}) and could not be moved",
-                    shown(&damaged.from),
-                    damaged.damage.reason()
-                ),
-            };
-            estel_io::log::line(&root, &line);
+            estel_io::log::line(&root, &damaged_line(&root, damaged));
         }
         Self {
             writer: Some(Writer::start(&root, gate.clone(), slow_saves)),
@@ -584,6 +565,31 @@ impl WorkspaceSession {
             .map_err(|error| RecoveryError::NoScene(error.to_string()))?;
         made.doc
             .ok_or_else(|| RecoveryError::NoScene("the new scene did not open".to_owned()))
+    }
+}
+
+/// The log line of a journal file found damaged in the project in `root`:
+/// its path and where it went, from the project folder, and why. Never a
+/// title, never any text.
+pub fn damaged_line(root: &Path, damaged: &Quarantined) -> String {
+    let shown = |path: &Path| {
+        path.strip_prefix(root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/")
+    };
+    match &damaged.to {
+        Some(to) => format!(
+            "{} moved to {}: {}",
+            shown(&damaged.from),
+            shown(to),
+            damaged.damage.reason()
+        ),
+        None => format!(
+            "{} could not be read ({}) and could not be moved",
+            shown(&damaged.from),
+            damaged.damage.reason()
+        ),
     }
 }
 
