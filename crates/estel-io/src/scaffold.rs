@@ -73,8 +73,24 @@ pub fn steps() -> Vec<Step> {
 pub enum CreateError {
     #[error("{} is already there and is not an empty folder", path.display())]
     Taken { path: PathBuf },
+    #[error("{name:?} is not one plain folder name")]
+    NotAName { name: String },
     #[error(transparent)]
     File(#[from] FileError),
+}
+
+/// Whether `name` names one folder right under its parent: not empty, not
+/// `.` or `..`, with no separator, drive or root in it.
+fn is_plain_name(name: &str) -> bool {
+    use std::path::Component;
+    if name.contains(['/', '\\']) {
+        return false;
+    }
+    let mut parts = Path::new(name).components();
+    matches!(
+        (parts.next(), parts.next()),
+        (Some(Component::Normal(part)), None) if part == name
+    )
 }
 
 /// What one creation made, so that a failure can take it away again.
@@ -97,11 +113,16 @@ pub fn create_project_stopping(
     title: &str,
     mut stop: impl FnMut(Step) -> std::io::Result<()>,
 ) -> Result<PathBuf, CreateError> {
+    if !is_plain_name(name) {
+        return Err(CreateError::NotAName {
+            name: name.to_owned(),
+        });
+    }
     let root = parent.join(name);
     let mut made = Vec::new();
     let result = build(&root, title, &mut made, &mut stop);
     if result.is_err() {
-        undo(made);
+        undo(&root, made);
     }
     result.map(|()| root)
 }
@@ -199,18 +220,35 @@ pub fn new_manifest(title: &str) -> Manifest {
     }
 }
 
-/// Takes away what one creation made, newest first: a file only while it
-/// holds what was written, a folder only while it is empty.
-fn undo(made: Vec<Made>) {
+/// Takes away what one creation made, newest first, looking again at each
+/// before it goes: a file only while it is still a real file holding what
+/// was written, a folder only while it is still a real folder and empty.
+/// A link put in the place of either is left alone.
+fn undo(root: &Path, made: Vec<Made>) {
+    let real = |path: &Path, folder: bool| {
+        std::fs::symlink_metadata(path).is_ok_and(|meta| {
+            let kind = meta.file_type();
+            !kind.is_symlink()
+                && if folder {
+                    kind.is_dir()
+                } else {
+                    kind.is_file()
+                }
+        }) && reach(root, path) == Reach::Inside
+    };
     for thing in made.into_iter().rev() {
         match thing {
             Made::File(path, text) => {
-                if std::fs::read(&path).is_ok_and(|bytes| bytes == text.as_bytes()) {
+                if real(&path, false)
+                    && std::fs::read(&path).is_ok_and(|bytes| bytes == text.as_bytes())
+                {
                     let _ = std::fs::remove_file(&path);
                 }
             }
             Made::Folder(path) => {
-                let _ = std::fs::remove_dir(&path);
+                if real(&path, true) && folder_state(&path) == FolderState::Empty {
+                    let _ = std::fs::remove_dir(&path);
+                }
             }
         }
     }
