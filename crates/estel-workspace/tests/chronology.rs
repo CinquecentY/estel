@@ -245,18 +245,54 @@ async fn a_read_only_file_keeps_its_old_label_and_bytes(cx: &mut TestAppContext)
     let (dir, session) = project(&[("a.md", text)]);
     let doc = first(&session);
     let session = cx.new(|_| session);
-    let mut permissions = std::fs::metadata(file(&dir)).unwrap().permissions();
-    permissions.set_readonly(true);
-    std::fs::set_permissions(file(&dir), permissions.clone()).unwrap();
+    let Some(_refusing) = refuse_writes(&file(&dir)) else {
+        // Permissions do not bind here (a run as root): nothing to check.
+        return;
+    };
     let written = session.update(cx, |s, _| s.set_chronology(doc, Some("Day 2")));
     assert!(written.is_err());
     assert_eq!(std::fs::read_to_string(file(&dir)).unwrap(), text);
     session.read_with(cx, |s, _| {
         assert_eq!(s.chronology(doc).as_deref(), Some("Day 1"));
     });
-    #[allow(clippy::permissions_set_readonly_false)]
-    permissions.set_readonly(false);
-    std::fs::set_permissions(file(&dir), permissions).unwrap();
+}
+
+/// Puts a path's permissions back when dropped, also when a test fails.
+struct Restore(std::path::PathBuf, std::fs::Permissions);
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        let _ = std::fs::set_permissions(&self.0, self.1.clone());
+    }
+}
+
+/// Makes the system refuse to replace `file` until the guard drops. On
+/// Windows the file's read-only attribute refuses it; on Unix a replace
+/// needs only the folder, so the folder loses its write permission. `None`
+/// when the system still lets a write through (Unix as root).
+fn refuse_writes(file: &std::path::Path) -> Option<Restore> {
+    #[cfg(windows)]
+    {
+        let old = std::fs::metadata(file).unwrap().permissions();
+        let mut permissions = old.clone();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(file, permissions).unwrap();
+        Some(Restore(file.to_path_buf(), old))
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = file.parent().unwrap();
+        let old = std::fs::metadata(folder).unwrap().permissions();
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let guard = Restore(folder.to_path_buf(), old);
+        let probe = folder.join(".probe");
+        if std::fs::write(&probe, "x").is_ok() {
+            let _ = std::fs::remove_file(&probe);
+            return None;
+        }
+        Some(guard)
+    }
 }
 
 #[gpui_kit::test]
