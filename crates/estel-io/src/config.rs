@@ -29,6 +29,12 @@ pub fn system_folder() -> Option<PathBuf> {
 }
 
 /// The system's Documents folder, when it has one.
+/// The folder the program people use keeps its log in: `logs` in the
+/// system's folder for the program's local data.
+pub fn system_log_folder() -> Option<PathBuf> {
+    directories::ProjectDirs::from("", "", "Estel").map(|dirs| dirs.data_local_dir().join("logs"))
+}
+
 pub fn documents_folder() -> Option<PathBuf> {
     directories::UserDirs::new().and_then(|dirs| dirs.document_dir().map(Path::to_path_buf))
 }

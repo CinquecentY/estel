@@ -448,3 +448,21 @@ pub fn remove_pending(root: &Path, gate: &WriteGate, file: &Path) -> Result<(), 
     }
     gate.remove(file)
 }
+
+/// The time of day of `when` on this computer's clock, as “18:51”.
+pub fn clock(when: jiff::Timestamp) -> String {
+    when.to_zoned_datetime(jiff::tz::TimeZone::system())
+        .strftime("%H:%M")
+        .to_string()
+}
+
+/// When an entry was written, on this computer's clock.
+pub fn written_clock(entry: &Entry) -> Option<String> {
+    entry.written_at.parse().ok().map(clock)
+}
+
+/// When the file at `path` was last written, on this computer's clock.
+pub fn file_clock(path: &Path) -> Option<String> {
+    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+    jiff::Timestamp::try_from(modified).ok().map(clock)
+}
