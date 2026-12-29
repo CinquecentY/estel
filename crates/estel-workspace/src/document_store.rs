@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use estel_core::{SceneDoc, SceneError};
 use estel_io::frontmatter::split;
 use estel_io::frontmatter::{Frontmatter, SceneMeta};
-use estel_io::fs::{FileError, Reach, make_folder, reach, read_text, write_atomic, write_new};
+use estel_io::fs::{FileError, Reach, reach, read_text};
+use estel_io::gate::{GateError, WriteGate};
 use estel_io::project::Walked;
 use estel_io::text::{is_blank, normalize};
 use thiserror::Error;
@@ -39,6 +40,16 @@ pub enum StoreError {
 }
 
 /// One open scene.
+impl From<GateError> for StoreError {
+    fn from(error: GateError) -> Self {
+        match error {
+            GateError::Closed { path } => StoreError::Closed { path },
+            GateError::Outside { path } => StoreError::Outside { path },
+            GateError::File(error) => StoreError::File(error),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct OpenDoc {
     pub path: PathBuf,
@@ -146,8 +157,9 @@ pub struct DocumentStore {
     /// The project folder the files belong to, when there is one: nothing
     /// outside it, and nothing reached through a link, is read or written.
     root: Option<PathBuf>,
-    /// The project was closed: nothing is written any more.
-    closed: bool,
+    /// The one way anything is written: refuses after close and through
+    /// links.
+    gate: WriteGate,
 }
 
 impl Default for DocumentStore {
@@ -159,7 +171,7 @@ impl Default for DocumentStore {
             next_id: 0,
             most_rounds: SceneDoc::MOST_ROUNDS,
             root: None,
-            closed: false,
+            gate: WriteGate::new(None),
         }
     }
 }
@@ -173,68 +185,51 @@ impl DocumentStore {
     pub fn for_project(root: &Path) -> Self {
         Self {
             root: Some(root.to_path_buf()),
+            gate: WriteGate::new(Some(root)),
             ..Self::default()
         }
     }
 
-    /// Closes the store: from now on every write is refused.
+    /// Closes the store: from now on every write is refused, also through
+    /// every clone of its gate.
     pub(crate) fn close(&mut self) {
-        self.closed = true;
+        self.gate.close();
     }
 
     pub fn is_closed(&self) -> bool {
-        self.closed
+        self.gate.is_closed()
+    }
+
+    /// The store's write gate: the one way anything is written into the
+    /// project. A clone shares its closed flag.
+    pub fn gate(&self) -> &WriteGate {
+        &self.gate
     }
 
     /// Whether `path` may be read or written: it is not reached through a
     /// link from the project folder.
     fn check(&self, path: &Path) -> Result<(), StoreError> {
-        match &self.root {
-            Some(root) if reach(root, path) == Reach::Outside => Err(StoreError::Outside {
-                path: path.to_path_buf(),
-            }),
-            _ => Ok(()),
-        }
+        Ok(self.gate.check(path)?)
     }
 
     /// Writes `text` to `path` in one atomic step. Every write of the store
-    /// goes through here: nothing is written once the project is closed, and
-    /// nothing reached through a link.
+    /// goes through its gate: nothing is written once the project is
+    /// closed, and nothing reached through a link.
     pub fn write(&self, path: &Path, text: &str) -> Result<(), StoreError> {
-        if self.closed {
-            return Err(StoreError::Closed {
-                path: path.to_path_buf(),
-            });
-        }
-        self.check(path)?;
-        write_atomic(path, text)?;
-        Ok(())
+        Ok(self.gate.write(path, text)?)
     }
 
     /// Writes the new file `path`, never over one that is there, with the
     /// same guards as [`Self::write`].
     pub fn write_new(&self, path: &Path, text: &str) -> Result<(), StoreError> {
-        self.open_for_writing(path)?;
-        write_new(path, text)?;
-        Ok(())
+        Ok(self.gate.write_new(path, text)?)
     }
 
     /// Makes the new folder `path`, never one that is there, with the same
     /// guards as [`Self::write`]; the folders on the way are checked again
     /// once made.
     pub fn make_folder(&self, path: &Path) -> Result<(), StoreError> {
-        self.open_for_writing(path)?;
-        make_folder(path)?;
-        self.check(path)
-    }
-
-    fn open_for_writing(&self, path: &Path) -> Result<(), StoreError> {
-        if self.closed {
-            return Err(StoreError::Closed {
-                path: path.to_path_buf(),
-            });
-        }
-        self.check(path)
+        Ok(self.gate.make_folder(path)?)
     }
 
     /// Moves the file at `from` to `to`, making the folders on the way, with
@@ -242,25 +237,7 @@ impl DocumentStore {
     /// closed, nothing reached through a link at either end. The bytes are
     /// moved as they are.
     pub fn move_aside(&self, from: &Path, to: &Path) -> Result<(), StoreError> {
-        if self.closed {
-            return Err(StoreError::Closed {
-                path: from.to_path_buf(),
-            });
-        }
-        self.check(from)?;
-        self.check(to)?;
-        let failed = |source: std::io::Error| {
-            StoreError::File(FileError::Write {
-                path: to.to_path_buf(),
-                source,
-            })
-        };
-        if let Some(parent) = to.parent() {
-            std::fs::create_dir_all(parent).map_err(failed)?;
-        }
-        // The folders just made are checked again before the move.
-        self.check(to)?;
-        std::fs::rename(from, to).map_err(failed)
+        Ok(self.gate.move_aside(from, to)?)
     }
 
     /// Opens a scene file, or returns the document that already holds it.

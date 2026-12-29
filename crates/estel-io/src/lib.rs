@@ -7,6 +7,8 @@ pub mod config;
 pub mod creation;
 pub mod frontmatter;
 pub mod fs;
+pub mod gate;
+pub mod hash;
 pub mod lock;
 pub mod manifest;
 pub mod paths;

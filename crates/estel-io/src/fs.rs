@@ -31,7 +31,7 @@ pub fn read_text(path: &Path) -> Result<String, FileError> {
 /// Replaces `path` in one step: the text goes to a temporary file in the same
 /// folder, is flushed to disk, and is then renamed over the target. If any
 /// step fails the target is as it was and the temporary file is removed.
-pub fn write_atomic(path: &Path, contents: &str) -> Result<(), FileError> {
+pub fn write_atomic(path: &Path, contents: impl AsRef<[u8]>) -> Result<(), FileError> {
     let fail = |source| FileError::Write {
         path: path.to_path_buf(),
         source,
@@ -47,7 +47,7 @@ pub fn write_atomic(path: &Path, contents: &str) -> Result<(), FileError> {
         .tempfile_in(folder)
         .map_err(fail)?;
     temporary
-        .write_all(contents.as_bytes())
+        .write_all(contents.as_ref())
         .and_then(|()| temporary.flush())
         .and_then(|()| temporary.as_file().sync_all())
         .map_err(fail)?;
@@ -65,7 +65,7 @@ pub fn write_atomic(path: &Path, contents: &str) -> Result<(), FileError> {
 /// Writes a new file at `path` in one step, as [`write_atomic`] does, but
 /// never over a file that is there: when one is, nothing changes and the
 /// error is of the kind [`io::ErrorKind::AlreadyExists`].
-pub fn write_new(path: &Path, contents: &str) -> Result<(), FileError> {
+pub fn write_new(path: &Path, contents: impl AsRef<[u8]>) -> Result<(), FileError> {
     let fail = |source| FileError::Write {
         path: path.to_path_buf(),
         source,
@@ -81,7 +81,7 @@ pub fn write_new(path: &Path, contents: &str) -> Result<(), FileError> {
         .tempfile_in(folder)
         .map_err(fail)?;
     temporary
-        .write_all(contents.as_bytes())
+        .write_all(contents.as_ref())
         .and_then(|()| temporary.flush())
         .and_then(|()| temporary.as_file().sync_all())
         .map_err(fail)?;
