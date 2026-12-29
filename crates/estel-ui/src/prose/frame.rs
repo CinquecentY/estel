@@ -512,7 +512,7 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
                 x: left + x,
                 y: top + y,
                 width,
-                height: super::opening::ARC_RULE_WIDTH,
+                height: super::typography::opening::ARC_RULE_WIDTH,
                 color: token_colour(self.ctx.theme, Token::BorderStrong),
             });
         }
@@ -527,7 +527,8 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
             });
         }
         if let Some((x, y)) = openings.mark {
-            for (outline, token) in crate::mark::shapes(super::opening::STORY_MARK_SIZE) {
+            for (outline, token) in crate::mark::shapes(super::typography::opening::STORY_MARK_SIZE)
+            {
                 self.frame.items.push(PaintItem::Shape {
                     corners: outline
                         .into_iter()
