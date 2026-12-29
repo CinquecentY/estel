@@ -595,6 +595,65 @@ mod tests {
     }
 
     #[test]
+    fn every_kind_of_write_is_refused_once_the_project_is_closed() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut store = DocumentStore::for_project(folder.path());
+        store.close();
+        let file = folder.path().join("a.md");
+        let dir = folder.path().join("Chapter");
+        assert!(matches!(
+            store.write(&file, "x"),
+            Err(StoreError::Closed { .. })
+        ));
+        assert!(matches!(
+            store.write_new(&file, "x"),
+            Err(StoreError::Closed { .. })
+        ));
+        assert!(matches!(
+            store.make_folder(&dir),
+            Err(StoreError::Closed { .. })
+        ));
+        assert_eq!(names(folder.path()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn every_kind_of_write_is_refused_through_a_link() {
+        let folder = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let link = folder.path().join("linked");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside.path(), &link).unwrap();
+        #[cfg(windows)]
+        {
+            let native = |path: &std::path::Path| path.to_string_lossy().replace('/', "\\");
+            let made = std::process::Command::new("cmd")
+                .arg("/c")
+                .arg("mklink")
+                .arg("/J")
+                .arg(native(&link))
+                .arg(native(outside.path()))
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "a junction is needed here");
+        }
+        let store = DocumentStore::for_project(folder.path());
+        let file = link.join("a.md");
+        assert!(matches!(
+            store.write(&file, "x"),
+            Err(StoreError::Outside { .. })
+        ));
+        assert!(matches!(
+            store.write_new(&file, "x"),
+            Err(StoreError::Outside { .. })
+        ));
+        assert!(matches!(
+            store.make_folder(&link.join("Chapter")),
+            Err(StoreError::Outside { .. })
+        ));
+        assert_eq!(names(outside.path()), Vec::<String>::new());
+    }
+
+    #[test]
     fn a_missing_file_is_an_error_that_names_it() {
         let folder = tempfile::tempdir().unwrap();
         let error = DocumentStore::new()

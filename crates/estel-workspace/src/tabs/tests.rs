@@ -469,3 +469,22 @@ fn an_empty_first_pane_beside_a_second_with_tabs_comes_back_as_it_was() {
     let (restored, _) = Workspace::restore(&file, |_| false);
     assert_eq!(restored, Workspace::default());
 }
+
+#[test]
+fn a_tab_opened_behind_the_active_one_leaves_it_active() {
+    let mut w = Workspace::default();
+    let first = w.open(0, Scope::Scene("a".into()), Opening::Permanent);
+    let behind = w.open_behind(0, Scope::Scene("b".into()));
+    assert_eq!(w.active_tab().map(|tab| tab.id), Some(first));
+    let tabs: Vec<_> = w.panes()[0]
+        .tabs()
+        .iter()
+        .map(|tab| (tab.id, tab.preview))
+        .collect();
+    assert!(tabs.contains(&(behind, false)));
+    // In a pane with no tab it is the active one.
+    let mut empty = Workspace::default();
+    empty.close(0, 0);
+    let only = empty.open_behind(0, Scope::Scene("c".into()));
+    assert_eq!(empty.active_tab().map(|tab| tab.id), Some(only));
+}

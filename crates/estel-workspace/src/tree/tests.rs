@@ -158,6 +158,49 @@ fn a_scene_bar_is_its_length_against_the_longest_of_its_group() {
 }
 
 #[test]
+fn the_least_bar_is_never_under_3_px_at_any_scale() {
+    for scale in [1.0_f32, 1.1, 1.25, 1.4, 1.5, 1.75, 2.0] {
+        let least = scene_bar(1, 100_000, scale).unwrap();
+        assert!(least >= 3.0 - 1e-4, "{scale}: {least}");
+        let device = least * scale;
+        assert!((device - device.round()).abs() < 1e-3, "{scale}: {device}");
+        // No more than one device pixel over.
+        assert!(device - 3.0 * scale < 1.0, "{scale}: {device}");
+        let most = scene_bar(5, 5, scale).unwrap();
+        assert!(most <= 14.0 + 1e-4, "{scale}: {most}");
+    }
+}
+
+#[test]
+fn bars_are_worked_out_once_per_container_however_many_scenes_it_holds() {
+    let mut yaml =
+        String::from("title: T\nmanuscript:\n  - id: c\n    folder: manuscript/C\n    children:\n");
+    for n in 0..1200 {
+        yaml.push_str(&format!(
+            "      - {{ id: s{n}, path: manuscript/C/{n}.md }}\n"
+        ));
+    }
+    let outline = Outline::of(&Manifest::parse(&yaml).unwrap());
+    let tree = ManuscriptTree::default();
+    let rows = tree.rows(outline.items(), |scope| match scope {
+        Scope::Scene(id) => Some(id.clone()),
+        _ => Some(String::new()),
+    });
+    let mut counted = 0;
+    let bars = super::bars(
+        &rows,
+        &outline,
+        |id| {
+            counted += 1;
+            id.len()
+        },
+        1.0,
+    );
+    assert_eq!(bars.len(), 1200);
+    assert_eq!(counted, 1200, "each scene counted once");
+}
+
+#[test]
 fn a_scene_that_is_not_open_has_no_row_and_the_others_keep_their_numbers() {
     let story = Story::with(&[("s1", "A"), ("s2", "B"), ("s4", "D"), ("s5", "E")]);
     let labels = story.labels(&ManuscriptTree::default());

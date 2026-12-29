@@ -52,19 +52,6 @@ pub struct Placement {
     pub wrap: bool,
 }
 
-/// Whether a container counts as an arc: its label says so, or, with
-/// another label or none, it holds containers.
-pub fn is_arc(container: &Container) -> bool {
-    match container.label.as_deref().map(str::trim) {
-        Some(label) if label.eq_ignore_ascii_case(CHAPTER) => false,
-        Some(label) if label.eq_ignore_ascii_case(ARC) => true,
-        _ => container
-            .children
-            .iter()
-            .any(|child| matches!(child, Node::Container(_))),
-    }
-}
-
 /// The path of the node with `id`, as child indices from the top.
 pub fn path_of(manifest: &Manifest, id: &str) -> Option<Vec<usize>> {
     fn walk(nodes: &[Node], id: &str, path: &mut Vec<usize>) -> bool {
@@ -171,7 +158,11 @@ fn last_inside(
 }
 
 fn is_chapter(container: &Container) -> bool {
-    !is_arc(container)
+    !container.is_arc()
+}
+
+fn is_arc(container: &Container) -> bool {
+    container.is_arc()
 }
 
 /// The end of the container at `path`.
@@ -300,9 +291,6 @@ pub struct Creation {
     pub manifest: Manifest,
     /// The id of the new scene or container.
     pub id: String,
-    /// The id of the chapter made around a new scene in a project without
-    /// containers.
-    pub wrapper: Option<String>,
     /// The file of a new scene.
     pub scene_file: Option<PathBuf>,
 }
@@ -361,7 +349,6 @@ pub fn plan(
     let mut target_folder = parent_folder.clone();
     let mut parent = placement.parent.clone();
     let mut index = placement.index;
-    let mut wrapper = None;
 
     if placement.wrap {
         let id = fresh_id("con", &ids);
@@ -375,7 +362,6 @@ pub fn plan(
         parent.push(index);
         index = 0;
         target_folder = folder;
-        wrapper = Some(id);
     }
 
     let (id, scene_file) = match kind {
@@ -428,7 +414,6 @@ pub fn plan(
         writes,
         manifest: after,
         id,
-        wrapper,
         scene_file,
     })
 }
@@ -516,17 +501,6 @@ fn claim_folder(
 ) -> Result<String, PlanError> {
     let name = names_in(root, manifest, parent, false)?.claim(stem);
     Ok(format!("{parent}/{name}"))
-}
-
-/// How many containers stand at or above the node with `id`: a container
-/// at the top is at level 1.
-pub fn level_of(manifest: &Manifest, id: &str) -> Option<usize> {
-    let path = path_of(manifest, id)?;
-    Some(
-        (1..=path.len())
-            .filter(|end| container_at(manifest, &path[..*end]).is_some())
-            .count(),
-    )
 }
 
 #[cfg(test)]

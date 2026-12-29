@@ -5,12 +5,11 @@
 //!
 //! Numbers: a scene is numbered by its place among the scenes directly in its
 //! own container, from 01, also directly under the manuscript. A container
-//! shows its label word and a number: one that holds only scenes counts like
-//! a chapter, in Arabic numbers through the whole story among the containers
-//! with the same word; one that holds containers counts like an arc, in Roman
-//! numbers among the containers with the same word, as one labelled "Arc"
-//! does also while it holds nothing. Turning numbers off and
-//! the rules for other kinds of level come with reordering.
+//! shows its label word and a number: an arc (see `Container::is_arc`) in
+//! Roman numbers among the containers with the same word, any other like a
+//! chapter, in Arabic numbers through the whole story among the containers
+//! with the same word. Turning numbers off and the rules for other kinds of
+//! level come with reordering.
 
 use std::collections::HashMap;
 
@@ -114,16 +113,9 @@ impl Outline {
                     items.push(Item::Scene(scene.id.clone()));
                 }
                 Node::Container(container) => {
-                    // An arc is numbered in Roman also before it holds a
-                    // chapter.
-                    let roman = container
-                        .children
-                        .iter()
-                        .any(|child| matches!(child, Node::Container(_)))
-                        || container
-                            .label
-                            .as_deref()
-                            .is_some_and(|label| label.trim().eq_ignore_ascii_case(ARC));
+                    // One rule says what an arc is, for numbering as for
+                    // making new nodes.
+                    let roman = container.is_arc();
                     let word = container
                         .label
                         .as_deref()
@@ -169,10 +161,19 @@ impl Outline {
     /// The scenes standing directly in the same container as `scene` (or
     /// at the top with it), `scene` among them.
     pub fn group_of(&self, scene: &str) -> &[String] {
-        self.parents
-            .get(scene)
-            .and_then(|parent| self.groups.get(parent))
-            .map_or(&[], Vec::as_slice)
+        self.parent_of(scene)
+            .map_or(&[], |parent| self.group(parent))
+    }
+
+    /// The container `scene` stands directly in: `Some(None)` for the top.
+    pub fn parent_of(&self, scene: &str) -> Option<&Option<String>> {
+        self.parents.get(scene)
+    }
+
+    /// The scenes standing directly in the container `parent` (`None`: the
+    /// top).
+    pub fn group(&self, parent: &Option<String>) -> &[String] {
+        self.groups.get(parent).map_or(&[], Vec::as_slice)
     }
 
     /// A scene's place among the scenes directly in its container.
@@ -445,6 +446,37 @@ manuscript:
         assert_eq!(
             outline.label(&Scope::Container("a2".into()), None),
             "Arc II"
+        );
+    }
+
+    #[test]
+    fn a_container_labelled_chapter_counts_as_a_chapter_whatever_it_holds() {
+        let outline = Outline::of(&manifest(
+            "title: T
+manuscript:
+  - id: c1
+    label: Chapter
+    folder: manuscript/C1
+    children:
+      - id: inner
+        label: Chapter
+        folder: manuscript/C1/I
+  - id: c2
+    label: Chapter
+    folder: manuscript/C2
+",
+        ));
+        assert_eq!(
+            outline.label(&Scope::Container("c1".into()), None),
+            "Chapter 1"
+        );
+        assert_eq!(
+            outline.label(&Scope::Container("inner".into()), None),
+            "Chapter 2"
+        );
+        assert_eq!(
+            outline.label(&Scope::Container("c2".into()), None),
+            "Chapter 3"
         );
     }
 

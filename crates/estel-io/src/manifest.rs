@@ -81,6 +81,21 @@ where
 }
 
 impl Container {
+    /// Whether the container counts as an arc, for where new nodes go and
+    /// how it is numbered: its label is "Arc"; or its label is neither
+    /// "Arc" nor "Chapter" (or it has none) and it holds containers. A
+    /// container labelled "Chapter" is a chapter whatever it holds.
+    pub fn is_arc(&self) -> bool {
+        match self.label.as_deref().map(str::trim) {
+            Some(label) if label.eq_ignore_ascii_case("chapter") => false,
+            Some(label) if label.eq_ignore_ascii_case("arc") => true,
+            _ => self
+                .children
+                .iter()
+                .any(|child| matches!(child, Node::Container(_))),
+        }
+    }
+
     /// A new, empty container with every key a container has.
     pub fn new(id: String, label: &str, title: &str, folder: String) -> Self {
         Self {
@@ -316,6 +331,27 @@ summaries_rev: 3
     fn a_doubled_id_or_path_is_not_damage() {
         let text = "title: x\nmanuscript:\n  - { id: scn_1, path: manuscript/a.md }\n  - { id: scn_1, path: manuscript/a.md }\n";
         assert_eq!(Manifest::parse(text).unwrap().scenes().len(), 2);
+    }
+
+    #[test]
+    fn an_arc_is_named_so_or_holds_containers_and_a_chapter_is_named_so() {
+        let text = "title: x
+manuscript:
+  - { id: a, label: Arc, folder: manuscript/A }
+  - { id: c, label: Chapter, folder: manuscript/C, children: [ { id: c2, folder: manuscript/C/D } ] }
+  - { id: p, label: Part, folder: manuscript/P, children: [ { id: p2, folder: manuscript/P/Q } ] }
+  - { id: e, label: Episode, folder: manuscript/E }
+  - { id: none, folder: manuscript/N, children: [ { id: none2, folder: manuscript/N/M } ] }
+";
+        let manifest = Manifest::parse(text).unwrap();
+        let arcs: Vec<bool> = manifest
+            .manuscript
+            .iter()
+            .map(|node| matches!(node, Node::Container(c) if c.is_arc()))
+            .collect();
+        // An arc though empty; a chapter though it holds a container; a part
+        // holding one; an episode holding none; no label, holding one.
+        assert_eq!(arcs, [true, false, true, false, true]);
     }
 
     #[test]

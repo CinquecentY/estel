@@ -14,9 +14,9 @@
 //! its folds have them. Clearing the filter puts the folds back as they
 //! were before it started.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use crate::outline::{Item, Scope};
+use crate::outline::{Item, Outline, Scope};
 
 /// One row of the tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,12 +81,57 @@ pub fn scene_bar(words: usize, most: usize, scale: f32) -> Option<f32> {
     let most = most.max(words) as f32;
     // Whole device pixels, never over the tallest's, never under the least.
     let tallest = (BAR_MOST * scale).floor();
-    let least = (BAR_LEAST * scale).round();
+    // Rounded up, so that the least bar is never under 3 px.
+    let least = (BAR_LEAST * scale - 1e-3).ceil();
     let device = (BAR_MOST * scale * words as f32 / most)
         .round()
         .min(tallest)
         .max(least);
     Some(device / scale)
+}
+
+/// The bar of each scene of `group`, by `words`, the word count of a
+/// scene: its length against the longest of the group.
+pub fn group_bars(
+    group: &[String],
+    words: &mut impl FnMut(&str) -> usize,
+    scale: f32,
+) -> Vec<(String, Option<f32>)> {
+    let counts: Vec<(&String, usize)> = group.iter().map(|id| (id, words(id))).collect();
+    let most = counts.iter().map(|(_, count)| *count).max().unwrap_or(0);
+    counts
+        .into_iter()
+        .map(|(id, count)| (id.clone(), scene_bar(count, most, scale)))
+        .collect()
+}
+
+/// The bars of the scene rows among `rows`, worked out once for each
+/// container that holds one, so each scene is counted once.
+pub fn bars(
+    rows: &[Row],
+    outline: &Outline,
+    mut words: impl FnMut(&str) -> usize,
+    scale: f32,
+) -> HashMap<String, f32> {
+    let mut seen = HashSet::new();
+    let mut bars = HashMap::new();
+    for row in rows {
+        let Scope::Scene(id) = &row.scope else {
+            continue;
+        };
+        let Some(parent) = outline.parent_of(id) else {
+            continue;
+        };
+        if !seen.insert(parent.clone()) {
+            continue;
+        }
+        for (scene, bar) in group_bars(outline.group(parent), &mut words, scale) {
+            if let Some(bar) = bar {
+                bars.insert(scene, bar);
+            }
+        }
+    }
+    bars
 }
 
 impl ManuscriptTree {

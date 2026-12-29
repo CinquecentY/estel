@@ -128,7 +128,10 @@ fn defaults_name_what_was_left_blank() {
 fn a_scene_in_an_empty_project_comes_with_chapter_1() {
     let (dir, mut session) = empty_project();
     let created = session.create(Kind::Scene, &plus(None), None).unwrap();
-    let chapter = created.wrapper.clone().unwrap();
+    let chapter = match &session.outline().items()[0] {
+        estel_workspace::outline::Item::Container { id, .. } => id.clone(),
+        other => panic!("{other:?}"),
+    };
     assert_eq!(
         session.label_of(&Scope::Container(chapter.clone())),
         "Chapter 1"
@@ -228,6 +231,70 @@ fn a_failed_write_leaves_the_reading_order_and_deletes_nothing() {
 }
 
 #[test]
+fn a_new_scene_whose_file_cannot_be_opened_is_not_listed_in_the_session() {
+    let (dir, mut session) = project(&FILES);
+    let made = session
+        .plan_creation(Kind::Scene, &plus(Some("scn_aaaaaaaa")), Some("Broken"))
+        .unwrap();
+    for write in &made.writes {
+        session.write_step(write).unwrap();
+    }
+    // The file is replaced by bytes that are not text before it is opened.
+    let file = made.scene_file.clone().unwrap();
+    std::fs::write(&file, [0x66, 0xff]).unwrap();
+    let id = made.id.clone();
+    assert!(session.finish_creation(made).is_err());
+    assert!(!session.outline().holds(&Scope::Scene(id.clone())));
+    assert_eq!(session.outline().scenes().len(), 2);
+    assert!(session.store().of_scene(&id).is_none());
+    drop(dir);
+}
+
+#[test]
+fn the_new_document_carries_its_scene_id() {
+    let (_dir, mut session) = project(&FILES);
+    let created = session
+        .create(Kind::Scene, &plus(None), Some("Carried"))
+        .unwrap();
+    let doc = created.doc.unwrap();
+    assert_eq!(
+        session.store().get(doc).unwrap().scene_id.as_deref(),
+        Some(created.id.as_str())
+    );
+    assert_eq!(session.store().of_scene(&created.id), Some(doc));
+}
+
+#[test]
+fn a_name_taken_after_planning_is_refused_and_planned_again() {
+    let (dir, mut session) = project(&FILES);
+    let made = session
+        .plan_creation(Kind::Scene, &plus(None), Some("Taken"))
+        .unwrap();
+    // Another program makes a file of that name before the write.
+    let file = made.scene_file.clone().unwrap();
+    std::fs::write(&file, "someone else's").unwrap();
+    let error = session.write_step(&made.writes[0]).unwrap_err();
+    assert!(
+        matches!(&error, estel_workspace::StoreError::File(file) if estel_io::fs::already_there(file)),
+        "{error}"
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "someone else's");
+    let created = session
+        .create(Kind::Scene, &plus(None), Some("Taken"))
+        .unwrap();
+    let doc = created.doc.unwrap();
+    assert!(
+        session
+            .store()
+            .get(doc)
+            .unwrap()
+            .path
+            .ends_with("Taken (2).md")
+    );
+    drop(dir);
+}
+
+#[test]
 fn nothing_is_written_after_the_project_is_closed() {
     let (dir, mut session) = project(&FILES);
     let before = tree(dir.path());
@@ -300,9 +367,16 @@ fn a_program_stopped_between_any_two_writes_of_a_creation_loses_nothing() {
             };
             let before = tree(dir.path());
             let old = entries(&manifest_of(dir.path()));
-            let created = session
-                .create_stopping_after(case.kind, &plus(case.selected), Some("Kept Name"), stop)
+            // The writes as the session makes them, the program stopped after
+            // the first `stop` of them.
+            let made = session
+                .plan_creation(case.kind, &plus(case.selected), Some("Kept Name"))
                 .unwrap();
+            assert_eq!(made.writes.len(), writes, "{}", case.name);
+            for write in &made.writes[..stop] {
+                session.write_step(write).unwrap();
+            }
+            let created = made.clone();
             session.abandon();
             drop(session);
             let (again, skipped) = WorkspaceSession::open_project(dir.path()).unwrap();

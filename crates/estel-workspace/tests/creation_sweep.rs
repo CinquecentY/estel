@@ -15,7 +15,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use common::{tree, write};
-use estel_io::creation::{Kind, MOST_LEVELS, Origin, level_of};
+use estel_io::creation::{Kind, MOST_LEVELS, Origin, node_at, path_of};
 use estel_io::manifest::{Manifest, Node};
 use estel_workspace::WorkspaceSession;
 
@@ -55,6 +55,16 @@ const NAMES: &[Option<&str>] = &[
     Some("???"),
     Some("Ünïcödé — Ελληνικά 日本語"),
 ];
+
+/// How many containers stand at or above the node with `id`.
+fn level_of(manifest: &Manifest, id: &str) -> Option<usize> {
+    let path = path_of(manifest, id)?;
+    Some(
+        (1..=path.len())
+            .filter(|end| matches!(node_at(manifest, &path[..*end]), Some(Node::Container(_))))
+            .count(),
+    )
+}
 
 fn manifest_of(root: &Path) -> Manifest {
     Manifest::parse(&std::fs::read_to_string(root.join(".story/manifest.yaml")).unwrap()).unwrap()
@@ -154,9 +164,12 @@ fn random_creations_keep_the_reading_order_and_the_disk_in_step() {
             let result = if stop {
                 stopped += 1;
                 let writes = rng.below(3);
-                session
-                    .create_stopping_after(kind, &origin, name, writes)
-                    .map(|_| ())
+                session.plan_creation(kind, &origin, name).and_then(|made| {
+                    for write in made.writes.iter().take(writes) {
+                        session.write_step(write)?;
+                    }
+                    Ok(())
+                })
             } else {
                 session.create(kind, &origin, name).map(|_| ())
             };

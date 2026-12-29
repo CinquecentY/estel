@@ -73,6 +73,16 @@ manuscript:
     folder: manuscript/Bare
 ";
 
+/// How many containers stand at or above the node with `id`.
+fn level_of(manifest: &Manifest, id: &str) -> Option<usize> {
+    let path = path_of(manifest, id)?;
+    Some(
+        (1..=path.len())
+            .filter(|end| matches!(node_at(manifest, &path[..*end]), Some(Node::Container(_))))
+            .count(),
+    )
+}
+
 fn plus(selected: Option<&str>) -> Origin {
     Origin::Plus {
         selected: selected.map(str::to_owned),
@@ -139,6 +149,17 @@ fn a_new_scene_with_nothing_selected_goes_last_into_the_last_chapter() {
         place(&manifest(FLAT), Kind::Scene, &plus(Some("manuscript"))),
         at(&[1], 0)
     );
+}
+
+#[test]
+fn a_new_scene_with_nothing_selected_prefers_the_last_chapter_to_a_later_empty_arc() {
+    let m = manifest(&format!(
+        "{FLAT}  - id: late
+    label: Arc
+    folder: manuscript/Late
+"
+    ));
+    assert_eq!(place(&m, Kind::Scene, &plus(None)), at(&[1], 0));
 }
 
 #[test]
@@ -270,11 +291,11 @@ fn the_kind_is_the_label_or_what_the_container_holds() {
     let Node::Container(part) = &d.manuscript[0] else {
         panic!()
     };
-    assert!(is_arc(part), "a part holding containers counts as an arc");
+    assert!(part.is_arc(), "a part holding containers counts as an arc");
     let Node::Container(bare) = &d.manuscript[1] else {
         panic!()
     };
-    assert!(is_arc(bare), "labelled Arc, though it holds nothing");
+    assert!(bare.is_arc(), "labelled Arc, though it holds nothing");
 }
 
 #[test]
@@ -411,6 +432,7 @@ fn reserved_long_and_empty_names_are_made_safe() {
             .into_owned()
     };
     assert_eq!(name("CON"), "CON_.md");
+    assert_eq!(name("nul"), "nul_.md");
     assert_eq!(name("???"), "Untitled.md");
     assert_eq!(name(&"é".repeat(100)).len(), 123);
 }
@@ -437,7 +459,7 @@ fn a_scene_in_an_empty_project_makes_its_chapter_folder_first() {
     let Node::Container(new) = &made.manifest.manuscript[0] else {
         panic!()
     };
-    assert_eq!(Some(new.id.clone()), made.wrapper);
+    assert!(new.id.starts_with("con_"));
     assert_eq!(new.children.len(), 1);
     assert_eq!(new.title.as_deref(), Some(""));
 }

@@ -260,6 +260,33 @@ impl Workspace {
         id
     }
 
+    /// Opens `scope` as a permanent tab of `pane` right after its active
+    /// tab, leaving the active tab as it is; a tab that already shows it is
+    /// made permanent.
+    pub fn open_behind(&mut self, pane: usize, scope: Scope) -> TabId {
+        let pane = pane.min(self.panes.len() - 1);
+        if let Some(index) = self.panes[pane].showing(&scope) {
+            self.panes[pane].tabs[index].preview = false;
+            return self.panes[pane].tabs[index].id;
+        }
+        let id = self.fresh_id();
+        let at = self.panes[pane]
+            .active
+            .map_or(self.panes[pane].tabs.len(), |a| a + 1);
+        self.panes[pane].tabs.insert(
+            at,
+            Tab {
+                id,
+                scope,
+                preview: false,
+            },
+        );
+        if self.panes[pane].active.is_none() {
+            self.activate(pane, at);
+        }
+        id
+    }
+
     /// The index of the other pane, made when there is one pane.
     fn other_pane(&mut self, pane: usize) -> usize {
         if self.panes.len() == 1 {

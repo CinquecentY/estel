@@ -8,7 +8,7 @@
 
 use std::collections::HashSet;
 
-use estel_io::creation::{self, Kind, Origin, PlanError, Write};
+use estel_io::creation::{self, Creation, Kind, Origin, PlanError, Write};
 use estel_io::fs::already_there;
 
 use super::WorkspaceSession;
@@ -21,15 +21,12 @@ pub struct Preview {
     pub outline: Outline,
     /// The id the new node goes by while it is named.
     pub id: String,
-    /// The chapter made around a new scene in a project without containers.
-    pub wrapper: Option<String>,
 }
 
 /// What a creation made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Created {
     pub id: String,
-    pub wrapper: Option<String>,
     /// The document of a new scene.
     pub doc: Option<DocId>,
 }
@@ -91,118 +88,102 @@ impl WorkspaceSession {
             .unwrap_or_default()
     }
 
+    /// Whether a new `kind` has a place for `origin`.
+    pub fn placeable(&self, kind: Kind, origin: &Origin) -> bool {
+        self.manifest
+            .as_ref()
+            .is_some_and(|manifest| creation::place(manifest, kind, origin).is_some())
+    }
+
     /// The reading order with a new `kind` at the place `origin` gives,
     /// before anything is written; `None` when there is no such place.
     pub fn preview(&self, kind: Kind, origin: &Origin) -> Option<Preview> {
-        let manifest = self.manifest.as_ref()?;
-        let root = self.folder.as_deref()?;
-        let placement = creation::place(manifest, kind, origin)?;
-        let title = Self::title_for(kind, None);
-        let made = creation::plan(
+        let made = self.plan_creation(kind, origin, None).ok()?;
+        Some(Preview {
+            outline: Outline::of(&made.manifest),
+            id: made.id,
+        })
+    }
+
+    /// Works out a new `kind` at the place `origin` gives, named from
+    /// `typed` (see [`Self::title_for`]): its writes in order, and the
+    /// reading order once they are done. Nothing is written.
+    pub fn plan_creation(
+        &self,
+        kind: Kind,
+        origin: &Origin,
+        typed: Option<&str>,
+    ) -> Result<Creation, CreateError> {
+        let manifest = self.manifest.as_ref().ok_or(CreateError::NoPlace)?;
+        let root = self.folder.as_deref().ok_or(CreateError::NoPlace)?;
+        let placement = creation::place(manifest, kind, origin).ok_or(CreateError::NoPlace)?;
+        let title = Self::title_for(kind, typed);
+        Ok(creation::plan(
             root,
             manifest,
             &placement,
             kind,
             &title,
             &self.ids_in_files(),
-        )
-        .ok()?;
-        Some(Preview {
-            outline: Outline::of(&made.manifest),
-            id: made.id,
-            wrapper: made.wrapper,
-        })
+        )?)
     }
 
-    /// Makes a new `kind` at the place `origin` gives, named from `typed`
-    /// (see [`Self::title_for`]).
-    pub fn create(
-        &mut self,
-        kind: Kind,
-        origin: &Origin,
-        typed: Option<&str>,
-    ) -> Result<Created, CreateError> {
-        self.create_writing(kind, origin, typed, usize::MAX)
+    /// Makes one write of a creation through the store's write gate.
+    pub fn write_step(&self, write: &Write) -> Result<(), StoreError> {
+        match write {
+            Write::Folder(path) => self.store.make_folder(path),
+            Write::NewFile(path, text) => self.store.write_new(path, text),
+            Write::Replace(path, text) => self.store.write(path, text),
+        }
     }
 
-    /// As [`Self::create`], but only the first `writes` writes are made and
-    /// nothing else changes: for tests that stand for a program stopped
-    /// between two writes.
-    #[doc(hidden)]
-    pub fn create_stopping_after(
-        &mut self,
-        kind: Kind,
-        origin: &Origin,
-        typed: Option<&str>,
-        writes: usize,
-    ) -> Result<Created, CreateError> {
-        self.create_writing(kind, origin, typed, writes)
-    }
-
-    fn create_writing(
-        &mut self,
-        kind: Kind,
-        origin: &Origin,
-        typed: Option<&str>,
-        most_writes: usize,
-    ) -> Result<Created, CreateError> {
-        let manifest = self.manifest.as_ref().ok_or(CreateError::NoPlace)?;
-        let root = self.folder.clone().ok_or(CreateError::NoPlace)?;
-        let placement = creation::place(manifest, kind, origin).ok_or(CreateError::NoPlace)?;
-        let title = Self::title_for(kind, typed);
-        let used = self.ids_in_files();
-        let mut tries = 0;
-        let made = loop {
-            let manifest = self.manifest.as_ref().ok_or(CreateError::NoPlace)?;
-            let made = creation::plan(&root, manifest, &placement, kind, &title, &used)?;
-            match self.carry_out(&made.writes, most_writes) {
-                Ok(true) => break made,
-                Ok(false) => {
-                    return Ok(Created {
-                        id: made.id,
-                        wrapper: made.wrapper,
-                        doc: None,
-                    });
-                }
-                Err(StoreError::File(error)) if already_there(&error) && tries + 1 < TRIES => {
-                    tries += 1;
-                }
-                Err(error) => return Err(error.into()),
-            }
-        };
-        self.outline = Outline::of(&made.manifest);
-        self.manifest = Some(made.manifest);
+    /// Takes a creation whose writes are all made into the session: a new
+    /// scene's document opens first, and only then do the reading order and
+    /// the outline change, so a scene is never listed without its document.
+    pub fn finish_creation(&mut self, made: Creation) -> Result<Created, CreateError> {
         let doc = match &made.scene_file {
             Some(file) => {
                 let doc = self.store.open(file)?;
                 if let Some(open) = self.store.get_mut(doc) {
                     open.scene_id = Some(made.id.clone());
                 }
-                self.scene_docs.insert(made.id.clone(), doc);
                 Some(doc)
             }
             None => None,
         };
-        Ok(Created {
-            id: made.id,
-            wrapper: made.wrapper,
-            doc,
-        })
+        if let Some(doc) = doc {
+            self.scene_docs.insert(made.id.clone(), doc);
+        }
+        self.outline = Outline::of(&made.manifest);
+        self.manifest = Some(made.manifest);
+        Ok(Created { id: made.id, doc })
     }
 
-    /// Makes `writes` in order through the store, at most `most` of them.
-    /// True when all were made.
-    fn carry_out(&self, writes: &[Write], most: usize) -> Result<bool, StoreError> {
-        for (done, write) in writes.iter().enumerate() {
-            if done == most {
-                return Ok(false);
+    /// Makes a new `kind` at the place `origin` gives, named from `typed`
+    /// (see [`Self::title_for`]): plans it, makes its writes in order and
+    /// stops at the first that fails, then takes it in. A name taken on disk
+    /// between planning and writing is planned again.
+    pub fn create(
+        &mut self,
+        kind: Kind,
+        origin: &Origin,
+        typed: Option<&str>,
+    ) -> Result<Created, CreateError> {
+        let mut tries = 0;
+        let made = loop {
+            let made = self.plan_creation(kind, origin, typed)?;
+            match made
+                .writes
+                .iter()
+                .try_for_each(|write| self.write_step(write))
+            {
+                Ok(()) => break made,
+                Err(StoreError::File(error)) if already_there(&error) && tries + 1 < TRIES => {
+                    tries += 1;
+                }
+                Err(error) => return Err(error.into()),
             }
-            match write {
-                Write::Folder(path) => self.store.make_folder(path)?,
-                Write::NewFile(path, text) => self.store.write_new(path, text)?,
-                Write::Replace(path, text) => self.store.write(path, text)?,
-            }
-        }
-        Ok(true)
+        };
+        self.finish_creation(made)
     }
 }
