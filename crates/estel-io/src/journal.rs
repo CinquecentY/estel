@@ -38,6 +38,24 @@ pub fn recovery_dir(root: &Path) -> PathBuf {
     root.join(STORY_DIR).join("recovery")
 }
 
+/// One folder of the journal (`LIVE`, `PENDING`, `CORRUPT`, or `""` for
+/// `.story/recovery` itself), when neither it nor any folder on the way to
+/// it is a link. The only way the journal's functions reach their folders:
+/// behind a link nothing is listed, read, written, moved or removed.
+fn folder(root: &Path, gate: &WriteGate, name: &str) -> Result<PathBuf, GateError> {
+    let recovery = recovery_dir(root);
+    let folder = if name.is_empty() {
+        recovery
+    } else {
+        recovery.join(name)
+    };
+    gate.check(&folder)?;
+    if reach(root, &folder) == Reach::Outside {
+        return Err(GateError::Outside { path: folder });
+    }
+    Ok(folder)
+}
+
 /// The name a scene's journal files start with: its id when the id is a
 /// plain name (ASCII letters, digits, `_` and `-`, at most 64), otherwise
 /// the hash of the id. The only place a journal file name is made from an
@@ -250,13 +268,10 @@ pub fn promote_with(
     read: impl Fn(&SceneOnDisk) -> Option<String>,
 ) -> Promotion {
     let mut promotion = Promotion::default();
-    let recovery = recovery_dir(root);
-    if reach(root, &recovery) != Reach::Inside {
+    if folder(root, gate, "").is_err() || !recovery_dir(root).is_dir() {
         return promotion;
     }
-    let live = recovery.join(LIVE);
-    let pending = recovery.join(PENDING);
-    for (path, name) in entries_in(gate, &live) {
+    for (path, name) in entries_in(root, gate, LIVE) {
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
             Err(error) => {
@@ -280,13 +295,13 @@ pub fn promote_with(
         let result = if disk == entry.body() {
             gate.remove(&path)
         } else {
-            make_pending(gate, &pending, &entry).and_then(|()| gate.remove(&path))
+            make_pending(root, gate, &entry).and_then(|()| gate.remove(&path))
         };
         if let Err(error) = result {
             eprintln!("estel: {error}");
         }
     }
-    for (path, name) in entries_in(gate, &pending) {
+    for (path, name) in entries_in(root, gate, PENDING) {
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
             Err(error) => {
@@ -308,11 +323,14 @@ pub fn promote_with(
     promotion
 }
 
-/// The journal files in `folder`, with their names: `.json` files only.
-/// Leftover temporary files of a stopped write are removed; every other
-/// file is left alone.
-fn entries_in(gate: &WriteGate, folder: &Path) -> Vec<(PathBuf, String)> {
-    let Ok(listing) = std::fs::read_dir(folder) else {
+/// The journal files in the journal folder `name`, with their names:
+/// `.json` files only. Leftover temporary files of a stopped write are
+/// removed; every other file is left alone.
+fn entries_in(root: &Path, gate: &WriteGate, name: &str) -> Vec<(PathBuf, String)> {
+    let Ok(folder) = folder(root, gate, name) else {
+        return Vec::new();
+    };
+    let Ok(listing) = std::fs::read_dir(&folder) else {
         return Vec::new();
     };
     let mut found = Vec::new();
@@ -339,8 +357,9 @@ fn entries_in(gate: &WriteGate, folder: &Path) -> Vec<(PathBuf, String)> {
 /// Writes `entry` as a new pending file. Done when a pending file of its
 /// name already holds the same text (a promotion stopped before it removed
 /// its live entry); a name taken by another text gets `-2`, `-3`.
-fn make_pending(gate: &WriteGate, pending: &Path, entry: &Entry) -> Result<(), GateError> {
-    gate.make_folders(pending)?;
+fn make_pending(root: &Path, gate: &WriteGate, entry: &Entry) -> Result<(), GateError> {
+    let pending = folder(root, gate, PENDING)?;
+    gate.make_folders(&pending)?;
     let json = entry.to_json();
     for round in 1.. {
         let target = pending.join(entry.pending_name(round));
@@ -371,10 +390,10 @@ fn quarantine(
     name: &str,
     damage: Damage,
 ) -> Quarantined {
-    let corrupt = recovery_dir(root).join(CORRUPT);
     let stem = name.strip_suffix(EXTENSION).unwrap_or(name);
     let scene = stem_of_file(name).unwrap_or(stem).to_owned();
     let moved = (|| -> Result<PathBuf, GateError> {
+        let corrupt = folder(root, gate, CORRUPT)?;
         gate.make_folders(&corrupt)?;
         let bytes = std::fs::read(from).map_err(|source| crate::fs::FileError::Read {
             path: from.to_path_buf(),
@@ -422,17 +441,16 @@ fn quarantine(
 
 /// Writes `entry` as the live file of its scene.
 pub fn write_live(root: &Path, gate: &WriteGate, entry: &Entry) -> Result<(), GateError> {
-    let file = live_file(root, &entry.doc_id);
-    if let Some(folder) = file.parent() {
-        gate.make_folders(folder)?;
-    }
-    gate.write(&file, entry.to_json())
+    let live = folder(root, gate, LIVE)?;
+    gate.make_folders(&live)?;
+    gate.write(&live_file(root, &entry.doc_id), entry.to_json())
 }
 
 /// Removes the live file of the scene `id`.
 pub fn clear_live(root: &Path, gate: &WriteGate, id: &str) -> Result<(), GateError> {
+    folder(root, gate, LIVE)?;
     let file = live_file(root, id);
-    if !file.exists() {
+    if std::fs::symlink_metadata(&file).is_err() {
         return Ok(());
     }
     gate.remove(&file)
@@ -440,7 +458,7 @@ pub fn clear_live(root: &Path, gate: &WriteGate, id: &str) -> Result<(), GateErr
 
 /// Removes one pending entry: Restore and Discard.
 pub fn remove_pending(root: &Path, gate: &WriteGate, file: &Path) -> Result<(), GateError> {
-    let pending = recovery_dir(root).join(PENDING);
+    let pending = folder(root, gate, PENDING)?;
     if file.parent() != Some(pending.as_path()) {
         return Err(GateError::Outside {
             path: file.to_path_buf(),

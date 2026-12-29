@@ -286,6 +286,98 @@ fn nothing_is_made_or_read_behind_a_link_or_where_nothing_is() {
     );
 }
 
+/// Every file under `folder` with its bytes, without going through a link.
+fn plain_files(folder: &Path) -> BTreeMap<String, Vec<u8>> {
+    fn walk(base: &Path, folder: &Path, into: &mut BTreeMap<String, Vec<u8>>) {
+        let Ok(items) = std::fs::read_dir(folder) else {
+            return;
+        };
+        for item in items.flatten() {
+            let path = item.path();
+            let kind = std::fs::symlink_metadata(&path).unwrap().file_type();
+            if kind.is_symlink() {
+                continue;
+            }
+            if kind.is_dir() {
+                walk(base, &path, into);
+            } else {
+                let name = path.strip_prefix(base).unwrap().to_string_lossy();
+                into.insert(name.replace('\\', "/"), std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    let mut found = BTreeMap::new();
+    walk(folder, folder, &mut found);
+    found
+}
+
+#[test]
+fn no_folder_of_the_journal_is_read_or_written_through_a_link() {
+    let typed = entry(TYPED);
+    let cut = &typed.to_json().into_bytes()[..20];
+    for linked in ["", LIVE, PENDING, CORRUPT] {
+        let (dir, gate) = project();
+        let recovery = recovery_dir(dir.path());
+        // What the linked folder holds, as the journal would write it.
+        let outside = tempfile::tempdir().unwrap();
+        let held = |name: &str| {
+            if linked.is_empty() {
+                outside.path().join(name)
+            } else {
+                outside.path().to_path_buf()
+            }
+        };
+        if linked.is_empty() || linked == LIVE {
+            std::fs::create_dir_all(held(LIVE)).unwrap();
+            std::fs::write(held(LIVE).join("scn_00000001.json"), typed.to_json()).unwrap();
+            std::fs::write(held(LIVE).join("scn_00000009.json"), cut).unwrap();
+        }
+        if linked.is_empty() || linked == PENDING {
+            std::fs::create_dir_all(held(PENDING)).unwrap();
+            let name = typed.pending_name(1);
+            std::fs::write(held(PENDING).join(name), typed.to_json()).unwrap();
+        }
+        if linked == CORRUPT {
+            std::fs::write(outside.path().join("older.json"), "older").unwrap();
+        }
+        // A damaged file of the project's own, where a real folder is.
+        let own = if linked.is_empty() {
+            None
+        } else {
+            let at = if linked == PENDING { LIVE } else { PENDING };
+            std::fs::create_dir_all(recovery.join(at)).unwrap();
+            let file = recovery.join(at).join("scn_00000002.json");
+            std::fs::write(&file, cut).unwrap();
+            Some(file)
+        };
+        link(
+            &if linked.is_empty() {
+                recovery.clone()
+            } else {
+                recovery.join(linked)
+            },
+            outside.path(),
+        );
+        let before = plain_files(outside.path());
+        let found = promote(dir.path(), &gate, &scene(Some(SAVED)));
+        assert!(found.offered.is_empty(), "{linked:?}: {:?}", found.offered);
+        assert_eq!(plain_files(outside.path()), before, "{linked:?}");
+        let copied = plain_files(dir.path())
+            .into_iter()
+            .filter(|(_, bytes)| *bytes == typed.to_json().into_bytes())
+            .count();
+        assert_eq!(copied, 0, "{linked:?}: copied into the project");
+        if linked == CORRUPT {
+            let own = own.as_ref().unwrap();
+            assert_eq!(std::fs::read(own).unwrap(), cut, "not moved out");
+        }
+        // Nor is anything written there later.
+        let refused = journal::write_live(dir.path(), &gate, &typed).is_err();
+        assert_eq!(refused, linked.is_empty() || linked == LIVE, "{linked:?}");
+        assert_eq!(plain_files(outside.path()), before, "{linked:?}");
+    }
+}
+
 #[test]
 fn a_stop_between_any_two_writes_of_promotion_and_quarantine_loses_nothing() {
     // A live entry to promote, one damaged live file and one damaged pending
