@@ -540,6 +540,48 @@ fn a_second_page_carries_its_caret_through_what_the_first_page_does() {
 }
 
 #[test]
+fn a_second_page_keeps_its_caret_in_its_text_through_a_style_a_list_and_a_scene_break() {
+    use estel_core::edit::Style;
+    use estel_ui::prose::commands::Command;
+    use estel_ui::prose::place::Selection;
+    let mut page = open(&files());
+    activate(&mut page);
+    let other = second_view(&mut page);
+    // The other page's caret six bytes into the first paragraph, which is
+    // where the first page's commands act.
+    let inside = place_in(&page, 0, 0, 6);
+    other.update(&mut page.cx, |view, _| {
+        view.set_selection(Some(Selection::caret(inside)))
+    });
+    let where_other = |page: &Page| {
+        page.view.read_with(&page.cx, |window, cx| {
+            let head = other.read(cx).selection().unwrap().head;
+            let session = window.session().read(cx);
+            let blocks = &session.store().get(head.doc).unwrap().doc.blocks;
+            let index = blocks.iter().position(|block| block.id == head.block);
+            (index.map(|at| blocks[at].text().to_owned()), head.byte)
+        })
+    };
+    let first = (Some("First paragraph here.".to_owned()), 6);
+    for (command, shape) in [
+        (
+            Command::Style(Style::Heading(2)),
+            "h2:First paragraph here.",
+        ),
+        (Command::BulletList, "li0:First paragraph here."),
+        (Command::SceneBreak, "hr:"),
+    ] {
+        edit(&mut page, |prose, cx| prose.run_command(command, cx));
+        assert!(
+            blocks(&page, 0).iter().any(|block| block == shape),
+            "{command:?}: {:?}",
+            blocks(&page, 0)
+        );
+        assert_eq!(where_other(&page), first, "after {command:?}");
+    }
+}
+
+#[test]
 fn the_other_page_does_not_scroll_when_the_first_one_edits() {
     let mut page = open(&tall(3));
     activate(&mut page);

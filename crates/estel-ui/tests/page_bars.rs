@@ -353,6 +353,56 @@ async fn the_style_control_shows_and_sets_the_caret_s_block_style(cx: &mut TestA
 }
 
 #[gpui_kit::test]
+async fn the_buttons_measure_28_by_24_and_stand_in_their_groups(cx: &mut TestAppContext) {
+    let win = open(cx, SCENE_TAB).await;
+    let style = rect_of(cx, &win, "format-style").expect("the style control");
+    let at = |cx: &mut TestAppContext, id: &str| rect_of(cx, &win, id).expect(id);
+    let order = [
+        "format-divider-0",
+        "format-text-b",
+        "format-text-italic",
+        "format-text-strikethrough",
+        "format-divider-1",
+        "format-list-bullets",
+        "format-list-numbers",
+        "format-divider-2",
+        "format-asterisk",
+    ];
+    let mut left = style.right();
+    for id in order {
+        let rect = at(cx, id);
+        assert!(rect.x >= left, "{id} at {} stands after {left}", rect.x);
+        if id.starts_with("format-divider") {
+            assert_eq!((rect.width, rect.height), (1.0, 16.0), "{id}");
+        } else {
+            assert_eq!((rect.width, rect.height), (28.0, 24.0), "{id}");
+        }
+        left = rect.right();
+    }
+}
+
+#[gpui_kit::test]
+async fn the_status_row_stands_still_while_a_count_keeps_its_digits(cx: &mut TestAppContext) {
+    let win = open(cx, SCENE_TAB).await;
+    focus_page(cx, &win);
+    press(cx, &win, "end");
+    let parts = |cx: &mut TestAppContext| {
+        ["status-first", "status-dot", "status-second"]
+            .map(|id| rect_of(cx, &win, id).expect(id))
+            .map(|rect| (rect.x, rect.right()))
+    };
+    let counts = |cx: &mut TestAppContext| value_of(cx, &win, "status-counts").unwrap();
+    assert_eq!(counts(cx), "Manuscript: 7 w · Scene: 3 w");
+    let before = parts(cx);
+    type_text(cx, &win, " four");
+    assert_eq!(counts(cx), "Manuscript: 8 w · Scene: 4 w");
+    assert_eq!(parts(cx), before, "no part moved");
+    type_text(cx, &win, " five");
+    assert_eq!(counts(cx), "Manuscript: 9 w · Scene: 5 w");
+    assert_eq!(parts(cx), before, "no part moved");
+}
+
+#[gpui_kit::test]
 async fn choosing_the_style_the_control_shows_changes_nothing(cx: &mut TestAppContext) {
     let win = open(cx, SCENE_TAB).await;
     focus_page(cx, &win);

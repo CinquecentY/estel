@@ -433,15 +433,17 @@ impl MainWindow {
             .border_b_1()
             .border_color(colour(Token::BorderSubtle))
             .overflow_hidden();
-        for left in DIVIDERS {
+        for (at, left) in DIVIDERS.into_iter().enumerate() {
             bar = bar.child(
                 div()
+                    .id(numbered(&format!("format-divider-{at}"), pane))
                     .absolute()
                     .left(px(left))
                     .top(px((FORMAT_BAR - 1.0 - DIVIDER_HEIGHT) / 2.0))
                     .w(px(1.0))
                     .h(px(DIVIDER_HEIGHT))
-                    .bg(colour(Token::BorderSubtle)),
+                    .bg(colour(Token::BorderSubtle))
+                    .test_support(),
             );
         }
         bar = bar.child(self.style_control(pane, rect, top, state.style, view, cx));
@@ -669,13 +671,15 @@ impl MainWindow {
             .flex()
             .items_center()
             .gap(px(STATUS_GAP))
-            .child(first)
+            .child(div().id("status-first").child(first).test_support())
             .child(
                 div()
+                    .id("status-dot")
                     .text_color(colour(Token::TextMuted))
-                    .child(shown::COUNT_DOT),
+                    .child(shown::COUNT_DOT)
+                    .test_support(),
             )
-            .child(second)
+            .child(div().id("status-second").child(second).test_support())
             .on_hover(move |hovered, window, cx| match (&holder, *hovered) {
                 (Some(holder), true) => tooltip::show(
                     &layer,
