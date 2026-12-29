@@ -88,7 +88,7 @@ fn a_new_project_holds_its_empty_folders_and_two_story_files() {
 }
 
 #[test]
-fn an_empty_folder_of_that_name_is_taken_and_a_full_one_never_written() {
+fn an_empty_folder_of_that_name_is_used_and_a_full_one_is_never_written() {
     let parent = tempfile::tempdir().unwrap();
     let empty = parent.path().join("Iron & Rust");
     std::fs::create_dir(&empty).unwrap();
