@@ -205,24 +205,37 @@ async fn a_scene_reached_through_a_link_is_refused_and_nothing_is_written(cx: &m
     let (dir, session) = project(&[("a.md", "---\nid: scn_0000000a\ntitle: T\n---\n\nBody.\n")]);
     let doc = first(&session);
     let session = cx.new(|_| session);
+    // The chapter folder is replaced by a link to a folder outside that
+    // holds the same file.
     let outside = tempfile::tempdir().unwrap();
-    let target = outside.path().join("elsewhere.md");
     let text = "---\nid: scn_0000000a\ntitle: T\n---\n\nBody.\n";
+    let target = outside.path().join("a.md");
     std::fs::write(&target, text).unwrap();
-    std::fs::remove_file(file(&dir)).unwrap();
+    let chapter = chapter(dir.path());
+    let moved = dir.path().join("manuscript").join("Moved");
+    std::fs::rename(&chapter, &moved).unwrap();
     #[cfg(unix)]
-    let made = std::os::unix::fs::symlink(&target, file(&dir));
+    std::os::unix::fs::symlink(outside.path(), &chapter).unwrap();
     #[cfg(windows)]
-    let made = std::os::windows::fs::symlink_file(&target, file(&dir));
-    if let Err(error) = made {
-        eprintln!(
-            "LINK NOT MADE: this machine cannot make a link to a file ({error}); NOT checked"
+    {
+        let made = std::process::Command::new("cmd")
+            .arg("/c")
+            .arg("mklink")
+            .arg("/J")
+            .arg(&chapter)
+            .arg(outside.path())
+            .output()
+            .unwrap();
+        assert!(
+            made.status.success(),
+            "LINK NOT MADE: a junction is needed for this test"
         );
-        return;
     }
+    assert_eq!(std::fs::read_to_string(file(&dir)).unwrap(), text);
     let written = session.update(cx, |s, _| s.set_chronology(doc, Some("Day 4")));
     assert!(written.is_err());
     assert_eq!(std::fs::read_to_string(&target).unwrap(), text);
+    assert_eq!(std::fs::read_to_string(moved.join("a.md")).unwrap(), text);
     session.read_with(cx, |s, _| assert_eq!(s.chronology(doc), None));
 }
 
