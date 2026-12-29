@@ -25,7 +25,7 @@ pub enum GateError {
     File(#[from] FileError),
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct WriteGate {
     /// The project folder, when there is one: nothing outside it, and
     /// nothing reached through a link, is touched.
@@ -194,6 +194,8 @@ impl WriteGate {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::{GateError, WriteGate};
 
     #[test]
@@ -235,6 +237,104 @@ mod tests {
         gate.link_new(&from, &fresh).unwrap();
         assert_eq!(std::fs::read(&fresh).unwrap(), [0x7b, 0xff]);
         assert_eq!(std::fs::read(&from).unwrap(), [0x7b, 0xff]);
+    }
+
+    type Change = fn(&WriteGate, &Path, &Path) -> Result<(), GateError>;
+
+    /// Every change the gate makes, from the folder `from` (holding the file
+    /// `there`) to the folder `to`.
+    const CHANGES: [(&str, Change); 8] = [
+        ("write", |gate, _, to| gate.write(&to.join("new"), "x")),
+        ("write_new", |gate, _, to| {
+            gate.write_new(&to.join("new"), "x")
+        }),
+        ("make_folder", |gate, _, to| {
+            gate.make_folder(&to.join("new"))
+        }),
+        ("make_folders", |gate, _, to| {
+            gate.make_folders(&to.join("new").join("more"))
+        }),
+        ("move_aside", |gate, from, to| {
+            gate.move_aside(&from.join("there"), &to.join("new"))
+        }),
+        ("link_new", |gate, from, to| {
+            gate.link_new(&from.join("there"), &to.join("new"))
+        }),
+        ("remove", |gate, from, _| gate.remove(&from.join("there"))),
+        ("replace", |gate, from, _| {
+            gate.write(&from.join("there"), "y")
+        }),
+    ];
+
+    /// Every file and folder under `folder`, with the bytes of the files.
+    fn tree(folder: &Path) -> Vec<(String, Option<Vec<u8>>)> {
+        let mut found = Vec::new();
+        for item in std::fs::read_dir(folder).unwrap().flatten() {
+            let path = item.path();
+            let name = path.to_string_lossy().into_owned();
+            if path.is_dir() {
+                found.push((name, None));
+                found.extend(tree(&path));
+            } else {
+                found.push((name, Some(std::fs::read(&path).unwrap())));
+            }
+        }
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn every_change_is_refused_once_closed_and_through_a_link() {
+        for (name, change) in CHANGES {
+            // Closed: nothing changes in the project.
+            let folder = tempfile::tempdir().unwrap();
+            std::fs::write(folder.path().join("there"), "kept").unwrap();
+            let gate = WriteGate::new(Some(folder.path()));
+            gate.close();
+            let before = tree(folder.path());
+            let refused = change(&gate, folder.path(), folder.path());
+            assert!(matches!(refused, Err(GateError::Closed { .. })), "{name}");
+            assert_eq!(tree(folder.path()), before, "{name}");
+
+            // Through a link, from it and into it: nothing changes behind it.
+            let outside = tempfile::tempdir().unwrap();
+            std::fs::write(outside.path().join("there"), "kept").unwrap();
+            let link = folder.path().join("link");
+            junction(&link, outside.path());
+            let gate = WriteGate::new(Some(folder.path()));
+            let before = (tree(folder.path()), tree(outside.path()));
+            let inside = folder.path().to_path_buf();
+            let ways = if matches!(name, "move_aside" | "link_new") {
+                vec![(&link, &link), (&inside, &link), (&link, &inside)]
+            } else {
+                vec![(&link, &link)]
+            };
+            for (from, to) in ways {
+                let refused = change(&gate, from, to);
+                assert!(matches!(refused, Err(GateError::Outside { .. })), "{name}");
+                assert_eq!(
+                    (tree(folder.path()), tree(outside.path())),
+                    before,
+                    "{name}"
+                );
+            }
+        }
+    }
+
+    fn junction(at: &Path, to: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(to, at).unwrap();
+        #[cfg(windows)]
+        {
+            let native = |path: &Path| path.to_string_lossy().replace('/', "\\");
+            let made = std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .arg(native(at))
+                .arg(native(to))
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "a junction is needed here");
+        }
     }
 
     #[test]
