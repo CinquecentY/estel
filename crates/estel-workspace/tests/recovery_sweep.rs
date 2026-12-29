@@ -324,8 +324,9 @@ async fn runs_that_once_failed_keep_every_safe_text(cx: &mut TestAppContext) {
         discards: 0,
     };
     // A newer text saved by a stopped save; a restore over the same words
-    // written another way.
-    for seed in [1798559019, 1798559297] {
+    // written another way; a restore of the very text the scene held, not
+    // yet saved.
+    for seed in [1798559019, 1798559297, 1798561274] {
         run(seed, cx, &mut counts);
     }
 }

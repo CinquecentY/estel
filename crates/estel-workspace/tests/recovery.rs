@@ -451,3 +451,21 @@ fn read_only(file: &Path, on: bool) {
         std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).unwrap();
     }
 }
+
+#[gpui_kit::test]
+async fn restoring_the_text_the_scene_already_holds_unsaved_keeps_it_safe(cx: &mut TestAppContext) {
+    let (dir, session) = with_pending(cx);
+    let doc = session.read_with(cx, |s, _| s.store().ids()[0]);
+    // The same words typed again, not yet in the journal.
+    type_at_end(&session, doc, " recovered", cx);
+    session.update(cx, |s, cx| {
+        assert_eq!(s.restore(0, Instant::now(), cx).unwrap(), doc);
+        s.wait_for_writes();
+    });
+    let session = crash_and_open(dir.path(), &session, cx);
+    let texts = offered_texts(&session, cx);
+    assert!(
+        texts.iter().any(|t| t.contains("Alpha. recovered\n")),
+        "{texts:?}"
+    );
+}

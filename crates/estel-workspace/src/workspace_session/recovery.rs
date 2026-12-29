@@ -441,8 +441,19 @@ impl WorkspaceSession {
                 let open = self.store.get(doc).ok_or(RecoveryError::NoEntry)?;
                 (open.scene_id.clone(), open.version)
             }
-            // The scene already holds this text: nothing to keep safe first.
-            None => (None, 0),
+            // The scene already holds this text. When that text is not yet
+            // saved it goes to the journal first, as after an edit.
+            None => {
+                let open = self.store.get(doc).ok_or(RecoveryError::NoEntry)?;
+                if open.is_dirty() {
+                    let kept = (open.scene_id.clone(), open.version);
+                    self.journal.marked.remove(&doc);
+                    self.mirror_now(doc);
+                    kept
+                } else {
+                    (None, 0)
+                }
+            }
         };
         self.remove_offered(&offered.file, removal.0, removal.1)?;
         cx.notify();
