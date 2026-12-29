@@ -461,6 +461,12 @@ impl Render for ToastSlot {
             .text_color(colour(Token::TextPrimary))
             .opacity(pose.opacity)
             .children(parts)
+            // A press on the text stays on the toast, off the page under it.
+            .occlude()
+            .on_mouse_down(gpui_kit::MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
             .on_hover(cx.listener(|this, hovered: &bool, _, _| this.hovered = *hovered))
             .on_action(cx.listener(|this, _: &ToastFollow, window, cx| {
                 if let Some(index) = this.focused_link(window) {

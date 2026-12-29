@@ -759,3 +759,67 @@ fn each_escape_takes_one_step_in_the_window_order() {
     key(&mut page, "escape");
     assert_eq!(editing(&page), None);
 }
+
+fn page_focused(page: &mut Page) -> bool {
+    let focus = page.view.read_with(&page.cx, |window, cx| {
+        window.prose().read(cx).focus_handle().clone()
+    });
+    page.with_window(|window, _| focus.is_focused(window))
+}
+
+#[test]
+fn a_link_of_a_later_toast_never_sends_the_focus_where_an_earlier_toast_came_from() {
+    let mut page = pasted_page();
+    // The toast is reached from the rail, then left by a press on the page.
+    key(&mut page, "f6 f6 shift-f6");
+    let rail = page
+        .view
+        .read_with(&page.cx, |window, _| window.rail_focus().clone());
+    let on_toast = page.view.read_with(&page.cx, |window, cx| {
+        window.overlays.toast.read(cx).first_link()
+    });
+    assert!(page.with_window(|window, _| on_toast.is_some_and(|f| f.is_focused(window))));
+    let (x, y) = page.with_window(|window, _| {
+        let bounds = window.find("prose-editor").bounds();
+        (
+            f32::from(bounds.size.width) / 2.0,
+            30.0_f32.min(f32::from(bounds.size.height)),
+        )
+    });
+    press(&mut page, (x, y), MouseButton::Left);
+    assert!(page_focused(&mut page));
+    // A new toast, and its link followed by the pointer.
+    key(&mut page, "ctrl-end");
+    key(&mut page, "ctrl-v");
+    assert!(toast(&page).is_some());
+    page.with_window(|window, cx| window.click(("toast-link", 1usize), cx));
+    page.cx.run_until_parked();
+    assert!(!page.with_window(|window, _| rail.is_focused(window)));
+    assert!(page_focused(&mut page));
+}
+
+#[test]
+fn a_press_on_the_toasts_text_does_not_reach_the_page_under_it() {
+    let mut page = pasted_page();
+    key(&mut page, "ctrl-home ctrl-home");
+    let before = ends(&page);
+    let (text_at, origin) = page.with_window(|window, _| {
+        let toast = window.find(("toast", 1u64)).bounds();
+        let page = window.find("prose-editor").bounds();
+        (
+            (
+                f32::from(toast.origin.x) + 14.0,
+                f32::from(toast.origin.y + toast.size.height / 2.0),
+            ),
+            (f32::from(page.origin.x), f32::from(page.origin.y)),
+        )
+    });
+    press(
+        &mut page,
+        (text_at.0 - origin.0, text_at.1 - origin.1),
+        MouseButton::Left,
+    );
+    assert_eq!(ends(&page), before);
+    let (_, status) = toast(&page).expect("the toast stays");
+    assert_ne!(status, ToastTransitionStatus::Ending);
+}

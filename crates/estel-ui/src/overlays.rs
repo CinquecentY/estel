@@ -60,9 +60,18 @@ impl Overlays {
             window,
             |this: &mut MainWindow, _, event, window, cx| match event {
                 // The focus goes back to where it was before the toast took
-                // it: the page, with its caret, when nothing else had it.
+                // it, while the toast still has it and that place is still
+                // drawn; else to the page, with its caret.
                 ToastEvent::LeaveFocus | ToastEvent::Followed => {
-                    match this.overlays.toast_return.take() {
+                    let had_focus = this.overlays.toast.read(cx).has_focus(window);
+                    let regions = this.regions(cx);
+                    let back = this
+                        .overlays
+                        .toast_return
+                        .take()
+                        .filter(|_| had_focus)
+                        .filter(|focus| regions.iter().any(|(_, stop)| stop == focus));
+                    match back {
                         Some(focus) => window.focus(&focus, cx),
                         None => this.focus_page(window, cx),
                     }
