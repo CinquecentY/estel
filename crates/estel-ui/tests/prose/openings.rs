@@ -416,3 +416,146 @@ fn the_page_holds_the_row_being_read_when_an_opening_above_it_comes_in() {
             .any(|(_, _, heading)| heading == "Arc I: The Rust Road")
     );
 }
+
+#[test]
+fn the_openings_are_set_at_their_sizes_trackings_colours_and_distances() {
+    use estel_ui::prose::frame::PaintItem;
+    use estel_ui::theme::{Theme, Token};
+    let mut page = open_story();
+    show(&mut page, Scope::Manuscript);
+    key(&mut page, "ctrl-end ctrl-home");
+    let theme = Theme::new(ThemeName::SlateDark);
+    let colour = |token| gpui_kit::Hsla::from(theme.color(token).rgba());
+    let items = page.view.read_with(&page.cx, |main, cx| {
+        main.prose().read(cx).paint_items().to_vec()
+    });
+    // Every line of an opening: its size, top, line height, tracking, colour
+    // and left edge.
+    let lines: Vec<(f32, f32, f32, f32, gpui_kit::Hsla, f32)> = items
+        .iter()
+        .filter_map(|item| match item {
+            PaintItem::Glyphs {
+                line,
+                x,
+                y,
+                line_height,
+                tracking,
+                color,
+            } => Some((
+                f32::from(line.font_size),
+                *y,
+                *line_height,
+                *tracking,
+                *color,
+                *x,
+            )),
+            _ => None,
+        })
+        .collect();
+    let near =
+        |a: f32, b: f32, what: &str| assert!((a - b).abs() < 0.01, "{what}: {a} against {b}");
+    let story = lines
+        .iter()
+        .find(|line| line.0 == 64.0)
+        .expect("the story title");
+    let labels: Vec<_> = lines.iter().filter(|line| line.0 == 11.0).collect();
+    let arc = lines
+        .iter()
+        .find(|line| line.0 == 44.0)
+        .expect("an arc title");
+    let chapter = lines
+        .iter()
+        .find(|line| line.0 == 30.0)
+        .expect("a chapter title");
+    // The story: 72 px below the padding, 64/1.1, tracked -0.015 em.
+    near(story.1, 40.0 + 72.0, "story title top");
+    near(story.2, 64.0 * 1.1, "story line height");
+    near(story.3, 64.0 * -0.015, "story tracking");
+    assert_eq!(story.4, colour(Token::TextPrimary));
+    let story_bottom = story.1 + story.2;
+    // The mark: 40 px, 18 px below the title, its top star in the brand
+    // colour and the lower two in the text colour.
+    let shapes: Vec<(f32, f32, gpui_kit::Hsla)> = items
+        .iter()
+        .filter_map(|item| match item {
+            PaintItem::Shape { corners, color } => {
+                let top = corners.iter().map(|c| c.1).fold(f32::MAX, f32::min);
+                let bottom = corners.iter().map(|c| c.1).fold(f32::MIN, f32::max);
+                Some((top, bottom, *color))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(!shapes.is_empty(), "the mark is drawn");
+    let mark_top = story_bottom + 18.0;
+    assert!(
+        shapes
+            .iter()
+            .all(|s| s.0 >= mark_top - 0.5 && s.1 <= mark_top + 40.5)
+    );
+    assert!(shapes.iter().any(|s| s.2 == colour(Token::Brand)));
+    assert!(shapes.iter().any(|s| s.2 == colour(Token::TextPrimary)));
+    // No label and no rule over the story.
+    assert!(labels.iter().all(|label| label.1 > mark_top + 40.0));
+    // The arc: 88 px above (the larger of the story's 72 below and the arc's
+    // 88 above), the label 11/600, 0.14 em, muted, on a 16 px line with a
+    // 1 px strong hairline 20 px clear of it each side, the title 44/1.15,
+    // -0.01 em, 18 px below the label.
+    let arc_label = labels[0];
+    near(arc_label.1, mark_top + 40.0 + 88.0, "arc label top");
+    near(arc_label.2, 16.0, "arc label line");
+    near(arc_label.3, 11.0 * 0.14, "label tracking");
+    assert_eq!(arc_label.4, colour(Token::TextMuted));
+    let rules: Vec<(f32, f32, f32, f32)> = items
+        .iter()
+        .filter_map(|item| match item {
+            PaintItem::Rect {
+                x,
+                y,
+                width,
+                height,
+                color,
+            } if *color == colour(Token::BorderStrong) && *y < arc.1 => {
+                Some((*x, *y, *width, *height))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rules.len(), 2, "{rules:?}");
+    for rule in &rules {
+        near(rule.3, 1.0, "rule width");
+        near(rule.1, arc_label.1 + 7.5, "rule centred on the label line");
+    }
+    near(
+        arc_label.5 - (rules[0].0 + rules[0].2),
+        20.0,
+        "clear left of the label",
+    );
+    near(arc.1, arc_label.1 + 16.0 + 18.0, "arc title top");
+    near(arc.2, 44.0 * 1.15, "arc line height");
+    near(arc.3, 44.0 * -0.01, "arc tracking");
+    // The chapter: 72 px below the arc, label on its own line box, the title
+    // 30/1.2, -0.01 em, 4 px under the label, left-aligned, the prose 22 px
+    // below it.
+    let chapter_label = labels[1];
+    near(chapter_label.1, arc.1 + arc.2 + 72.0, "chapter label top");
+    near(
+        chapter.1,
+        chapter_label.1 + chapter_label.2 + 4.0,
+        "chapter title top",
+    );
+    near(chapter.2, 30.0 * 1.2, "chapter line height");
+    near(chapter.3, 30.0 * -0.01, "chapter tracking");
+    near(
+        chapter.5,
+        chapter_label.5,
+        "the title starts where the label does",
+    );
+    let first_row = page.rows()[0].clone();
+    near(first_row.0, chapter.5, "the column's left edge");
+    near(
+        first_row.1,
+        chapter.1 + chapter.2 + 22.0,
+        "prose below the title",
+    );
+}
