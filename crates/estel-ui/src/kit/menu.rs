@@ -233,17 +233,22 @@ pub fn step(entries: &[MenuEntry], from: Option<usize>, back: bool) -> Option<us
         .filter(|(_, entry)| matches!(entry, MenuEntry::Item(item) if !item.muted))
         .map(|(index, _)| index)
         .collect();
-    if rows.is_empty() {
+    let at = from.and_then(|from| rows.iter().position(|&row| row == from));
+    step_in(rows.len(), at, back).map(|next| rows[next])
+}
+
+/// The rule of `step` for a list of `count` rows that can all be chosen:
+/// one row on, round the ends; from nothing the first (or last) row.
+pub fn step_in(count: usize, at: Option<usize>, back: bool) -> Option<usize> {
+    if count == 0 {
         return None;
     }
-    let at = from.and_then(|from| rows.iter().position(|&row| row == from));
-    let next = match (at, back) {
+    Some(match (at.filter(|&at| at < count), back) {
         (None, false) => 0,
-        (None, true) => rows.len() - 1,
-        (Some(at), false) => (at + 1) % rows.len(),
-        (Some(at), true) => (at + rows.len() - 1) % rows.len(),
-    };
-    Some(rows[next])
+        (None, true) => count - 1,
+        (Some(at), false) => (at + 1) % count,
+        (Some(at), true) => (at + count - 1) % count,
+    })
 }
 
 /// The next row after `from` whose label starts with `letter`, round the

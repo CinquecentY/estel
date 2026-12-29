@@ -496,6 +496,42 @@ async fn typed_label(cx: &mut TestAppContext) -> (Win, std::path::PathBuf) {
 }
 
 #[gpui_kit::test]
+async fn the_picker_s_caret_is_the_primary_ink_in_every_theme(cx: &mut TestAppContext) {
+    let (win, _) = typed_label(cx).await;
+    cx.update_window(win.handle, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    for theme in ThemeName::ALL {
+        with(cx, &win, |window, cx| {
+            window.dispatch_action(Box::new(SetTheme(theme)), cx);
+        });
+        // A key shows the caret at once.
+        press(cx, &win, "end");
+        let field = rect_of(cx, &win, "chronology-text").expect("the field");
+        let primary = gpui_kit::Hsla::from(
+            estel_ui::theme::Theme::new(theme)
+                .color(estel_ui::theme::Token::TextPrimary)
+                .rgba(),
+        );
+        let want = gpui_kit::fill(gpui_kit::Bounds::default(), primary).background;
+        let caret = with(cx, &win, |window, _| {
+            let scale = window.scale_factor();
+            window.painted_quads().into_iter().find(|quad| {
+                let b = quad.bounds;
+                let (x, y) = (b.origin.x.0 / scale, b.origin.y.0 / scale);
+                b.size.width.0 / scale <= 2.0
+                    && x >= field.x
+                    && x <= field.right()
+                    && y >= field.y - 4.0
+                    && y <= field.bottom()
+            })
+        });
+        let caret = caret.unwrap_or_else(|| panic!("a caret in {theme:?}"));
+        assert_eq!(caret.background, want, "{theme:?}");
+    }
+}
+
+#[gpui_kit::test]
 async fn closing_the_tab_writes_the_label_typed_into_the_picker(cx: &mut TestAppContext) {
     let (win, file) = typed_label(cx).await;
     press(cx, &win, "ctrl-w");
@@ -537,6 +573,39 @@ async fn the_picker_lists_nearby_labels_and_arrows_pick_one(cx: &mut TestAppCont
         std::fs::read_to_string(file).unwrap(),
         "---\nid: s2\nchronology: Day 14\n---\n\nFour five.\n"
     );
+}
+
+#[gpui_kit::test]
+async fn the_picker_s_arrows_go_round_the_ends_as_a_menu_s_do(cx: &mut TestAppContext) {
+    let win = open(cx, MANUSCRIPT_TAB).await;
+    let docs = page_docs(cx, &win);
+    win.view.update(cx, |main, cx| {
+        main.session()
+            .update(cx, |s, _| s.set_chronology(docs[2], Some("Day 16")))
+            .unwrap();
+    });
+    focus_page(cx, &win);
+    caret_in(cx, &win, 1);
+    with(cx, &win, |window, cx| window.click("chronology-pill", cx));
+    let lit = |cx: &mut TestAppContext| {
+        win.view
+            .read_with(cx, |main, _| main.picker.as_ref().unwrap().highlighted)
+    };
+    assert_eq!(lit(cx), None);
+    let mut expected = None;
+    for (key, back) in [("up", true), ("down", false), ("up", true), ("down", false)] {
+        press(cx, &win, key);
+        expected = estel_ui::kit::menu::step_in(2, expected, back);
+        assert_eq!(lit(cx), expected, "after {key}");
+    }
+    // Up from nothing is the last row; down from the last is the first.
+    assert_eq!(
+        estel_ui::kit::menu::step_in(2, None, true),
+        Some(1),
+        "the shared rule"
+    );
+    assert_eq!(estel_ui::kit::menu::step_in(2, Some(1), false), Some(0));
+    assert_eq!(estel_ui::kit::menu::step_in(2, Some(0), true), Some(1));
 }
 
 #[gpui_kit::test]

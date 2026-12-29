@@ -18,7 +18,7 @@ use crate::MainWindow;
 use crate::kit::menu::{self as kit_menu, overlay_shadow};
 use crate::prose::view::ProseView;
 use crate::shown_text as shown;
-use crate::theme::{ActiveTheme, Token};
+use crate::theme::{ActiveTheme, Theme, Token};
 
 /// The panel: its width, its corners, the space inside it and the gap
 /// between it and the pill.
@@ -97,6 +97,19 @@ pub fn place(pill: Rect, height: f32, window: (f32, f32)) -> (f32, f32) {
         (pill.y - GAP - height).max(margin)
     };
     (x, y)
+}
+
+/// The field's inks: its text and caret in the primary ink, a selection in
+/// the theme's selection fill.
+pub fn field_style(theme: &Theme) -> InputEditorStyle {
+    let colour = |token| theme.color(token).rgba();
+    InputEditorStyle {
+        foreground: colour(Token::TextPrimary).into(),
+        muted_foreground: colour(Token::TextMuted).into(),
+        selection: colour(Token::SelectionBg).into(),
+        caret: colour(Token::TextPrimary).into(),
+        ..InputEditorStyle::default()
+    }
 }
 
 impl MainWindow {
@@ -255,16 +268,8 @@ impl MainWindow {
                 .then(|| picker.field.read(cx).value().to_string()),
         )
         .len();
-        if count == 0 {
-            picker.highlighted = None;
-        } else {
-            picker.highlighted = Some(match (picker.highlighted, back) {
-                (None, false) => 0,
-                (None, true) => count - 1,
-                (Some(at), false) => (at + 1) % count,
-                (Some(at), true) => (at + count - 1) % count,
-            });
-        }
+        // The shared menus' rule.
+        picker.highlighted = kit_menu::step_in(count, picker.highlighted, back);
         cx.notify();
     }
 
@@ -277,13 +282,9 @@ impl MainWindow {
         let picker = self.picker.as_ref()?;
         let theme = cx.global::<ActiveTheme>().0;
         let colour = |token| theme.color(token).rgba();
-        let style = InputEditorStyle {
-            foreground: colour(Token::TextPrimary).into(),
-            muted_foreground: colour(Token::TextMuted).into(),
-            selection: colour(Token::SelectionBg).into(),
-            caret: colour(Token::TextPrimary).into(),
-            ..InputEditorStyle::default()
-        };
+        let style = field_style(&theme);
+        // The field draws its text in the ink of the element round it.
+        let ink = style.foreground;
         picker
             .field
             .update(cx, |field, _| field.set_editor_style(style));
@@ -325,12 +326,20 @@ impl MainWindow {
                     .border_color(accent)
                     .opacity(GLOW_ALPHA),
             )
-            .child(div().flex_1().min_w_0().child(Input::new(&picker.field)));
+            .child(
+                div()
+                    .id("chronology-text")
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(ink)
+                    .child(Input::new(&picker.field))
+                    .test_support(),
+            );
         let current = picker.before.clone();
         let list = rows.into_iter().enumerate().map(|(index, label)| {
             let lit = picker.highlighted == Some(index);
             let checked = current.as_deref() == Some(label.as_str());
-            let (background, ink) = kit_menu::row_tokens(lit);
+            let (background, _) = kit_menu::row_tokens(lit);
             div()
                 .id(("chronology-row", index))
                 .role(Role::ListBoxOption)
@@ -343,14 +352,14 @@ impl MainWindow {
                 .rounded(px(kit_menu::ROW_RADIUS))
                 .when_some(background, |row, token| row.bg(colour(token)))
                 .hover(|style| style.bg(colour(Token::BgOverlayHover)))
-                .text_color(colour(ink))
+                .text_color(colour(Token::TextPrimary))
                 .child(div().flex_1().min_w_0().truncate().child(label))
                 .children(checked.then(|| {
                     svg()
                         .flex_none()
                         .path(icons::path("check", Weight::Regular))
                         .size(px(CHECK))
-                        .text_color(colour(Token::TextSecondary))
+                        .text_color(colour(Token::AccentPrimary))
                 }))
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -429,6 +438,19 @@ mod tests {
             labels(&["Day 14 — Dusk"])
         );
         assert!(filter(&nearby, Some("Week".into())).is_empty());
+    }
+
+    #[test]
+    fn the_field_s_text_and_caret_are_the_primary_ink_in_every_theme() {
+        use crate::theme::ThemeName;
+        for name in ThemeName::ALL {
+            let theme = Theme::new(name);
+            let colour = |token| gpui_kit::Hsla::from(theme.color(token).rgba());
+            let style = field_style(&theme);
+            assert_eq!(style.foreground, colour(Token::TextPrimary), "{name:?}");
+            assert_eq!(style.caret, colour(Token::TextPrimary), "{name:?}");
+            assert_eq!(style.selection, colour(Token::SelectionBg), "{name:?}");
+        }
     }
 
     #[test]
