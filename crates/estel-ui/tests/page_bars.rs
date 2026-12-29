@@ -532,3 +532,95 @@ async fn hiding_the_timeline_gives_the_page_its_width_and_is_kept(cx: &mut TestA
     assert!(rect_of(cx, &win, "story-timeline").is_some());
     assert_eq!(rect_of(cx, &win, "prose-editor").unwrap().width, wide);
 }
+
+#[gpui_kit::test]
+async fn a_selection_across_scenes_counts_every_part_and_no_marker(cx: &mut TestAppContext) {
+    let win = open(cx, MANUSCRIPT_TAB).await;
+    focus_page(cx, &win);
+    let docs = page_docs(cx, &win);
+    with(cx, &win, |_, cx| {
+        let main = win.view.read(cx);
+        let store = main.session().read(cx).store();
+        let place = |doc: DocId, end: bool| {
+            let block = store.get(doc).unwrap().doc.blocks.last().unwrap();
+            estel_ui::prose::place::Place {
+                doc,
+                block: block.id,
+                byte: if end { block.text().len() } else { 0 },
+                affinity: Default::default(),
+            }
+        };
+        let selection = estel_ui::prose::place::Selection {
+            anchor: place(docs[0], false),
+            head: place(docs[2], true),
+        };
+        let prose = main.prose().clone();
+        prose.update(cx, |page, cx| {
+            page.set_selection(Some(selection));
+            cx.notify();
+        });
+    });
+    let counts = value_of(cx, &win, "status-counts").expect("the counts");
+    // The caret is at the end, in the third scene.
+    assert_eq!(counts, "Selection: 7 w · Scene: 2 w");
+}
+
+fn long_scene_window_session() -> tempfile::TempDir {
+    let folder = project(SCENE_TAB);
+    let body: Vec<String> = (0..300)
+        .map(|n| format!("Paragraph {n} of a long scene that fills many pages."))
+        .collect();
+    write(
+        folder.path(),
+        "manuscript/One/a.md",
+        &format!("---\nid: s1\n---\n\n{}\n", body.join("\n\n")),
+    );
+    folder
+}
+
+#[gpui_kit::test]
+async fn a_click_on_the_timeline_jumps_and_the_wheel_over_it_scrolls(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.update(estel_ui::prepare_app);
+    let folder = long_scene_window_session();
+    let (session, _) = WorkspaceSession::open_project(folder.path()).expect("a project");
+    let (handle, view) = cx
+        .update(|cx| open_main_window(cx, ThemeName::SlateDark, session))
+        .await
+        .expect("the main window opens");
+    let win = Win {
+        folder,
+        handle,
+        view,
+    };
+    resize(cx, &win, 1440.0, 900.0);
+    let top = |cx: &mut TestAppContext| {
+        win.view
+            .read_with(cx, |main, cx| main.prose().read(cx).page().scroll_top())
+    };
+    assert_eq!(top(cx), 0.0);
+    let rail = rect_of(cx, &win, "story-timeline").expect("a timeline");
+    with(cx, &win, |window, cx| {
+        window.click_at(
+            "story-timeline",
+            gpui_kit::point(px(rail.width / 2.0), px(rail.height - 2.0)),
+            cx,
+        );
+    });
+    let (bottom, most) = win.view.read_with(cx, |main, cx| {
+        let page = main.prose().read(cx).page();
+        (
+            page.scroll_top(),
+            page.total_height() - page.viewport_height(),
+        )
+    });
+    assert!((bottom - most).abs() < 1.0, "{bottom} against {most}");
+    with(cx, &win, |window, cx| {
+        window.scroll(
+            "story-timeline",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(300.0))),
+            cx,
+        );
+    });
+    assert!(top(cx) < bottom, "the wheel over the rail scrolls the page");
+}
