@@ -443,10 +443,11 @@ impl WorkspaceSession {
         Some(body_of(&text))
     }
 
-    /// Restore Recovered Text: the entry's body becomes the scene's text as
-    /// one step `Ctrl+Z` takes back; a scene that is not found is made new
-    /// first. The pending entry is removed only once the text is in a live
-    /// entry or the file. Returns the document restored into.
+    /// Restore Recovered Text: the blocks of the entry's text become the
+    /// scene's, as one step `Ctrl+Z` takes back; a scene that is not found
+    /// is made new first. The pending entry is removed once the text is
+    /// safe: in a live entry or the file, or at once when the scene already
+    /// holds it saved. Returns the document restored into.
     pub fn restore(
         &mut self,
         index: usize,

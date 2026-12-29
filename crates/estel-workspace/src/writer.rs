@@ -86,6 +86,8 @@ struct Queue {
     /// The thread has ended, however it ended: nothing queued is done, and
     /// whoever waits for an answer gets none at once.
     ended: bool,
+    /// A mirror came after the thread ended, and the log was told.
+    dropped_told: bool,
 }
 
 /// Locks the queue, also after a thread that held it ended in a panic.
@@ -117,6 +119,7 @@ pub struct Writer {
     thread: Option<JoinHandle<()>>,
     /// How many failed mirrors were logged.
     logged: Arc<AtomicUsize>,
+    root: PathBuf,
 }
 
 impl std::fmt::Debug for Writer {
@@ -153,6 +156,7 @@ impl Writer {
             shared,
             thread: Some(thread),
             logged,
+            root: root.to_path_buf(),
         }
     }
 
@@ -197,9 +201,23 @@ impl Writer {
     /// Queues a mirror of a scene. While an earlier mirror of it still
     /// waits, only its snapshot is replaced: the queue never grows behind a
     /// slow disk.
+    /// Once the thread has ended the mirror is dropped, and the first one
+    /// dropped is logged.
     pub fn mirror(&self, snapshot: Snapshot) {
         let mut queue = queue_of(&self.shared);
         if queue.ended {
+            if !std::mem::replace(&mut queue.dropped_told, true) {
+                self.logged.fetch_add(1, Ordering::SeqCst);
+                let file = journal::live_file(&self.root, &snapshot.scene);
+                let shown = file.strip_prefix(&self.root).unwrap_or(&file);
+                estel_io::log::line(
+                    &self.root,
+                    &format!(
+                        "{} was not written: the journal has stopped; the unsaved text stays in memory",
+                        shown.to_string_lossy().replace('\\', "/")
+                    ),
+                );
+            }
             return;
         }
         let scene = snapshot.scene.clone();

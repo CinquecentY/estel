@@ -164,3 +164,39 @@ fn a_new_scene_made_but_not_opened_is_logged_as_made() {
     );
     assert!(!error.to_string().contains("not made"), "{error}");
 }
+
+#[test]
+fn a_mirror_after_the_writer_has_ended_is_logged_once() {
+    logs();
+    let (_dir, root) = project();
+    let (mut session, _) = WorkspaceSession::open_project(&root).unwrap();
+    let gate = session.store().gate().clone();
+    let writer = estel_workspace::writer::Writer::start(&root, gate, None);
+    writer.halt();
+    // The halt ends the thread; a wait returns once it has.
+    writer.wait();
+    let snapshot = || estel_workspace::writer::Snapshot {
+        scene: "s1".into(),
+        path: "manuscript/One/a.md".into(),
+        file: root.join("manuscript/One/a.md"),
+        revision: 1,
+        base_hash: "0".into(),
+        doc: estel_core::SceneDoc::parse("Hidden words.\n").unwrap(),
+        stamp: None,
+    };
+    let before = lines_of(&root).len();
+    writer.mirror(snapshot());
+    writer.mirror(snapshot());
+    let lines = lines_of(&root);
+    assert_eq!(
+        &lines[before..],
+        [
+            ".story/recovery/live/s1.json was not written: the journal has stopped; \
+          the unsaved text stays in memory"
+        ]
+    );
+    assert_eq!(writer.failures_logged(), 1);
+    kept_out(&lines);
+    drop(writer);
+    session.release();
+}

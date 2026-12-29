@@ -723,3 +723,36 @@ async fn a_restore_that_fails_keeps_the_window_and_the_copy(cx: &mut TestAppCont
     );
     assert!(file.exists());
 }
+
+#[gpui_kit::test]
+async fn after_a_restore_that_fails_the_list_has_the_focus_again(cx: &mut TestAppContext) {
+    let dir = project(&[ONE]);
+    leave_pending(
+        dir.path(),
+        "scn_0000000a",
+        "a.md",
+        ARRIVAL_MORE,
+        "2026-12-29T18:51:00Z",
+    );
+    let (session, _) = WorkspaceSession::open_project(dir.path()).unwrap();
+    let win = open(cx, session, ThemeName::SlateDark).await;
+    let live = recovery_dir(dir.path()).join(estel_io::journal::LIVE);
+    std::fs::write(&live, "not a folder").unwrap();
+    press(cx, &win, "tab");
+    assert!(focused(cx, &win, |main| main
+        .recovery
+        .as_ref()
+        .unwrap()
+        .focus
+        .restore
+        .clone()));
+    press(cx, &win, "enter");
+    assert!(recovery_open(cx, &win));
+    assert!(focused(cx, &win, |main| main
+        .recovery
+        .as_ref()
+        .unwrap()
+        .focus
+        .list
+        .clone()));
+}

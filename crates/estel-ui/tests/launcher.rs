@@ -1111,3 +1111,34 @@ async fn the_foreign_folder_dialog_opens_without_a_ring_until_a_key_moves_the_fo
     let middle = with(cx, &win, |window, _| window.find("dialog-middle").bounds());
     assert_eq!(ring, Some(middle));
 }
+
+#[gpui_kit::test]
+async fn a_project_opened_by_a_key_shows_its_recovery_window_without_a_ring(
+    cx: &mut TestAppContext,
+) {
+    let places = Places::new().with_last_place();
+    let story = plain_project(places.parent.path(), "Story", "Story");
+    let mut entry = estel_io::journal::Entry::new(
+        "scn_0000000a",
+        "manuscript/Chapter/a.md",
+        "Words. And more.\n".to_owned(),
+        String::new(),
+    );
+    entry.written_at = "2026-12-29T18:51:00Z".to_owned();
+    let pending = estel_io::journal::recovery_dir(&story).join(estel_io::journal::PENDING);
+    std::fs::create_dir_all(&pending).unwrap();
+    std::fs::write(pending.join(entry.pending_name(1)), entry.to_json()).unwrap();
+    let list = estel_io::recent::touched(Vec::new(), &story, "Story", "t1".into());
+    estel_io::recent::write(&places.recent_file(), &list).unwrap();
+    let win = launcher(cx, &places).await;
+    press(cx, &win, "tab tab");
+    press(cx, &win, "enter");
+    assert_eq!(project_folder(cx, &win).as_deref(), Some(story.as_path()));
+    assert!(win.view.read_with(cx, |main, _| main.recovery.is_some()));
+    assert!(
+        !shows(cx, &win, "focus-ring"),
+        "no ring before the next key"
+    );
+    press(cx, &win, "down");
+    assert!(shows(cx, &win, "focus-ring"));
+}

@@ -43,7 +43,8 @@ pub fn append(folder: &Path, project: &Path, line: &str) -> std::io::Result<()> 
         .create(true)
         .append(true)
         .open(&file)?;
-    writeln!(out, "{time} {}: {line}", project.display())
+    // One write for the whole line, so lines from two threads never mix.
+    out.write_all(format!("{time} {}: {line}\n", project.display()).as_bytes())
 }
 
 #[cfg(test)]
