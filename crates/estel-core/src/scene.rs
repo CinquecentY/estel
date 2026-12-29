@@ -416,7 +416,7 @@ impl Block {
     /// numbered, forgets the sign of its list.
     pub fn set_kind(&mut self, kind: BlockKind) {
         if self.kind != kind {
-            let ordered = |kind| match kind {
+            let ordered = |of: BlockKind| match of {
                 BlockKind::ListItem { ordered, .. } => Some(ordered),
                 _ => None,
             };

@@ -1767,20 +1767,18 @@ fn a_new_bullet_list_before_lists_of_other_signs_is_written_with_a_hyphen() {
 #[test]
 fn a_bullet_toggled_inside_a_nested_numbered_list_never_mixes_the_signs() {
     let file = "1. a\n   1) b\n   2) c\n2. d\n";
-    for toggled in [1, 2] {
+    // The first item of the nested list gives the whole list its kind.
+    for (toggled, expected) in [
+        (1, "1. a\n   - b\n   - c\n2. d\n"),
+        (2, "1. a\n   1) b\n   2) c\n2. d\n"),
+    ] {
         let mut blocks = SceneDoc::parse(file).unwrap().blocks;
         blocks[toggled].set_kind(BlockKind::ListItem {
             ordered: false,
             index: 0,
             depth: 1,
         });
-        let written = save_twice(blocks);
-        for mixed in ["1* ", "1- ", "2* ", "2- ", ".) ", ")) "] {
-            assert!(!written.contains(mixed), "{written:?}");
-        }
-        for word in ['a', 'b', 'c', 'd'] {
-            assert_eq!(count(&written, word), 1, "{written:?}");
-        }
+        assert_eq!(save_twice(blocks), expected, "item {toggled}");
     }
 }
 
