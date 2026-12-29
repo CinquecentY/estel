@@ -825,6 +825,48 @@ async fn thirty_tabs_keep_the_strip_34_px_and_scroll_sideways(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
+async fn the_whole_active_tab_close_mark_included_is_brought_into_a_narrow_strip(
+    cx: &mut TestAppContext,
+) {
+    let folder = project(None);
+    write(
+        folder.path(),
+        "manuscript/Two/c.md",
+        "---\nid: s3\ntitle: A Very Long Title That Runs Well Past The Widest Tab Allowed\n---\n\nGamma.\n",
+    );
+    let session = r#"{ "panes": [ { "tabs": [ {"kind":"scene","id":"s1"}, {"kind":"scene","id":"s2"},
+            {"kind":"manuscript"}, {"kind":"container","id":"ch_2","preview":true} ], "active": 3 },
+            { "tabs": [ {"kind":"scene","id":"s1"} ] } ],
+         "active_pane": 0, "left_dock": { "open": true, "width": 244 } }"#;
+    write(folder.path(), ".story/workspace.json", session);
+    let win = open_folder(cx, folder).await;
+    let in_view = |cx: &mut TestAppContext, width: f32| {
+        let strip = rect_of(cx, &win, "tabs").unwrap();
+        let last = tab_id(cx, &win, 0, 3);
+        let close = rect_of(cx, &win, ("tab-close", last.0 as usize)).unwrap();
+        assert!(
+            close.x >= strip.x - 0.5 && close.right() <= strip.right() + 0.5,
+            "{width}: {close:?} in {strip:?}"
+        );
+    };
+    for width in [1440.0, 1380.0, 1500.0] {
+        resize(cx, &win, width, 900.0);
+        in_view(cx, width);
+    }
+    // The short preview gives way to a long one in its place.
+    cx.update_window(win.handle, |_, window, cx| {
+        win.view.update(cx, |main, cx| {
+            main.open_scope(scene("s3"), Opening::Preview, window, cx);
+        });
+    })
+    .unwrap();
+    for _ in 0..4 {
+        draw(cx, &win);
+    }
+    in_view(cx, 1500.0);
+}
+
+#[gpui_kit::test]
 async fn closing_pane_twos_last_tab_leaves_one_full_width_pane(cx: &mut TestAppContext) {
     let win = open(cx, None).await;
     let full = rect_of(cx, &win, "pane").unwrap();
