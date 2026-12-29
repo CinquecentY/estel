@@ -600,6 +600,9 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The style the control shows is the one in force: choosing it again
+        // changes nothing, so a list item stays a list item.
+        let shown_style = page.read(cx).format_state(cx).style;
         let entries = STYLES
             .iter()
             .map(|&style| {
@@ -609,7 +612,9 @@ impl MainWindow {
                     label: style_name(style).into(),
                     shortcut: None,
                     action: std::rc::Rc::new(move |_: &mut Window, cx: &mut App| {
-                        page.update(cx, |page, cx| page.run_command(Command::Style(style), cx));
+                        if style != shown_style {
+                            page.update(cx, |page, cx| page.run_command(Command::Style(style), cx));
+                        }
                     }),
                     muted: false,
                 })

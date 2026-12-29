@@ -353,6 +353,38 @@ async fn the_style_control_shows_and_sets_the_caret_s_block_style(cx: &mut TestA
 }
 
 #[gpui_kit::test]
+async fn choosing_the_style_the_control_shows_changes_nothing(cx: &mut TestAppContext) {
+    let win = open(cx, SCENE_TAB).await;
+    focus_page(cx, &win);
+    with(cx, &win, |window, cx| {
+        window.click("format-list-bullets", cx)
+    });
+    let before = scene_markdown(cx, &win, 0);
+    assert!(before.contains("\n- One two three."), "{before}");
+    assert_eq!(value_of(cx, &win, "format-style").as_deref(), Some("Body"));
+    with(cx, &win, |window, cx| window.click("format-style", cx));
+    cx.executor().advance_clock(Duration::from_millis(200));
+    // The first row is the style shown.
+    assert_eq!(
+        label_of(cx, &win, ("menu-row", 0usize)).as_deref(),
+        Some("Body")
+    );
+    with(cx, &win, |window, cx| {
+        window.click(("menu-row", 0usize), cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(scene_markdown(cx, &win, 0), before, "the list stays");
+    // Another style does change the block.
+    with(cx, &win, |window, cx| window.click("format-style", cx));
+    cx.executor().advance_clock(Duration::from_millis(200));
+    with(cx, &win, |window, cx| {
+        window.click(("menu-row", 4usize), cx)
+    });
+    cx.run_until_parked();
+    assert!(scene_markdown(cx, &win, 0).contains("\n> One two three."));
+}
+
+#[gpui_kit::test]
 async fn the_list_and_scene_break_buttons_change_the_block_in_one_step(cx: &mut TestAppContext) {
     let win = open(cx, SCENE_TAB).await;
     focus_page(cx, &win);
