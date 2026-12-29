@@ -662,7 +662,9 @@ fn diff_box(changes: &WordDiff, theme: &crate::theme::Theme) -> impl IntoElement
             let mut marks = Vec::new();
             for piece in pieces {
                 let start = text.len();
-                text.push_str(&piece.text);
+                // A paragraph is shown as one run of text: its line ends
+                // are spaces, and nothing trails at its end.
+                text.push_str(&piece.text.replace('\n', " "));
                 let style = match piece.kind {
                     Kind::Same => continue,
                     Kind::Removed => HighlightStyle {
@@ -682,6 +684,13 @@ fn diff_box(changes: &WordDiff, theme: &crate::theme::Theme) -> impl IntoElement
                 };
                 marks.push((start..text.len(), style));
             }
+            let end = text.trim_end().len();
+            text.truncate(end);
+            for (range, _) in &mut marks {
+                range.end = range.end.min(end);
+                range.start = range.start.min(range.end);
+            }
+            marks.retain(|(range, _)| !range.is_empty());
             div()
                 .id(("recovery-paragraph", index))
                 .when_not_first(index, 0.8 * DIFF_SIZE)
