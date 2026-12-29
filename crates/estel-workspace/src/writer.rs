@@ -99,10 +99,13 @@ impl Writer {
     pub fn start(root: &Path, gate: WriteGate, slow_saves: Option<Duration>) -> Self {
         let shared: Shared = Arc::default();
         let logged = Arc::new(AtomicUsize::new(0));
+        #[cfg(not(feature = "driver"))]
+        let _ = slow_saves;
         let work = Work {
             logged: logged.clone(),
             root: root.to_path_buf(),
             gate,
+            #[cfg(feature = "driver")]
             slow_saves,
             live: HashMap::new(),
             safe: HashMap::new(),
@@ -237,6 +240,8 @@ struct Work {
     logged: Arc<AtomicUsize>,
     root: PathBuf,
     gate: WriteGate,
+    /// Only in builds for tests and the driver: never in the program.
+    #[cfg(feature = "driver")]
     slow_saves: Option<Duration>,
     /// The revision each scene's live entry holds.
     live: HashMap<String, u64>,
@@ -281,6 +286,7 @@ impl Work {
                 text,
                 reply,
             } => {
+                #[cfg(feature = "driver")]
                 if let Some(delay) = self.slow_saves {
                     std::thread::sleep(delay);
                 }

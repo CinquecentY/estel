@@ -1794,6 +1794,7 @@ dependencies = [
  "estel-assets",
  "estel-core",
  "estel-io",
+ "estel-workspace",
  "gpui-kit",
  "tempfile",
  "thiserror 2.0.24",
