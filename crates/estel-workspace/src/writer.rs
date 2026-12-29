@@ -40,6 +40,8 @@ pub struct Snapshot {
 pub struct SaveReply {
     pub doc: DocId,
     pub revision: u64,
+    /// Which save of the scene this answers.
+    pub attempt: u64,
     pub text_hash: String,
     pub result: Result<(), GateError>,
 }
@@ -48,6 +50,7 @@ enum Job {
     Save {
         doc: DocId,
         revision: u64,
+        attempt: u64,
         path: PathBuf,
         text: String,
         reply: Sender<SaveReply>,
@@ -69,6 +72,8 @@ enum Job {
         reply: Option<Sender<bool>>,
     },
     Barrier(Sender<()>),
+    /// Ends the thread at once. For tests.
+    Halt,
 }
 
 #[derive(Default)]
@@ -77,6 +82,31 @@ struct Queue {
     /// The newest snapshot of each scene whose mirror waits in `jobs`.
     mirrors: HashMap<String, Snapshot>,
     stop: bool,
+    /// The thread has ended, however it ended: nothing queued is done, and
+    /// whoever waits for an answer gets none at once.
+    ended: bool,
+}
+
+/// Locks the queue, also after a thread that held it ended in a panic.
+fn queue_of(shared: &Shared) -> std::sync::MutexGuard<'_, Queue> {
+    shared
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Marks the queue ended when the thread ends, also by a panic, and drops
+/// the jobs left in it, so that no one waits for an answer that never
+/// comes.
+struct Ending<'a>(&'a Shared);
+
+impl Drop for Ending<'_> {
+    fn drop(&mut self) {
+        let mut queue = queue_of(self.0);
+        queue.ended = true;
+        queue.jobs.clear();
+        queue.mirrors.clear();
+    }
 }
 
 type Shared = Arc<(Mutex<Queue>, Condvar)>;
@@ -130,18 +160,24 @@ impl Writer {
         self.logged.load(Ordering::SeqCst)
     }
 
+    /// Queues `job`; once the thread has ended the job is dropped, and with
+    /// it the channel of its answer.
     fn push(&self, job: Job) {
-        let (lock, wake) = &*self.shared;
-        let mut queue = lock.lock().expect("the writer's queue");
+        let mut queue = queue_of(&self.shared);
+        if queue.ended {
+            return;
+        }
         queue.jobs.push_back(job);
-        wake.notify_one();
+        self.shared.1.notify_one();
     }
 
     /// Queues the save of a scene; the reply comes on the returned channel.
+    /// No reply comes when the thread has ended.
     pub fn save(
         &self,
         doc: DocId,
         revision: u64,
+        attempt: u64,
         path: PathBuf,
         text: String,
     ) -> Receiver<SaveReply> {
@@ -149,6 +185,7 @@ impl Writer {
         self.push(Job::Save {
             doc,
             revision,
+            attempt,
             path,
             text,
             reply,
@@ -160,13 +197,22 @@ impl Writer {
     /// waits, only its snapshot is replaced: the queue never grows behind a
     /// slow disk.
     pub fn mirror(&self, snapshot: Snapshot) {
-        let (lock, wake) = &*self.shared;
-        let mut queue = lock.lock().expect("the writer's queue");
+        let mut queue = queue_of(&self.shared);
+        if queue.ended {
+            return;
+        }
         let scene = snapshot.scene.clone();
         if queue.mirrors.insert(scene.clone(), snapshot).is_none() {
             queue.jobs.push_back(Job::Mirror(scene));
         }
-        wake.notify_one();
+        self.shared.1.notify_one();
+    }
+
+    /// Ends the thread where it is, as a writer that failed would end:
+    /// the jobs queued behind this one are dropped. For tests.
+    #[doc(hidden)]
+    pub fn halt(&self) {
+        self.push(Job::Halt);
     }
 
     pub fn clear(&self, scene: String, revision: u64) {
@@ -212,14 +258,13 @@ impl Writer {
 
     fn stop(&mut self, now: bool) {
         {
-            let (lock, wake) = &*self.shared;
-            let mut queue = lock.lock().expect("the writer's queue");
+            let mut queue = queue_of(&self.shared);
             if now {
                 queue.jobs.clear();
                 queue.mirrors.clear();
             }
             queue.stop = true;
-            wake.notify_one();
+            self.shared.1.notify_one();
         }
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
@@ -255,10 +300,11 @@ struct Work {
 
 impl Work {
     fn run(mut self, shared: &Shared) {
-        let (lock, wake) = &**shared;
+        let _ending = Ending(shared);
+        let wake = &shared.1;
         loop {
             let (job, snapshot) = {
-                let mut queue = lock.lock().expect("the writer's queue");
+                let mut queue = queue_of(shared);
                 loop {
                     if let Some(job) = queue.jobs.pop_front() {
                         let snapshot = match &job {
@@ -270,9 +316,14 @@ impl Work {
                     if queue.stop {
                         return;
                     }
-                    queue = wake.wait(queue).expect("the writer's queue");
+                    queue = wake
+                        .wait(queue)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                 }
             };
+            if matches!(job, Job::Halt) {
+                return;
+            }
             self.run_job(job, snapshot);
         }
     }
@@ -282,6 +333,7 @@ impl Work {
             Job::Save {
                 doc,
                 revision,
+                attempt,
                 path,
                 text,
                 reply,
@@ -294,6 +346,7 @@ impl Work {
                 let _ = reply.send(SaveReply {
                     doc,
                     revision,
+                    attempt,
                     text_hash: estel_io::hash::hex16(text.as_bytes()),
                     result,
                 });
@@ -327,6 +380,7 @@ impl Work {
             Job::Barrier(reply) => {
                 let _ = reply.send(());
             }
+            Job::Halt => {}
         }
     }
 

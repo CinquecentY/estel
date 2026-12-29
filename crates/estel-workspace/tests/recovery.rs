@@ -507,7 +507,7 @@ fn a_clear_never_removes_a_newer_live_entry() {
     };
     // A slow save holds the queue while the jobs behind it line up.
     let writer = Writer::start(dir.path(), gate, Some(Duration::from_millis(300)));
-    let _answer = writer.save(doc, 1, dir.path().join("other.md"), "x".into());
+    let _answer = writer.save(doc, 1, 1, dir.path().join("other.md"), "x".into());
     writer.mirror(snapshot(1, "first"));
     writer.clear("scn_0000000a".into(), 1);
     // The waiting mirror, ahead of the clear, now writes the newer text.
@@ -542,4 +542,35 @@ async fn a_restore_the_journal_cannot_take_keeps_the_entry_after_an_earlier_mirr
     );
     assert_eq!(in_folder(dir.path(), PENDING).len(), 1);
     assert_eq!(session.read_with(cx, |s, _| s.recovery().len()), 1);
+}
+
+#[gpui_kit::test]
+async fn a_save_whose_writer_has_ended_fails_and_waits_for_nothing(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    estel_io::project::write_plain_project(dir.path(), "Test", &[ONE]).unwrap();
+    let (session, _) =
+        WorkspaceSession::open_project_with(dir.path(), Some(Duration::from_millis(300))).unwrap();
+    let doc = session.store().ids()[0];
+    let session = cx.new(|_| session);
+    type_at_end(&session, doc, " first", cx);
+    // A save on its way; the writer ends behind it; a save queued after.
+    session.update(cx, |s, cx| {
+        s.save_dirty_in_background(cx);
+        s.halt_writer();
+    });
+    type_at_end(&session, doc, " second", cx);
+    session.update(cx, |s, _| {
+        let failed = s.save_dirty();
+        assert_eq!(failed.len(), 1, "a save no one answers is a failed save");
+        assert!(s.is_dirty(doc));
+        assert_eq!(s.save_state().failed, [doc]);
+        s.wait_for_writes();
+    });
+    cx.run_until_parked();
+    session.update(cx, |s, _| {
+        assert!(s.is_dirty(doc));
+        s.release();
+    });
+    let file = std::fs::read_to_string(dir.path().join("manuscript/Chapter/a.md")).unwrap();
+    assert!(!file.contains("second"), "{file}");
 }

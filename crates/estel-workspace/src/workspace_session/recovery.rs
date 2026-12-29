@@ -9,8 +9,8 @@
 //! as saved, and its live entry is cleared, only when the reply comes for
 //! the revision it still has.
 
-use std::collections::BTreeSet;
-use std::path::Path;
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use estel_core::SceneDoc;
@@ -62,6 +62,19 @@ pub(super) struct Journal {
     failed: BTreeSet<DocId>,
     in_flight: usize,
     saving_since: Option<Instant>,
+    /// How many saves were sent to the writer in this session.
+    attempts: u64,
+    /// The newest save sent of each scene: only its answer counts.
+    newest: HashMap<DocId, Attempt>,
+}
+
+/// One save sent to the writer.
+#[derive(Debug, Clone, Copy)]
+struct Attempt {
+    id: u64,
+    revision: u64,
+    /// No answer has come yet.
+    running: bool,
 }
 
 impl std::fmt::Debug for Journal {
@@ -181,6 +194,14 @@ impl WorkspaceSession {
             .map_or(0, Writer::failures_logged)
     }
 
+    /// Ends the writer's thread as a writer that failed would end. For tests.
+    #[doc(hidden)]
+    pub fn halt_writer(&self) {
+        if let Some(writer) = &self.journal.writer {
+            writer.halt();
+        }
+    }
+
     /// Whether a mirror is waiting to go out.
     pub fn mirror_waiting(&self) -> bool {
         self.journal.timer.is_some()
@@ -239,7 +260,7 @@ impl WorkspaceSession {
 
     /// Saves `docs` and waits for every write. Returns the ones that failed.
     pub(super) fn save_now(&mut self, docs: &[DocId]) -> Vec<(DocId, StoreError)> {
-        let Some(writer) = &self.journal.writer else {
+        if self.journal.writer.is_none() {
             let mut failed = Vec::new();
             for &doc in docs {
                 match self.store.save(doc) {
@@ -252,7 +273,7 @@ impl WorkspaceSession {
                 }
             }
             return failed;
-        };
+        }
         let mut failed = Vec::new();
         let mut answers = Vec::new();
         for &doc in docs {
@@ -261,7 +282,10 @@ impl WorkspaceSession {
                     if let Some(note) = saved.note() {
                         eprintln!("{note}");
                     }
-                    answers.push(writer.save(doc, revision, saved.path, text));
+                    let attempt = Self::begin_save(&mut self.journal, doc, revision);
+                    let writer = self.journal.writer.as_ref().expect("checked above");
+                    let answer = writer.save(doc, revision, attempt, saved.path.clone(), text);
+                    answers.push((doc, attempt, saved.path, answer));
                 }
                 Err(error) => {
                     self.journal.failed.insert(doc);
@@ -269,25 +293,46 @@ impl WorkspaceSession {
                 }
             }
         }
-        for answer in answers {
-            if let Ok(reply) = answer.recv()
-                && let Some(error) = self.take_reply(reply)
-            {
+        for (doc, attempt, path, answer) in answers {
+            let reply = answer.recv().unwrap_or_else(|_| lost(doc, attempt, path));
+            if let Some(error) = self.take_reply(reply) {
                 failed.push(error);
             }
         }
         failed
     }
 
-    /// Takes in the answer to one save: the scene counts as saved, and its
-    /// live entry goes, only when it is still at the revision written.
+    /// Notes a save of `doc` at `revision` as the newest one sent.
+    fn begin_save(journal: &mut Journal, doc: DocId, revision: u64) -> u64 {
+        journal.attempts += 1;
+        let id = journal.attempts;
+        journal.newest.insert(
+            doc,
+            Attempt {
+                id,
+                revision,
+                running: true,
+            },
+        );
+        id
+    }
+
+    /// Takes in the answer to one save. Only the answer to the newest save
+    /// of the scene counts; it counts as saved, and its live entry goes,
+    /// only when it is still at the revision written.
     fn take_reply(&mut self, reply: SaveReply) -> Option<(DocId, StoreError)> {
         let SaveReply {
             doc,
             revision,
+            attempt,
             text_hash,
             result,
         } = reply;
+        match self.journal.newest.get_mut(&doc) {
+            Some(newest) if newest.id == attempt => newest.running = false,
+            // An older save: a newer one decides.
+            _ => return None,
+        }
         match result {
             Ok(()) => {
                 self.journal.failed.remove(&doc);
@@ -325,14 +370,26 @@ impl WorkspaceSession {
             return;
         }
         for doc in dirty {
+            // A save of this very text is still on its way.
+            let version = self.store.get(doc).map(|open| open.version);
+            let newest = self.journal.newest.get(&doc);
+            if newest.is_some_and(|a| a.running && Some(a.revision) == version) {
+                continue;
+            }
             let prepared = self.store.prepare_save(doc);
-            let writer = self.journal.writer.as_ref().expect("checked above");
-            let answer = match prepared {
+            let (attempt, path, answer) = match prepared {
                 Ok((saved, text, revision)) => {
                     if let Some(note) = saved.note() {
                         eprintln!("{note}");
                     }
-                    writer.save(doc, revision, saved.path, text)
+                    let attempt = Self::begin_save(&mut self.journal, doc, revision);
+                    let path = saved.path.clone();
+                    let writer = self.journal.writer.as_ref().expect("checked above");
+                    (
+                        attempt,
+                        path,
+                        writer.save(doc, revision, attempt, saved.path, text),
+                    )
                 }
                 Err(error) => {
                     eprintln!("estel: {error}");
@@ -344,15 +401,17 @@ impl WorkspaceSession {
             self.journal.in_flight += 1;
             self.journal.saving_since.get_or_insert_with(Instant::now);
             cx.spawn(async move |this, cx| {
-                let reply = cx.background_spawn(async move { answer.recv().ok() }).await;
+                let reply = cx
+                    .background_spawn(async move {
+                        answer.recv().unwrap_or_else(|_| lost(doc, attempt, path))
+                    })
+                    .await;
                 let _ = this.update(cx, |session, cx| {
                     session.journal.in_flight = session.journal.in_flight.saturating_sub(1);
                     if session.journal.in_flight == 0 {
                         session.journal.saving_since = None;
                     }
-                    if let Some(reply) = reply
-                        && let Some((_, error)) = session.take_reply(reply)
-                    {
+                    if let Some((_, error)) = session.take_reply(reply) {
                         eprintln!("estel: {error}");
                     }
                     cx.notify();
@@ -528,6 +587,18 @@ impl WorkspaceSession {
     }
 }
 
+/// The answer to a save whose writer ended before it answered: the file
+/// was not written.
+fn lost(doc: DocId, attempt: u64, path: PathBuf) -> SaveReply {
+    SaveReply {
+        doc,
+        revision: 0,
+        attempt,
+        text_hash: String::new(),
+        result: Err(estel_io::gate::GateError::Closed { path }),
+    }
+}
+
 /// The container whose folder is the longest one holding `folder`.
 fn holder_of(nodes: &[Node], folder: &str) -> Option<String> {
     let mut best: Option<(usize, String)> = None;
@@ -547,4 +618,100 @@ fn holder_of(nodes: &[Node], folder: &str) -> Option<String> {
     }
     walk(nodes, folder, &mut best);
     best.map(|(_, id)| id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reply(doc: DocId, revision: u64, attempt: u64, worked: bool) -> SaveReply {
+        let path = PathBuf::from("a.md");
+        SaveReply {
+            doc,
+            revision,
+            attempt,
+            text_hash: String::new(),
+            result: if worked {
+                Ok(())
+            } else {
+                Err(estel_io::gate::GateError::Closed { path })
+            },
+        }
+    }
+
+    #[test]
+    fn only_the_answer_to_the_newest_save_of_a_scene_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = ("a.md", "---\nid: scn_0000000a\ntitle: One\n---\n\nAlpha.\n");
+        estel_io::project::write_plain_project(dir.path(), "Test", &[file]).unwrap();
+        let (mut session, _) = WorkspaceSession::open_project(dir.path()).unwrap();
+        let doc = session.store.ids()[0];
+        let revision = session.store.get(doc).unwrap().version;
+        let send = |session: &mut WorkspaceSession| {
+            WorkspaceSession::begin_save(&mut session.journal, doc, revision)
+        };
+        // A newer save works, then the older one's failure comes late.
+        let (older, newer) = (send(&mut session), send(&mut session));
+        assert!(
+            session
+                .take_reply(reply(doc, revision, newer, true))
+                .is_none()
+        );
+        assert!(
+            session
+                .take_reply(reply(doc, revision, older, false))
+                .is_none()
+        );
+        assert!(session.save_state().failed.is_empty());
+        // A newer save fails, then the older one's success comes late.
+        let (older, newer) = (send(&mut session), send(&mut session));
+        assert!(
+            session
+                .take_reply(reply(doc, revision, newer, false))
+                .is_some()
+        );
+        assert!(
+            session
+                .take_reply(reply(doc, revision, older, true))
+                .is_none()
+        );
+        assert_eq!(session.save_state().failed, [doc]);
+        session.release();
+    }
+
+    #[gpui_kit::test]
+    async fn a_text_on_its_way_to_its_file_is_not_sent_again(cx: &mut gpui_kit::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let file = ("a.md", "---\nid: scn_0000000a\ntitle: One\n---\n\nAlpha.\n");
+        estel_io::project::write_plain_project(dir.path(), "Test", &[file]).unwrap();
+        let slow = Some(Duration::from_millis(300));
+        let (session, _) = WorkspaceSession::open_project_with(dir.path(), slow).unwrap();
+        let doc = session.store.ids()[0];
+        let session = cx.new(|_| session);
+        session.update(cx, |s, cx| {
+            let blocks = s.store.get(doc).unwrap().doc.blocks.clone();
+            let edit = replace_all(&blocks, &SceneDoc::parse("Beta.\n").unwrap().blocks).unwrap();
+            let caret = DocSelection {
+                doc,
+                anchor: edit.anchor,
+                head: edit.anchor,
+            };
+            let stamp = Stamp {
+                origin: None,
+                now: Instant::now(),
+            };
+            s.apply_edit(doc, edit, Intent::Atomic, caret, stamp, cx)
+                .unwrap();
+            s.save_dirty_in_background(cx);
+            s.save_dirty_in_background(cx);
+            assert_eq!(s.journal.attempts, 1, "one save of one text");
+        });
+        cx.run_until_parked();
+        session.update(cx, |s, _| {
+            s.wait_for_writes();
+        });
+        std::thread::sleep(Duration::from_millis(400));
+        cx.run_until_parked();
+        session.update(cx, |s, _| s.release());
+    }
 }
