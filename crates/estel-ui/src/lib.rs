@@ -149,6 +149,9 @@ pub struct MainWindow {
     /// of the empty page show the focus ring; a press of the pointer hides
     /// it.
     keyboard_ring: bool,
+    /// The program moved the focus during the key being dealt with, so
+    /// that key does not show the ring.
+    ring_quiet: bool,
     /// How many frames the window has drawn, for the driver.
     #[cfg(feature = "driver")]
     frames: u64,
@@ -436,6 +439,18 @@ impl MainWindow {
             self.shell.left.size = width;
             cx.notify();
         }
+    }
+
+    /// The program moves the focus to a new surface: no ring shows there
+    /// until a key moves the focus again, not even for a key that is being
+    /// dealt with now.
+    pub(crate) fn hide_ring(&mut self, cx: &mut Context<Self>) {
+        self.keyboard_ring = false;
+        self.ring_quiet = true;
+        let this = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            let _ = this.update(cx, |main, _| main.ring_quiet = false);
+        });
     }
 
     /// The page takes the focus, or the window when there is no page.
@@ -864,6 +879,7 @@ fn open_window_of(
                     documents,
                     new_project: None,
                     keyboard_ring: false,
+                    ring_quiet: false,
                     config,
                     place: None,
                     #[cfg(feature = "driver")]
@@ -920,6 +936,7 @@ fn keyboard_ring_follows_keys(
         if window.window_handle().window_id() == own
             && !event.keystroke.is_modifier_key()
             && !main.keyboard_ring
+            && !main.ring_quiet
         {
             main.keyboard_ring = true;
             cx.notify();

@@ -191,6 +191,7 @@ impl MainWindow {
             middle: Some((shown::CLOSE_ANYWAY.into(), act(Self::save_prompt_anyway))),
             primary_label: shown::RETRY_SAVE.into(),
             focus: self.overlays.dialog.clone(),
+            ring: true,
             top,
             opened: prompt.opened,
             reduced: prompt.reduced,

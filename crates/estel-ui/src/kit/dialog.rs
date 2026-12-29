@@ -71,19 +71,22 @@ pub enum ButtonKind {
     Primary,
 }
 
-/// A 28 px button with a label and the focus ring. `focus` makes it a Tab
-/// stop.
+/// A 28 px button with a label and the focus ring, which shows while it
+/// has the focus and `ring` says the keyboard moved it. `focus` makes it a
+/// Tab stop.
+#[allow(clippy::too_many_arguments)]
 pub fn button(
     id: &'static str,
     label: SharedString,
     kind: ButtonKind,
     focus: &FocusHandle,
+    ring: bool,
     theme: &Theme,
     window: &Window,
     on_press: Press,
 ) -> impl IntoElement {
     let colour = |token| theme.color(token).rgba();
-    let focused = focus.is_focused(window);
+    let focused = ring && focus.is_focused(window);
     let (fill_token, share, ink_token) = button_tokens(kind);
     let fill = tinted(theme.color(fill_token).rgba().into(), share);
     let ink = colour(ink_token);
@@ -104,7 +107,7 @@ pub fn button(
         .when_primary(kind)
         .when_secondary_pressed(kind, pressed)
         .child(label)
-        .children(focused.then(|| ring::outside(colour(Token::AccentPrimary), BUTTON_RADIUS)))
+        .children(focused.then(|| ring::found(colour(Token::AccentPrimary), BUTTON_RADIUS)))
         .on_click(move |_, window, cx| on_press(window, cx))
         .test_support()
         .track_focus(focus)
@@ -161,6 +164,9 @@ pub struct AlertDialog {
     pub middle: Option<(SharedString, Press)>,
     pub primary_label: SharedString,
     pub focus: DialogFocus,
+    /// The keyboard moved the focus last, so the focused button shows its
+    /// ring.
+    pub ring: bool,
     /// Where the backdrop starts: below the title bar.
     pub top: f32,
     pub opened: Instant,
@@ -193,6 +199,7 @@ impl RenderOnce for AlertDialog {
                 label,
                 ButtonKind::Secondary,
                 &self.focus.middle,
+                self.ring,
                 &theme,
                 window,
                 press,
@@ -244,6 +251,7 @@ impl RenderOnce for AlertDialog {
                         self.cancel_label.clone(),
                         ButtonKind::Secondary,
                         &self.focus.cancel,
+                        self.ring,
                         &theme,
                         window,
                         cancel,
@@ -254,6 +262,7 @@ impl RenderOnce for AlertDialog {
                         self.primary_label.clone(),
                         ButtonKind::Primary,
                         &self.focus.primary,
+                        self.ring,
                         &theme,
                         window,
                         primary,

@@ -1060,3 +1060,41 @@ async fn the_rows_show_the_focus_ring_after_a_key_and_not_after_a_click(cx: &mut
     assert!(focused(cx, &win, |main, _| main.panes.empty_focus.clone()));
     assert!(ring_round(cx, &win, "empty-project-new-scene"));
 }
+
+#[gpui_kit::test]
+async fn a_project_made_with_enter_shows_its_empty_page_without_a_ring(cx: &mut TestAppContext) {
+    let places = Places::new().with_last_place();
+    let win = launcher(cx, &places).await;
+    press(cx, &win, "enter");
+    input(cx, &win, "Fresh");
+    press(cx, &win, "enter");
+    assert!(shows(cx, &win, "empty-project"));
+    assert!(focused(cx, &win, |main, _| main.panes.empty_focus.clone()));
+    assert!(!shows(cx, &win, "focus-ring"));
+    // The status bar counts nothing on this page.
+    assert!(!shows(cx, &win, "status-counts"));
+}
+
+#[gpui_kit::test]
+async fn the_foreign_folder_dialog_opens_without_a_ring_until_a_key_moves_the_focus(
+    cx: &mut TestAppContext,
+) {
+    let places = Places::new().with_last_place();
+    let loose = tempfile::tempdir().unwrap();
+    std::fs::write(loose.path().join("chapter one.md"), "# One\n\nText.\n").unwrap();
+    let win = launcher(cx, &places).await;
+    press(cx, &win, "tab");
+    press(cx, &win, "ctrl-o");
+    let chosen = loose.path().to_path_buf();
+    cx.simulate_path_prompt_response(move |_| Some(vec![chosen]));
+    cx.run_until_parked();
+    draw(cx, &win);
+    assert!(shows(cx, &win, "dialog-primary"));
+    assert!(!shows(cx, &win, "focus-ring"));
+    press(cx, &win, "shift-tab");
+    let ring = with(cx, &win, |window, _| {
+        window.try_find("focus-ring").map(|ring| ring.bounds())
+    });
+    let middle = with(cx, &win, |window, _| window.find("dialog-middle").bounds());
+    assert_eq!(ring, Some(middle));
+}

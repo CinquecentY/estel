@@ -119,7 +119,7 @@ impl MainWindow {
         self.overlays.controller.open_floating(Floating::Dialog);
         gpui_kit::base::apply_system_reduce_motion(cx);
         // The ring shows once a key moves the focus, as everywhere.
-        self.keyboard_ring = false;
+        self.hide_ring(cx);
         let focus = RecoveryFocus::new(cx);
         let give_back = window.focused(cx);
         window.focus(&focus.list, cx);
@@ -599,6 +599,7 @@ impl MainWindow {
                         shown::RESTORE_RECOVERED.into(),
                         ButtonKind::Primary,
                         &focus.restore,
+                        true,
                         &theme,
                         window,
                         restore.clone(),
@@ -608,6 +609,7 @@ impl MainWindow {
                         shown::DISCARD.into(),
                         ButtonKind::Secondary,
                         &focus.discard,
+                        true,
                         &theme,
                         window,
                         discard.clone(),

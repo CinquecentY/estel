@@ -712,7 +712,8 @@ impl MainWindow {
             .text_size(px(STATUS_SIZE))
             .line_height(px(STATUS_LINE))
             .text_color(colour(Token::TextSecondary))
-            .child(counts)
+            // A project with no scene yet counts nothing.
+            .when(!self.has_no_scene(cx), |bar| bar.child(counts))
             .child(div().flex_1())
             .children(self.save_state_items(cx))
             .test_support()

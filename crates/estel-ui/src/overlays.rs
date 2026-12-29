@@ -383,6 +383,7 @@ impl MainWindow {
             }),
             primary_label: shown::CHOOSE_ANOTHER.into(),
             focus: self.overlays.dialog.clone(),
+            ring: self.keyboard_ring,
             top,
             opened: self.overlays.dialog_opened,
             reduced: self.overlays.reduced,
@@ -407,6 +408,7 @@ impl MainWindow {
         gpui_kit::base::apply_system_reduce_motion(cx);
         self.overlays.reduced = cx.reduce_motion();
         self.overlays.dialog_opened = Instant::now();
+        self.hide_ring(cx);
         window.focus(&self.overlays.dialog.primary, cx);
         cx.notify();
     }
@@ -468,6 +470,7 @@ impl MainWindow {
         self.title_bar
             .update(cx, |bar, cx| bar.set_title(parts.title, cx));
         self.watch_page(window, cx);
+        self.hide_ring(cx);
         self.focus_page(window, cx);
         self.offer_recovery(window, cx);
         cx.notify();
