@@ -278,6 +278,22 @@ async fn a_clean_close_clears_only_what_it_saved(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn text_typed_just_before_the_project_is_let_go_reaches_the_journal(cx: &mut TestAppContext) {
+    let (dir, session) = project(&[ONE]);
+    let doc = session.store().ids()[0];
+    let session = cx.new(|_| session);
+    // Let go before the mirror's pause has ended: nothing is out yet.
+    type_at_end(&session, doc, " late", cx);
+    assert!(in_folder(dir.path(), LIVE).is_empty());
+    session.update(cx, |s, _| s.release());
+    let (again, _) = WorkspaceSession::open_project(dir.path()).unwrap();
+    let again = cx.new(|_| again);
+    let offered = offered_texts(&again, cx);
+    assert_eq!(offered.len(), 1);
+    assert!(offered[0].contains("Alpha. late"), "{}", offered[0]);
+}
+
+#[gpui_kit::test]
 async fn restore_is_one_step_and_keeps_the_pending_entry_until_the_text_is_safe(
     cx: &mut TestAppContext,
 ) {
