@@ -446,3 +446,51 @@ async fn opening_another_project_with_a_scene_unsaved_asks_first(cx: &mut TestAp
         "the unsaved text is offered at the next open"
     );
 }
+
+#[gpui_kit::test]
+async fn two_views_of_a_scene_share_one_undo_and_one_save_state(cx: &mut TestAppContext) {
+    let dir = project(&[ONE]);
+    let (session, _) = WorkspaceSession::open_project(dir.path()).unwrap();
+    let win = open(cx, session, ThemeName::SlateDark).await;
+    click(cx, &win, "split-pane");
+    // Typed in the second view.
+    with(cx, &win, |window, cx| window.input("Both ", cx));
+    let texts = |cx: &mut TestAppContext| {
+        win.view.read_with(cx, |main, cx| {
+            let session = main.session().read(cx);
+            let doc = session.store().ids()[0];
+            [0, 1].map(|pane| {
+                let page = main.panes.shown(pane).unwrap().read(cx);
+                assert_eq!(page.current_doc(), Some(doc), "pane {pane} shows the scene");
+                session.body_now(doc).unwrap()
+            })
+        })
+    };
+    assert_eq!(texts(cx), ["Both Alpha.\n", "Both Alpha.\n"]);
+    let scene = dir.path().join("manuscript/Chapter/a.md");
+    let Some(refusing) = refuse_writes(&scene) else {
+        return;
+    };
+    cx.executor().advance_clock(Duration::from_secs(3));
+    cx.run_until_parked();
+    let failed = win.view.read_with(cx, |main, cx| {
+        main.session().read(cx).save_state().failed.len()
+    });
+    assert_eq!(failed, 1, "one save state for the scene, whichever view");
+    drop(refusing);
+    // Undo from the first view takes back what the second typed.
+    with(cx, &win, |window, cx| {
+        let focus = win
+            .view
+            .read(cx)
+            .panes
+            .shown(0)
+            .unwrap()
+            .read(cx)
+            .focus_handle()
+            .clone();
+        window.focus(&focus, cx);
+    });
+    press(cx, &win, "ctrl-z");
+    assert_eq!(texts(cx), ["Alpha.\n", "Alpha.\n"]);
+}
