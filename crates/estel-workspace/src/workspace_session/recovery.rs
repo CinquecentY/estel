@@ -176,6 +176,7 @@ impl WorkspaceSession {
     }
 
     /// Ends the writer's thread as a writer that failed would end. For tests.
+    #[cfg(feature = "driver")]
     #[doc(hidden)]
     pub fn halt_writer(&self) {
         if let Some(writer) = &self.journal.writer {

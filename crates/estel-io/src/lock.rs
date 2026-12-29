@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use thiserror::Error;
 
+use crate::gate::WriteGate;
+
 /// The lock could not be taken.
 #[derive(Debug, Error)]
 pub enum LockError {
@@ -40,11 +42,23 @@ struct LockInfo {
 pub struct ProjectLock {
     path: PathBuf,
     file: Option<File>,
+    /// The project folder: the file is removed through its write gate, so
+    /// never through a link.
+    root: Option<PathBuf>,
 }
 
 impl ProjectLock {
     /// Takes the lock on `path`, making the file when it is not there.
     pub fn acquire(path: &Path) -> Result<Self, LockError> {
+        Self::acquire_for(None, path)
+    }
+
+    /// [`Self::acquire`] for the project at `root`.
+    pub fn acquire_in(root: &Path, path: &Path) -> Result<Self, LockError> {
+        Self::acquire_for(Some(root), path)
+    }
+
+    fn acquire_for(root: Option<&Path>, path: &Path) -> Result<Self, LockError> {
         let fail = |source| LockError::Io {
             path: path.to_path_buf(),
             source,
@@ -68,6 +82,7 @@ impl ProjectLock {
         let mut lock = Self {
             path: path.to_path_buf(),
             file: Some(file),
+            root: root.map(Path::to_path_buf),
         };
         // The text is information only; a failure to write it changes nothing.
         let _ = lock.write_info();
@@ -107,7 +122,7 @@ impl Drop for ProjectLock {
         if let Some(file) = self.file.take() {
             // Removed while still held, so no other start can take the lock on
             // the old file between the two steps.
-            let _ = std::fs::remove_file(&self.path);
+            let _ = WriteGate::new(self.root.as_deref()).remove(&self.path);
             drop(file);
         }
     }
@@ -184,5 +199,36 @@ mod tests {
             Err(LockError::Io { .. })
         ));
         assert!(!folder.path().join("missing").exists());
+    }
+
+    #[test]
+    fn the_file_is_not_removed_through_a_link_swapped_in_while_open() {
+        let root = tempfile::tempdir().unwrap();
+        let story = root.path().join(".story");
+        std::fs::create_dir_all(&story).unwrap();
+        let path = story.join(".lock");
+        let lock = ProjectLock::acquire_in(root.path(), &path).unwrap();
+        // While the project is open, `.story` becomes a link to a folder
+        // that holds a `.lock` of its own.
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join(".lock"), "theirs").unwrap();
+        let moved = root.path().join("moved");
+        let renamed = std::fs::rename(&story, &moved);
+        #[cfg(unix)]
+        renamed
+            .as_ref()
+            .expect("the folder moves while its file is open");
+        if renamed.is_err() {
+            // Windows keeps the folder of an open file in place: no swap
+            // can happen there.
+            drop(lock);
+            return;
+        }
+        crate::fs::link_for_test(&story, outside.path());
+        drop(lock);
+        assert_eq!(
+            std::fs::read_to_string(outside.path().join(".lock")).unwrap(),
+            "theirs"
+        );
     }
 }

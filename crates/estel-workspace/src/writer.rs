@@ -73,6 +73,7 @@ enum Job {
     },
     Barrier(Sender<()>),
     /// Ends the thread at once. For tests.
+    #[cfg(feature = "driver")]
     Halt,
 }
 
@@ -210,6 +211,7 @@ impl Writer {
 
     /// Ends the thread where it is, as a writer that failed would end:
     /// the jobs queued behind this one are dropped. For tests.
+    #[cfg(feature = "driver")]
     #[doc(hidden)]
     pub fn halt(&self) {
         self.push(Job::Halt);
@@ -321,6 +323,7 @@ impl Work {
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                 }
             };
+            #[cfg(feature = "driver")]
             if matches!(job, Job::Halt) {
                 return;
             }
@@ -380,6 +383,7 @@ impl Work {
             Job::Barrier(reply) => {
                 let _ = reply.send(());
             }
+            #[cfg(feature = "driver")]
             Job::Halt => {}
         }
     }

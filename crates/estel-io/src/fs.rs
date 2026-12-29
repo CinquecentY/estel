@@ -226,6 +226,26 @@ pub fn new_temp_folder(prefix: &str) -> Result<PathBuf, FileError> {
         })
 }
 
+/// Makes `at` a link to the folder `to` for a test: a symbolic link on
+/// Unix, a junction on Windows, which needs no privilege. Panics when the
+/// link cannot be made, so that no test passes without it.
+#[cfg(test)]
+pub(crate) fn link_for_test(at: &Path, to: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, at).expect("a symbolic link to a folder");
+    #[cfg(windows)]
+    {
+        let native = |path: &Path| path.to_string_lossy().replace('/', "\\");
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(native(at))
+            .arg(native(to))
+            .output()
+            .expect("cmd runs");
+        assert!(made.status.success(), "a junction is needed here");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{FileError, is_leftover_temp, new_temp_folder, read_text, write_atomic};

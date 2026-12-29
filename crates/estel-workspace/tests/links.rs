@@ -59,20 +59,20 @@ fn link_folder(target: &Path, link: &Path) {
     }
 }
 
-/// Makes `link` a link to the file `target`, or says loudly that this
-/// machine cannot and returns false.
-fn link_file(target: &Path, link: &Path) -> bool {
+/// Makes `link` a link to the file `target`. Where the system gives no
+/// file link without a privilege (Windows), a junction stands at the file's
+/// place instead, to a folder holding a copy of the file. Panics when no
+/// link can be made, so that no place goes unchecked.
+fn link_file(target: &Path, link: &Path) {
     #[cfg(unix)]
-    let made = std::os::unix::fs::symlink(target, link);
+    std::os::unix::fs::symlink(target, link).expect("a symbolic link to a file");
     #[cfg(windows)]
-    let made = std::os::windows::fs::symlink_file(target, link);
-    if let Err(error) = &made {
-        eprintln!(
-            "LINK NOT MADE: this machine cannot make a link to a file ({error}); {} is NOT checked here",
-            link.display()
-        );
+    if std::os::windows::fs::symlink_file(target, link).is_err() {
+        let folder = target.with_extension("linked");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::copy(target, folder.join(target.file_name().unwrap())).unwrap();
+        link_folder(&folder, link);
     }
-    made.is_ok()
 }
 
 const MANIFEST: &str = "title: Links
@@ -119,20 +119,19 @@ fn project() -> tempfile::TempDir {
 }
 
 /// Moves the file or folder at `inside` (under the project) to `outside`
-/// and puts a link in its place. False when the link cannot be made here.
-fn replace_with_link(inside: &Path, outside: &Path) -> bool {
+/// and puts a link in its place.
+fn replace_with_link(inside: &Path, outside: &Path) {
     std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
     if inside.exists() {
         std::fs::rename(inside, outside).unwrap();
     }
     if outside.is_dir() {
         link_folder(outside, inside);
-        true
     } else {
         if !outside.exists() {
             std::fs::write(outside, "{}").unwrap();
         }
-        link_file(outside, inside)
+        link_file(outside, inside);
     }
 }
 
@@ -145,9 +144,8 @@ enum Outcome {
 
 /// Puts a link at `place` (a path under the project, or a folder made into
 /// a link where the real one should be), runs open, an edit, a save and a
-/// close, and checks that nothing outside changed. `None` when this machine
-/// cannot make that link.
-fn run(place: &str, folder_link_for_a_file: bool, cx: &mut TestAppContext) -> Option<Outcome> {
+/// close, and checks that nothing outside changed.
+fn run(place: &str, folder_link_for_a_file: bool, cx: &mut TestAppContext) -> Outcome {
     let dir = project();
     let outside = tempfile::tempdir().unwrap();
     let target = outside.path().join("target");
@@ -160,8 +158,8 @@ fn run(place: &str, folder_link_for_a_file: bool, cx: &mut TestAppContext) -> Op
             std::fs::remove_file(&inside).unwrap();
         }
         link_folder(&target, &inside);
-    } else if !replace_with_link(&inside, &target) {
-        return None;
+    } else {
+        replace_with_link(&inside, &target);
     }
     let before = snapshot(outside.path());
     let outcome = match WorkspaceSession::open_project(dir.path()) {
@@ -191,7 +189,7 @@ fn run(place: &str, folder_link_for_a_file: bool, cx: &mut TestAppContext) -> Op
         before,
         "{place}: a file outside the project changed or appeared"
     );
-    Some(outcome)
+    outcome
 }
 
 #[gpui_kit::test]
@@ -223,17 +221,8 @@ async fn a_link_at_any_place_below_the_project_is_never_followed(cx: &mut TestAp
             Outcome::Opened { scenes: 3 },
         ),
     ];
-    let mut not_made = Vec::new();
     for (place, folder_link, expected) in cases {
-        match run(place, folder_link, cx) {
-            Some(outcome) => assert_eq!(outcome, expected, "{place}"),
-            None => not_made.push(place),
-        }
-    }
-    if !not_made.is_empty() {
-        eprintln!(
-            "LINK NOT MADE for {not_made:?}: a file link at those places is NOT checked on this machine"
-        );
+        assert_eq!(run(place, folder_link, cx), expected, "{place}");
     }
 }
 
@@ -241,7 +230,9 @@ async fn a_link_at_any_place_below_the_project_is_never_followed(cx: &mut TestAp
 fn a_linked_session_file_is_neither_read_nor_written() {
     let dir = project();
     let outside = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(outside.path().join("target")).unwrap();
+    // The folder behind the link holds a file a read could take.
+    let kept = outside.path().join("target/workspace.json");
+    write(outside.path(), "target/workspace.json", "{}");
     link_folder(
         &outside.path().join("target"),
         &dir.path().join(".story/workspace.json"),
@@ -262,6 +253,7 @@ fn a_linked_session_file_is_neither_read_nor_written() {
         std::fs::read_dir(outside.path().join("target"))
             .unwrap()
             .count(),
-        0
+        1
     );
+    assert_eq!(std::fs::read_to_string(kept).unwrap(), "{}");
 }

@@ -243,7 +243,7 @@ mod tests {
 
     /// Every change the gate makes, from the folder `from` (holding the file
     /// `there`) to the folder `to`.
-    const CHANGES: [(&str, Change); 8] = [
+    const CHANGES: [(&str, Change); 9] = [
         ("write", |gate, _, to| gate.write(&to.join("new"), "x")),
         ("write_new", |gate, _, to| {
             gate.write_new(&to.join("new"), "x")
@@ -256,6 +256,9 @@ mod tests {
         }),
         ("move_aside", |gate, from, to| {
             gate.move_aside(&from.join("there"), &to.join("new"))
+        }),
+        ("move_aside_missing_parent", |gate, from, to| {
+            gate.move_aside(&from.join("there"), &to.join("missing").join("new"))
         }),
         ("link_new", |gate, from, to| {
             gate.link_new(&from.join("there"), &to.join("new"))
@@ -300,11 +303,14 @@ mod tests {
             let outside = tempfile::tempdir().unwrap();
             std::fs::write(outside.path().join("there"), "kept").unwrap();
             let link = folder.path().join("link");
-            junction(&link, outside.path());
+            crate::fs::link_for_test(&link, outside.path());
             let gate = WriteGate::new(Some(folder.path()));
             let before = (tree(folder.path()), tree(outside.path()));
             let inside = folder.path().to_path_buf();
-            let ways = if matches!(name, "move_aside" | "link_new") {
+            let ways = if matches!(
+                name,
+                "move_aside" | "move_aside_missing_parent" | "link_new"
+            ) {
                 vec![(&link, &link), (&inside, &link), (&link, &inside)]
             } else {
                 vec![(&link, &link)]
@@ -318,22 +324,6 @@ mod tests {
                     "{name}"
                 );
             }
-        }
-    }
-
-    fn junction(at: &Path, to: &Path) {
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(to, at).unwrap();
-        #[cfg(windows)]
-        {
-            let native = |path: &Path| path.to_string_lossy().replace('/', "\\");
-            let made = std::process::Command::new("cmd")
-                .args(["/c", "mklink", "/J"])
-                .arg(native(at))
-                .arg(native(to))
-                .output()
-                .unwrap();
-            assert!(made.status.success(), "a junction is needed here");
         }
     }
 

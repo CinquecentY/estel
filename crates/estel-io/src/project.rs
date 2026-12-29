@@ -15,6 +15,7 @@ use thiserror::Error;
 
 use crate::frontmatter::{Frontmatter, split};
 use crate::fs::{FileError, Reach, hide, is_leftover_temp, reach, read_text, write_atomic};
+use crate::gate::{GateError, WriteGate};
 use crate::lock::{LockError, ProjectLock};
 use crate::manifest::{Container, Manifest, Node, SceneEntry};
 use crate::paths::folder_holds;
@@ -187,7 +188,7 @@ pub fn open(folder: &Path) -> Result<OpenedProject, OpenError> {
             source: std::io::Error::other("the lock file is a link"),
         });
     }
-    let lock = ProjectLock::acquire(&lock_path).map_err(|error| match error {
+    let lock = ProjectLock::acquire_in(folder, &lock_path).map_err(|error| match error {
         LockError::Held { .. } => OpenError::AlreadyOpen {
             path: folder.to_path_buf(),
         },
@@ -214,15 +215,26 @@ pub fn open(folder: &Path) -> Result<OpenedProject, OpenError> {
         let yaml = manifest
             .to_yaml()
             .map_err(|error| damaged(error.to_string()))?;
-        write_atomic(&manifest_path, &yaml).map_err(|error| match error {
-            FileError::Write { path, source } | FileError::Read { path, source } => {
-                OpenError::Unwritable { path, source }
-            }
-            FileError::NotUtf8 { path } => OpenError::Unwritable {
-                path,
-                source: std::io::Error::other("not text"),
-            },
-        })?;
+        // Through the gate: `.story` is looked at again just before.
+        let gate = WriteGate::new(Some(folder));
+        gate.write(&manifest_path, &yaml)
+            .map_err(|error| match error {
+                GateError::File(
+                    FileError::Write { path, source } | FileError::Read { path, source },
+                ) => OpenError::Unwritable { path, source },
+                GateError::File(FileError::NotUtf8 { path }) => OpenError::Unwritable {
+                    path,
+                    source: std::io::Error::other("not text"),
+                },
+                GateError::Outside { path } => OpenError::Unwritable {
+                    path,
+                    source: std::io::Error::other("reached through a link"),
+                },
+                GateError::Closed { path } => OpenError::Unwritable {
+                    path,
+                    source: std::io::Error::other("the project is closed"),
+                },
+            })?;
     }
     for file in &pass.unlisted {
         let line = unlisted_line(folder, file);
