@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use estel_core::{SceneDoc, SceneError};
 use estel_io::frontmatter::{Frontmatter, SceneMeta};
-use estel_io::fs::{FileError, Reach, reach, read_text, write_atomic};
+use estel_io::fs::{FileError, Reach, make_folder, reach, read_text, write_atomic, write_new};
 use estel_io::text::is_blank;
 use thiserror::Error;
 
@@ -190,6 +190,32 @@ impl DocumentStore {
         self.check(path)?;
         write_atomic(path, text)?;
         Ok(())
+    }
+
+    /// Writes the new file `path`, never over one that is there, with the
+    /// same guards as [`Self::write`].
+    pub fn write_new(&self, path: &Path, text: &str) -> Result<(), StoreError> {
+        self.open_for_writing(path)?;
+        write_new(path, text)?;
+        Ok(())
+    }
+
+    /// Makes the new folder `path`, never one that is there, with the same
+    /// guards as [`Self::write`]; the folders on the way are checked again
+    /// once made.
+    pub fn make_folder(&self, path: &Path) -> Result<(), StoreError> {
+        self.open_for_writing(path)?;
+        make_folder(path)?;
+        self.check(path)
+    }
+
+    fn open_for_writing(&self, path: &Path) -> Result<(), StoreError> {
+        if self.closed {
+            return Err(StoreError::Closed {
+                path: path.to_path_buf(),
+            });
+        }
+        self.check(path)
     }
 
     /// Moves the file at `from` to `to`, making the folders on the way, with

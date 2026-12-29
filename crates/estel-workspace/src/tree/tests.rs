@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use estel_io::manifest::Manifest;
 
 use super::*;
-use crate::outline::Outline;
+use crate::outline::{Outline, Scope};
 
 const STORY: &str = "title: T
 manuscript:
@@ -111,7 +111,7 @@ fn the_pinned_row_comes_first_then_the_reading_order_by_depth() {
 }
 
 #[test]
-fn a_folded_container_hides_its_rows_and_a_story_without_scenes_has_no_rows() {
+fn a_folded_container_hides_its_rows_and_a_story_without_scenes_has_no_pinned_row() {
     let story = Story::new();
     let tree = ManuscriptTree::new(["arc_1".to_owned(), "ch_2".to_owned()]);
     assert_eq!(
@@ -128,7 +128,33 @@ fn a_folded_container_hides_its_rows_and_a_story_without_scenes_has_no_rows() {
     assert_eq!(story.rows(&tree)[1].open, Some(false));
     assert_eq!(tree.folds(), ["arc_1", "ch_2"]);
     let empty = Story::with(&[]);
-    assert!(empty.rows(&tree).is_empty());
+    let rows = empty.rows(&tree);
+    assert!(!rows.is_empty(), "containers show before the first scene");
+    assert!(rows.iter().all(|row| !row.is_pinned()));
+    assert!(
+        rows.iter()
+            .all(|row| matches!(row.scope, Scope::Container(_)))
+    );
+}
+
+#[test]
+fn a_scene_bar_is_its_length_against_the_longest_of_its_group() {
+    assert_eq!(scene_bar(1000, 1000, 1.0), Some(14.0));
+    assert_eq!(scene_bar(500, 1000, 1.0), Some(7.0));
+    assert_eq!(scene_bar(0, 1000, 1.0), None);
+    // Never under 3 px for a scene that has words.
+    assert_eq!(scene_bar(1, 1000, 1.0), Some(3.0));
+    // An only scene, or the longest, has the full height.
+    assert_eq!(scene_bar(3, 3, 1.0), Some(14.0));
+    assert_eq!(scene_bar(3, 3, 2.0), Some(14.0));
+    // At 125 % 14 px is 17.5 device px: the tallest bar is 17 of them.
+    assert_eq!(scene_bar(3, 3, 1.25), Some(17.0 / 1.25));
+    // On whole device pixels: 14 * 1/3 = 4.67 px is 5.83 device px at 125 %,
+    // so 6 device px.
+    assert_eq!(scene_bar(1, 3, 1.25), Some(6.0 / 1.25));
+    assert_eq!(scene_bar(1, 3, 2.0), Some(4.5));
+    // The floor is itself on device pixels.
+    assert_eq!(scene_bar(1, 1000, 1.25), Some(4.0 / 1.25));
 }
 
 #[test]
@@ -284,9 +310,4 @@ fn nothing_matching_leaves_the_pinned_row_and_an_emptied_filter_shows_every_row(
         story.labels(&ManuscriptTree::new(["arc_1".to_owned()]))
     );
     assert!(tree.filtering());
-}
-
-#[test]
-fn no_scene_has_a_bar_yet() {
-    assert_eq!(scene_bar("s1"), None);
 }

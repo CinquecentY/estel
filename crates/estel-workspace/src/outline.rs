@@ -8,7 +8,8 @@
 //! shows its label word and a number: one that holds only scenes counts like
 //! a chapter, in Arabic numbers through the whole story among the containers
 //! with the same word; one that holds containers counts like an arc, in Roman
-//! numbers among the containers with the same word. Turning numbers off and
+//! numbers among the containers with the same word, as one labelled "Arc"
+//! does also while it holds nothing. Turning numbers off and
 //! the rules for other kinds of level come with reordering.
 
 use std::collections::HashMap;
@@ -62,6 +63,12 @@ pub struct Outline {
     containers: HashMap<String, ContainerEntry>,
     /// A scene's place among the scenes directly in its container.
     scene_numbers: HashMap<String, usize>,
+    /// Every scene in reading order.
+    order: Vec<String>,
+    /// The container each scene stands directly in; `None` for the top.
+    parents: HashMap<String, Option<String>>,
+    /// The scenes directly in each container, and at the top under `None`.
+    groups: HashMap<Option<String>, Vec<String>>,
 }
 
 impl Outline {
@@ -69,7 +76,9 @@ impl Outline {
     pub fn of(manifest: &Manifest) -> Self {
         let mut outline = Self::default();
         let mut counters: HashMap<(String, bool), usize> = HashMap::new();
-        outline.items = outline.walk(&manifest.manuscript, &mut counters).1;
+        let (order, items) = outline.walk(&manifest.manuscript, None, &mut counters);
+        outline.items = items;
+        outline.order = order;
         outline
     }
 
@@ -84,6 +93,7 @@ impl Outline {
     fn walk(
         &mut self,
         nodes: &[Node],
+        parent: Option<&str>,
         counters: &mut HashMap<(String, bool), usize>,
     ) -> (Vec<String>, Vec<Item>) {
         let mut all = Vec::new();
@@ -94,14 +104,26 @@ impl Outline {
                 Node::Scene(scene) => {
                     scene_number += 1;
                     self.scene_numbers.insert(scene.id.clone(), scene_number);
+                    let parent = parent.map(str::to_owned);
+                    self.parents.insert(scene.id.clone(), parent.clone());
+                    self.groups
+                        .entry(parent)
+                        .or_default()
+                        .push(scene.id.clone());
                     all.push(scene.id.clone());
                     items.push(Item::Scene(scene.id.clone()));
                 }
                 Node::Container(container) => {
+                    // An arc is numbered in Roman also before it holds a
+                    // chapter.
                     let roman = container
                         .children
                         .iter()
-                        .any(|child| matches!(child, Node::Container(_)));
+                        .any(|child| matches!(child, Node::Container(_)))
+                        || container
+                            .label
+                            .as_deref()
+                            .is_some_and(|label| label.trim().eq_ignore_ascii_case(ARC));
                     let word = container
                         .label
                         .as_deref()
@@ -112,7 +134,8 @@ impl Outline {
                     let count = counters.entry((word.clone(), roman)).or_default();
                     *count += 1;
                     let number = *count;
-                    let (scenes, children) = self.walk(&container.children, counters);
+                    let (scenes, children) =
+                        self.walk(&container.children, Some(&container.id), counters);
                     all.extend(scenes.iter().cloned());
                     items.push(Item::Container {
                         id: container.id.clone(),
@@ -136,6 +159,20 @@ impl Outline {
 
     pub fn container(&self, id: &str) -> Option<&ContainerEntry> {
         self.containers.get(id)
+    }
+
+    /// Every scene in reading order.
+    pub fn scenes(&self) -> &[String] {
+        &self.order
+    }
+
+    /// The scenes standing directly in the same container as `scene` (or
+    /// at the top with it), `scene` among them.
+    pub fn group_of(&self, scene: &str) -> &[String] {
+        self.parents
+            .get(scene)
+            .and_then(|parent| self.groups.get(parent))
+            .map_or(&[], Vec::as_slice)
     }
 
     /// A scene's place among the scenes directly in its container.
@@ -385,6 +422,39 @@ manuscript:
             outline.label(&Scope::Scene("s1".into()), Some("Two\nLines")),
             "01. Two Lines"
         );
+    }
+
+    #[test]
+    fn an_arc_is_numbered_in_roman_also_while_it_is_empty() {
+        let outline = Outline::of(&manifest(
+            "title: T
+manuscript:
+  - id: a1
+    label: Arc
+    folder: manuscript/A
+  - id: a2
+    label: Arc
+    folder: manuscript/B
+    children:
+      - id: c1
+        label: Chapter
+        folder: manuscript/B/C
+",
+        ));
+        assert_eq!(outline.label(&Scope::Container("a1".into()), None), "Arc I");
+        assert_eq!(
+            outline.label(&Scope::Container("a2".into()), None),
+            "Arc II"
+        );
+    }
+
+    #[test]
+    fn scenes_are_grouped_by_the_container_they_stand_directly_in() {
+        let outline = Outline::of(&manifest(TWO_ARCS));
+        assert_eq!(outline.scenes(), ["s1", "s2", "s3", "s4"]);
+        assert_eq!(outline.group_of("s2"), ["s1", "s2"]);
+        assert_eq!(outline.group_of("s3"), ["s3"]);
+        assert!(outline.group_of("gone").is_empty());
     }
 
     #[test]

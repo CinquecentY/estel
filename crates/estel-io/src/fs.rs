@@ -62,6 +62,55 @@ pub fn write_atomic(path: &Path, contents: &str) -> Result<(), FileError> {
     Ok(())
 }
 
+/// Writes a new file at `path` in one step, as [`write_atomic`] does, but
+/// never over a file that is there: when one is, nothing changes and the
+/// error is of the kind [`io::ErrorKind::AlreadyExists`].
+pub fn write_new(path: &Path, contents: &str) -> Result<(), FileError> {
+    let fail = |source| FileError::Write {
+        path: path.to_path_buf(),
+        source,
+    };
+    let folder = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let mut temporary = tempfile::Builder::new()
+        .prefix(TEMP_PREFIX)
+        .suffix(TEMP_SUFFIX)
+        .rand_bytes(TEMP_RANDOM)
+        .tempfile_in(folder)
+        .map_err(fail)?;
+    temporary
+        .write_all(contents.as_bytes())
+        .and_then(|()| temporary.flush())
+        .and_then(|()| temporary.as_file().sync_all())
+        .map_err(fail)?;
+    temporary
+        .persist_noclobber(path)
+        .map_err(|error| fail(error.error))?;
+    Ok(())
+}
+
+/// Makes the new folder `path`, and every folder on the way to it that is
+/// not there yet. A folder already at `path` is an error of the kind
+/// [`io::ErrorKind::AlreadyExists`]: a new folder never takes over one that
+/// holds someone's files.
+pub fn make_folder(path: &Path) -> Result<(), FileError> {
+    let fail = |source| FileError::Write {
+        path: path.to_path_buf(),
+        source,
+    };
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(fail)?;
+    }
+    std::fs::create_dir(path).map_err(fail)
+}
+
+/// Whether a write failed because a file of that name is there.
+pub fn already_there(error: &FileError) -> bool {
+    matches!(error, FileError::Write { source, .. } if source.kind() == io::ErrorKind::AlreadyExists)
+}
+
 const TEMP_PREFIX: &str = ".estel-save-";
 const TEMP_SUFFIX: &str = ".tmp";
 const TEMP_RANDOM: usize = 6;
@@ -330,6 +379,28 @@ mod tests {
         assert_eq!(std::fs::read_dir(&first).unwrap().count(), 0);
         std::fs::remove_dir(&first).unwrap();
         std::fs::remove_dir(&second).unwrap();
+    }
+
+    #[test]
+    fn a_new_file_never_replaces_one_that_is_there() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("Scene.md");
+        super::write_new(&path, "first").unwrap();
+        assert_eq!(read_text(&path).unwrap(), "first");
+        let error = super::write_new(&path, "second").unwrap_err();
+        assert!(super::already_there(&error), "{error}");
+        assert_eq!(read_text(&path).unwrap(), "first");
+        assert_eq!(names(folder.path()), ["Scene.md"]);
+    }
+
+    #[test]
+    fn a_folder_is_made_with_the_folders_on_the_way() {
+        let folder = tempfile::tempdir().unwrap();
+        let deep = folder.path().join("manuscript").join("Arc").join("Chapter");
+        super::make_folder(&deep).unwrap();
+        assert!(deep.is_dir());
+        let again = super::make_folder(&deep).unwrap_err();
+        assert!(super::already_there(&again), "{again}");
     }
 
     #[test]

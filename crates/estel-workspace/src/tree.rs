@@ -3,7 +3,7 @@
 //! filter. The view only draws what these functions give it.
 //!
 //! The first row is the whole manuscript, pinned while the story has a
-//! scene. Then the reading order: a container's rows follow it, one level
+//! scene; containers show also before the first scene. Then the reading order: a container's rows follow it, one level
 //! deeper, unless it is folded. A scene that is not open (its file is
 //! missing or cannot be read) has no row; the others keep the numbers the
 //! reading order gives them.
@@ -62,10 +62,31 @@ pub enum Moved {
     Nothing,
 }
 
-/// The height of the bar in a scene row's slot, when it has one. No source
-/// says yet what the bar measures, so no scene has one.
-pub fn scene_bar(_scene: &str) -> Option<f32> {
-    None
+/// The tallest a scene's bar is, and the least for a scene with words.
+pub const BAR_MOST: f32 = 14.0;
+pub const BAR_LEAST: f32 = 3.0;
+
+/// The height of the bar in a scene row's slot: the scene's length against
+/// the longest scene standing directly in the same container. `words` is
+/// the scene's count, `most` the longest one's, `scale` the device pixels
+/// to a pixel. The height falls on whole device pixels, is never over
+/// [`BAR_MOST`] (where 14 px is not a whole number of device pixels, the
+/// tallest bar is the whole number below) and never under [`BAR_LEAST`]; a
+/// scene without words has no bar.
+pub fn scene_bar(words: usize, most: usize, scale: f32) -> Option<f32> {
+    if words == 0 {
+        return None;
+    }
+    let scale = if scale > 0.0 { scale } else { 1.0 };
+    let most = most.max(words) as f32;
+    // Whole device pixels, never over the tallest's, never under the least.
+    let tallest = (BAR_MOST * scale).floor();
+    let least = (BAR_LEAST * scale).round();
+    let device = (BAR_MOST * scale * words as f32 / most)
+        .round()
+        .min(tallest)
+        .max(least);
+    Some(device / scale)
 }
 
 impl ManuscriptTree {
@@ -113,15 +134,16 @@ impl ManuscriptTree {
     /// scene that has no row.
     pub fn rows(&self, items: &[Item], label: impl Fn(&Scope) -> Option<String>) -> Vec<Row> {
         let mut rows = Vec::new();
-        if !has_scene(items, &label) {
-            return rows;
+        // The whole manuscript waits for the first scene; containers show
+        // without one.
+        if has_scene(items, &label) {
+            rows.push(Row {
+                scope: Scope::Manuscript,
+                depth: 0,
+                label: label(&Scope::Manuscript).unwrap_or_default(),
+                open: None,
+            });
         }
-        rows.push(Row {
-            scope: Scope::Manuscript,
-            depth: 0,
-            label: label(&Scope::Manuscript).unwrap_or_default(),
-            open: None,
-        });
         let query = self
             .filter
             .as_ref()

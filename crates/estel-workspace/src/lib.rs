@@ -22,6 +22,6 @@ pub use history::{
 };
 pub use multibuffer::{MultibufferState, OVERSCAN_PX, SceneSlot};
 pub use workspace_session::{
-    ChangeKind, EditError, PageState, SessionEvent, Stamp, WorkspaceSession, estimate_scene_height,
-    offset_in_scene, place_in_scene,
+    ChangeKind, CreateError, Created, EditError, PageState, Preview, SessionEvent, Stamp,
+    WorkspaceSession, estimate_scene_height, offset_in_scene, place_in_scene,
 };

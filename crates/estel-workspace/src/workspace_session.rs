@@ -93,7 +93,12 @@ pub struct WorkspaceSession {
     /// The containers folded in the Manuscript tree, written with the
     /// session file.
     folds: Vec<String>,
+    /// The reading order as last written, for a session with a project.
+    manifest: Option<estel_io::manifest::Manifest>,
 }
+
+mod creation;
+pub use creation::{CreateError, Created, Preview};
 
 /// Where a page was, in documents of this session: the scene at the top of
 /// the view and how far below its top, and the selection in one scene as
@@ -184,6 +189,7 @@ impl WorkspaceSession {
                 history: EditHistory::default(),
                 lock: Some(project.lock),
                 outline: Outline::of(&project.manifest),
+                manifest: Some(project.manifest.clone()),
                 scene_docs,
                 keep_session_file,
                 folds: restored.collapsed.clone(),
@@ -253,7 +259,12 @@ impl WorkspaceSession {
     /// every open document.
     pub fn docs_of(&self, scope: &Scope) -> Vec<DocId> {
         match scope {
-            Scope::Manuscript => self.store.ids().to_vec(),
+            Scope::Manuscript => self
+                .outline
+                .scenes()
+                .iter()
+                .filter_map(|scene| self.scene_docs.get(scene).copied())
+                .collect(),
             Scope::Container(id) => self
                 .outline
                 .container(id)
