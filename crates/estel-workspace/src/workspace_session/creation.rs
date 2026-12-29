@@ -135,7 +135,7 @@ impl WorkspaceSession {
     /// The reading order with a new `kind` at the place `origin` gives,
     /// before anything is written; `None` when there is no such place.
     pub fn preview(&self, kind: Kind, origin: &Origin) -> Option<Preview> {
-        let made = self.plan_creation(kind, origin, None).ok()?;
+        let made = self.plan(kind, origin, None).ok()?;
         Some(Preview {
             outline: Outline::of(&made.manifest),
             id: made.id,
@@ -145,7 +145,7 @@ impl WorkspaceSession {
     /// Works out a new `kind` at the place `origin` gives, named from
     /// `typed` (see [`Self::title_for`]): its writes in order, and the
     /// reading order once they are done. Nothing is written.
-    pub fn plan_creation(
+    fn plan(
         &self,
         kind: Kind,
         origin: &Origin,
@@ -166,7 +166,7 @@ impl WorkspaceSession {
     }
 
     /// Makes one write of a creation through the store's write gate.
-    pub fn write_step(&self, write: &Write) -> Result<(), StoreError> {
+    fn write_one(&self, write: &Write) -> Result<(), StoreError> {
         match write {
             Write::Folder(path) => self.store.make_folder(path),
             Write::NewFile(path, text) => self.store.write_new(path, text),
@@ -179,7 +179,7 @@ impl WorkspaceSession {
     /// scene's document is opened first; when its file cannot be opened the
     /// scene stays listed without a document, as an unreadable scene is
     /// (no row, kept in the reading order), and the error is returned.
-    pub fn finish_creation(&mut self, made: Creation) -> Result<Created, CreateError> {
+    fn take_in(&mut self, made: Creation) -> Result<Created, CreateError> {
         let doc = match &made.scene_file {
             Some(file) => match self.store.open(file) {
                 Ok(doc) => {
@@ -228,11 +228,11 @@ impl WorkspaceSession {
     ) -> Result<Created, CreateError> {
         let mut tries = 0;
         let made = loop {
-            let made = self.plan_creation(kind, origin, typed)?;
+            let made = self.plan(kind, origin, typed)?;
             match made
                 .writes
                 .iter()
-                .try_for_each(|write| self.write_step(write))
+                .try_for_each(|write| self.write_one(write))
             {
                 Ok(()) => break made,
                 Err(StoreError::File(error)) if already_there(&error) && tries + 1 < TRIES => {
@@ -241,6 +241,31 @@ impl WorkspaceSession {
                 Err(error) => return Err(error.into()),
             }
         };
-        self.finish_creation(made)
+        self.take_in(made)
+    }
+
+    /// The steps of [`Self::create`] one by one, for tests that stop or
+    /// break a creation between them.
+    #[cfg(feature = "driver")]
+    #[doc(hidden)]
+    pub fn plan_creation(
+        &self,
+        kind: Kind,
+        origin: &Origin,
+        typed: Option<&str>,
+    ) -> Result<Creation, CreateError> {
+        self.plan(kind, origin, typed)
+    }
+
+    #[cfg(feature = "driver")]
+    #[doc(hidden)]
+    pub fn write_step(&self, write: &Write) -> Result<(), StoreError> {
+        self.write_one(write)
+    }
+
+    #[cfg(feature = "driver")]
+    #[doc(hidden)]
+    pub fn finish_creation(&mut self, made: Creation) -> Result<Created, CreateError> {
+        self.take_in(made)
     }
 }
