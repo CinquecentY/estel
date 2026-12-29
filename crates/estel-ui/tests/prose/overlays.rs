@@ -321,6 +321,19 @@ fn a_press_outside_the_menu_closes_it_and_does_not_reach_the_page() {
 }
 
 #[test]
+fn a_left_press_outside_the_menu_keeps_a_selection_as_it_was() {
+    let mut page = with_text(SCENE);
+    key(&mut page, "shift-right shift-right shift-right");
+    let selected = ends(&page);
+    assert_ne!(selected.anchor, selected.head);
+    right_click_pin(&mut page);
+    assert!(menu_open(&page));
+    press(&mut page, (60.0, 12.0), MouseButton::Left);
+    assert!(!menu_open(&page));
+    assert_eq!(ends(&page), selected);
+}
+
+#[test]
 fn a_theme_change_or_a_resize_closes_the_menu() {
     let mut page = with_text(SCENE);
     right_click_pin(&mut page);
@@ -574,7 +587,7 @@ fn the_toast_is_32_px_high_at_the_bottom_right_above_the_status_bar() {
     );
 }
 
-// What a review found.
+// A paste whose place is out of view.
 
 /// The first scene, short, and two long ones after it, so that the place of
 /// a paste in the first can be scrolled out of view.
