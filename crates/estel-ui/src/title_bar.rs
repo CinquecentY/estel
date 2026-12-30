@@ -71,6 +71,9 @@ struct SlotIcon {
     left: f32,
     /// Its spoken name says its keys too.
     label_keys: bool,
+    /// A dock toggle: while its dock is open the icon takes the accent and
+    /// its duotone weight.
+    toggle: bool,
 }
 
 /// An icon of the title bar's slot: 28 px with 4 px corners, on the accent's
@@ -109,12 +112,17 @@ fn slot_icon(slot: SlotIcon, icon: &QuickOpenIcon, cx: &App) -> gpui_kit::AnyEle
                 .hover(|style| style.bg(colour(Token::BgHover)))
                 .active(|style| style.bg(colour(Token::BgActive)))
         })
-        .child(
+        .child({
+            let (weight, ink) = if open && slot.toggle {
+                (Weight::Duotone, Token::AccentPrimary)
+            } else {
+                (Weight::Regular, Token::TextSecondary)
+            };
             svg()
-                .path(icons::path(slot.icon, Weight::Regular))
+                .path(icons::path(slot.icon, weight))
                 .size(px(ICON))
-                .text_color(colour(Token::TextSecondary)),
-        )
+                .text_color(colour(ink))
+        })
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             window.prevent_default();
             cx.stop_propagation();
@@ -247,6 +255,7 @@ impl TitleBar {
                 pressed: self.quick_open_shown,
                 left: quick_left,
                 label_keys: false,
+                toggle: false,
             },
             icon,
             cx,
@@ -264,6 +273,7 @@ impl TitleBar {
                             pressed: (dock.open)(cx),
                             left: dock_left,
                             label_keys: true,
+                            toggle: true,
                         },
                         &dock.icon,
                         cx,
