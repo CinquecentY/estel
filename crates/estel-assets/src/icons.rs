@@ -105,6 +105,9 @@ icons! {
     // Command Palette, Raw Markdown Peek
     "terminal-window" => TERMINAL_WINDOW,
     "code" => CODE,
+    // The Find strip's steps
+    "arrow-up" => ARROW_UP,
+    "arrow-down" => ARROW_DOWN,
     // Status and warnings
     "warning-circle" => WARNING_CIRCLE,
     "check-circle" => CHECK_CIRCLE,
@@ -218,6 +221,8 @@ mod tests {
         "list-magnifying-glass",
         "terminal-window",
         "code",
+        "arrow-up",
+        "arrow-down",
         "warning-circle",
         "check-circle",
         "lifebuoy",
