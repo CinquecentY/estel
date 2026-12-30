@@ -200,3 +200,19 @@ async fn peek_takes_the_bar_s_place_ignores_typing_and_gives_the_page_back_where
     press(cx, &win, "ctrl-pagedown");
     assert!(!shows(cx, &win, "peek"));
 }
+
+#[gpui_kit::test]
+async fn the_editor_menu_s_one_row_opens_peek_and_takes_the_focus_to_its_column(
+    cx: &mut TestAppContext,
+) {
+    let win = open(cx, MANUSCRIPT_THEN_SCENE).await;
+    focus_page(cx, &win);
+    click(cx, &win, "editor-menu");
+    settle(cx, &win);
+    click(cx, &win, ("menu-row", 0usize));
+    settle(cx, &win);
+    assert!(shows(cx, &win, "peek-strip"));
+    assert!(!shows(cx, &win, "menu"), "the menu closed");
+    press(cx, &win, "escape");
+    assert!(!shows(cx, &win, "peek"), "Esc in the column closes Peek");
+}

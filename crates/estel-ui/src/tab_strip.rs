@@ -680,7 +680,12 @@ impl MainWindow {
                 shortcut: None,
                 hint: None,
                 action: Rc::new(move |window: &mut Window, cx: &mut App| {
-                    let _ = this.update(cx, |main, cx| main.open_peek(window, cx));
+                    // The window is busy with the menu's close; the row acts
+                    // right after.
+                    let this = this.clone();
+                    window.defer(cx, move |window, cx| {
+                        let _ = this.update(cx, |main, cx| main.open_peek(window, cx));
+                    });
                 }),
                 muted: false,
             })],
