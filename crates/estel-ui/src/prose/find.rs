@@ -58,10 +58,11 @@ pub struct PageFind {
     /// A result is in for the current query.
     counted: bool,
     current: Option<(DocId, Hit)>,
-    /// The selection when the strip opened, and whether a step or a search
-    /// moved it since.
+    /// The selection and the place of the view when the strip opened, and
+    /// the selection Find made since, while it is still the page's.
     before: Option<Selection<Place>>,
-    moved: bool,
+    before_top: Option<(usize, f64)>,
+    made: Option<Selection<Place>>,
     /// Counts the searches; a result of an older one is dropped.
     search: u64,
     task: Option<Task<()>>,
@@ -168,7 +169,8 @@ impl ProseView {
         if !self.find.open {
             self.find.open = true;
             self.find.before = self.caret.selection;
-            self.find.moved = false;
+            self.find.before_top = self.page.anchor();
+            self.find.made = None;
         }
         self.find.search += 1;
         self.find.task = None;
@@ -437,7 +439,7 @@ impl ProseView {
             anchor: place(start),
             head: place(end),
         });
-        self.find.moved = true;
+        self.find.made = self.caret.selection;
         self.caret.goal_x = None;
         self.caret_moved(cx);
         self.show_head(cx);
@@ -445,14 +447,20 @@ impl ProseView {
         cx.notify();
     }
 
+    /// Gives back the selection and the view from before `Ctrl+F`, if Find
+    /// moved them and the writer has not moved the caret or typed since.
     fn restore_before(&mut self, cx: &mut Context<Self>) {
-        if self.find.moved {
-            self.find.moved = false;
-            self.caret.selection = self.find.before;
-            self.caret.goal_x = None;
-            self.caret_moved(cx);
-            self.show_head(cx);
-            self.touch_caret(cx);
+        let made = self.find.made.take();
+        if made.is_none() || made != self.caret.selection {
+            return;
         }
+        self.caret.selection = self.find.before;
+        self.caret.goal_x = None;
+        self.caret_moved(cx);
+        match self.find.before_top {
+            Some((slot, distance)) => self.page.restore_anchor(slot, distance),
+            None => self.show_head(cx),
+        }
+        self.touch_caret(cx);
     }
 }
