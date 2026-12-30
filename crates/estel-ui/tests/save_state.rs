@@ -253,3 +253,65 @@ async fn retry_save_says_the_journal_sentence_once_the_journal_takes_the_text(
     );
     press(cx, &win, "escape");
 }
+
+/// Where the element `id` was drawn: left, top, right, bottom.
+fn edges(cx: &mut TestAppContext, win: &Win, id: &'static str) -> Option<(f32, f32, f32, f32)> {
+    with(cx, win, |window, _| {
+        window.try_find(id).map(|found| {
+            let b = found.bounds();
+            let (x, y) = (f32::from(b.origin.x), f32::from(b.origin.y));
+            (
+                x,
+                y,
+                x + f32::from(b.size.width),
+                y + f32::from(b.size.height),
+            )
+        })
+    })
+}
+
+#[gpui_kit::test]
+async fn each_status_tooltip_sits_on_its_own_item_with_both_shown(cx: &mut TestAppContext) {
+    let dir = project(&[ONE]);
+    let win = open(cx, opened(dir.path()), ThemeName::SlateDark).await;
+    // A full disk: neither the journal nor the scene can be written.
+    std::fs::write(recovery_dir(dir.path()), "in the way").unwrap();
+    let Some(_refusing) = refuse_writes(&scene(dir.path())) else {
+        return;
+    };
+    type_text(cx, &win, "Lost ");
+    mirror(cx, &win);
+    press(cx, &win, "ctrl-s");
+    settle_saves(cx, &win.view);
+    draw(cx, &win);
+    for (id, tip) in [
+        ("status-save-failed", "Couldn’t save: The Arrival"),
+        ("status-recovery-off", shown::RECOVERY_OFF_TIP),
+    ] {
+        let item = edges(cx, &win, id).unwrap_or_else(|| panic!("{id} shows"));
+        with(cx, &win, |window, cx| window.hover(id, cx));
+        cx.executor().advance_clock(Duration::from_millis(550));
+        draw(cx, &win);
+        assert_eq!(label(cx, &win, "tooltip-text").as_deref(), Some(tip));
+        let shown = edges(cx, &win, "tooltip").expect("a tooltip");
+        let middle = (item.0 + item.2) / 2.0;
+        assert!(
+            shown.0 <= middle && middle <= shown.2,
+            "{id}: the tooltip {shown:?} is not over its item {item:?}"
+        );
+        assert!(
+            (shown.3 + 4.0 - item.1).abs() < 0.5,
+            "{id}: the tooltip {shown:?} does not sit right above {item:?}"
+        );
+        if tip.len() < 40 {
+            let centre = (shown.0 + shown.2) / 2.0;
+            assert!(
+                (centre - middle).abs() < 0.5,
+                "{id}: {shown:?} over {item:?}"
+            );
+        }
+        with(cx, &win, |window, cx| window.hover("status-bar", cx));
+        cx.executor().advance_clock(Duration::from_millis(550));
+        draw(cx, &win);
+    }
+}

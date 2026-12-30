@@ -13,6 +13,7 @@
 //! goes on with the unsaved text kept in the journal, `Cancel` stays. The
 //! prompt says the text is in the journal only when all of it is.
 
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -22,7 +23,8 @@ use estel_workspace::overlay::Floating;
 use gpui_kit::base::Placement;
 use gpui_kit::{
     AnyElement, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Role,
-    SharedString, StatefulInteractiveElement, Styled, Task, TestSupportExt, Window, div, px, svg,
+    SharedString, StatefulInteractiveElement, Styled, Task, TestSupportExt, Window, canvas, div,
+    px, svg,
 };
 
 use crate::MainWindow;
@@ -273,44 +275,24 @@ impl MainWindow {
                 .filter_map(|doc| session.store().get(*doc).map(|open| open.title()))
                 .collect();
             let tip = shown::couldnt_save_titles(&titles);
-            let (layer, leave) = (self.tooltips.clone(), self.tooltips.clone());
-            let bar = self.layout.status_bar;
             let this = cx.entity().downgrade();
-            parts.push(
-                div()
-                    .id("status-save-failed")
-                    .role(Role::Label)
-                    .aria_label(SharedString::from(tip.clone()))
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .text_color(colour(Token::DiagError))
-                    .child(
-                        svg()
-                            .flex_none()
-                            .path(icons::path("warning-circle", Weight::Regular))
-                            .size(px(ICON))
-                            .text_color(colour(Token::DiagError)),
-                    )
-                    .child(shown::COULDNT_SAVE)
-                    .on_hover(move |hovered, window, cx| {
-                        if *hovered {
-                            tooltip::show(
-                                &layer,
-                                TooltipText::plain(tip.clone()),
-                                tooltip::rect(bar.x + bar.width - 260.0, bar.y, 120.0, bar.height),
-                                Placement::Top,
-                                4.0,
-                                window,
-                                cx,
-                            );
-                        } else {
-                            tooltip::leave(&leave, window, cx);
-                        }
-                    })
-                    .test_support()
-                    .into_any_element(),
-            );
+            let item = div()
+                .id("status-save-failed")
+                .role(Role::Label)
+                .aria_label(SharedString::from(tip.clone()))
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .text_color(colour(Token::DiagError))
+                .child(
+                    svg()
+                        .flex_none()
+                        .path(icons::path("warning-circle", Weight::Regular))
+                        .size(px(ICON))
+                        .text_color(colour(Token::DiagError)),
+                )
+                .child(shown::COULDNT_SAVE);
+            parts.push(self.with_tip(item, tip.into()));
             parts.push(
                 link("status-retry", shown::RETRY, colour(Token::DiagError))
                     .on_click(move |_, _, cx| {
@@ -386,9 +368,7 @@ impl MainWindow {
 impl MainWindow {
     /// `Crash recovery is off`, with the reason as its tooltip.
     fn recovery_off_item(&self, ink: gpui_kit::Rgba) -> AnyElement {
-        let (layer, leave) = (self.tooltips.clone(), self.tooltips.clone());
-        let bar = self.layout.status_bar;
-        div()
+        let item = div()
             .id("status-recovery-off")
             .role(Role::Label)
             .aria_label(SharedString::from(format!(
@@ -407,21 +387,35 @@ impl MainWindow {
                     .size(px(ICON))
                     .text_color(ink),
             )
-            .child(shown::RECOVERY_OFF)
-            .on_hover(move |hovered, window, cx| {
-                if *hovered {
-                    tooltip::show(
-                        &layer,
-                        TooltipText::plain(shown::RECOVERY_OFF_TIP),
-                        tooltip::rect(bar.x + bar.width - 300.0, bar.y, 160.0, bar.height),
-                        Placement::Top,
-                        4.0,
-                        window,
-                        cx,
-                    );
-                } else {
-                    tooltip::leave(&leave, window, cx);
-                }
+            .child(shown::RECOVERY_OFF);
+        self.with_tip(item, shown::RECOVERY_OFF_TIP.into())
+    }
+
+    /// A status item that shows `tip` above itself while hovered, on the
+    /// bounds it was last drawn in.
+    fn with_tip(&self, item: gpui_kit::Stateful<gpui_kit::Div>, tip: SharedString) -> AnyElement {
+        let drawn: Rc<Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>> = Rc::default();
+        let seen = drawn.clone();
+        let (layer, leave) = (self.tooltips.clone(), self.tooltips.clone());
+        item.relative()
+            .child(
+                canvas(move |bounds, _, _| seen.set(Some(bounds)), |_, _, _, _| {})
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+            )
+            .on_hover(move |hovered, window, cx| match (*hovered, drawn.get()) {
+                (true, Some(bounds)) => tooltip::show(
+                    &layer,
+                    TooltipText::plain(tip.clone()),
+                    bounds,
+                    Placement::Top,
+                    4.0,
+                    window,
+                    cx,
+                ),
+                _ => tooltip::leave(&leave, window, cx),
             })
             .test_support()
             .into_any_element()
