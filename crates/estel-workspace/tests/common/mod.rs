@@ -96,3 +96,12 @@ pub fn restored_page(session: &WorkspaceSession) -> PageState {
         .and_then(|tab| pages.get(&tab.id).copied())
         .unwrap_or_default()
 }
+
+/// Waits until every write asked for is made and the session has taken
+/// the answers to its saves.
+pub fn settle_saves(session: &Entity<WorkspaceSession>, cx: &mut TestAppContext) {
+    session.read_with(cx, |s, _| s.wait_for_writes());
+    cx.executor()
+        .advance_clock(estel_workspace::SAVE_LOOK_EVERY);
+    cx.run_until_parked();
+}

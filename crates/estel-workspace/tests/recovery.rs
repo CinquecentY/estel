@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use common::{project, type_at_end};
+use common::{project, settle_saves, type_at_end};
 use estel_core::SceneDoc;
 use estel_io::journal::{CORRUPT, LIVE, PENDING, recovery_dir};
 use estel_workspace::writer::{Snapshot, Writer};
@@ -157,10 +157,7 @@ async fn an_edit_during_a_save_keeps_the_scene_changed_and_its_live_entry(cx: &m
     // Typed while the save is on its way.
     type_at_end(&session, doc, " second", cx);
     settle(&session, cx);
-    std::thread::sleep(Duration::from_millis(400));
-    cx.run_until_parked();
-    session.read_with(cx, |s, _| s.wait_for_writes());
-    cx.run_until_parked();
+    settle_saves(&session, cx);
     let file = std::fs::read_to_string(dir.path().join("manuscript/Chapter/a.md")).unwrap();
     assert!(
         file.contains("Alpha. first") && !file.contains("second"),
