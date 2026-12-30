@@ -270,6 +270,7 @@ fn rows_of_text(text: &str, column: f32) -> Vec<VisualRow> {
         &LayoutContext {
             text: &system,
             typography: &Typography::STANDARD,
+            family: estel_ui::prose::layout::PROSE_FONT,
             style: ParagraphStyle::WebSerialBlock,
             theme: &theme,
             column,
@@ -423,6 +424,7 @@ fn an_empty_row_has_one_place_at_its_start() {
         &LayoutContext {
             text: &system,
             typography: &Typography::STANDARD,
+            family: estel_ui::prose::layout::PROSE_FONT,
             style: ParagraphStyle::BookIndent,
             theme: &theme,
             column: COLUMN,

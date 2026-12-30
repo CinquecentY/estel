@@ -467,7 +467,7 @@ impl MainWindow {
     ) {
         // A picker open over the old project writes its label first.
         self.commit_chronology(cx);
-        let parts = crate::page_parts(session, self.style, window, cx);
+        let parts = crate::page_parts(session, &self.look.clone(), window, cx);
         // A new project gets a tree of its own, as a new window does.
         let folds = parts.session.read(cx).folds().to_vec();
         self.tree = crate::tree::TreeView::new(folds);

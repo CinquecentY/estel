@@ -14,6 +14,7 @@ pub mod frame;
 pub mod geometry;
 pub mod ime;
 pub mod layout;
+pub mod look;
 mod marker_edit;
 pub mod motion;
 pub mod nav;

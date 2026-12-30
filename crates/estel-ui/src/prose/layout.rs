@@ -49,6 +49,8 @@ pub enum RowKind {
 pub struct LayoutContext<'a> {
     pub text: &'a WindowTextSystem,
     pub typography: &'a Typography,
+    /// The family prose is set in.
+    pub family: &'a str,
     pub style: ParagraphStyle,
     pub theme: &'a Theme,
     /// The width of the text column.
@@ -176,8 +178,8 @@ pub(super) fn token_colour(theme: &Theme, token: Token) -> Paint {
 
 /// What a text block is set in before its marks change it.
 #[derive(Clone, Copy)]
-pub(super) struct Face {
-    pub(super) family: &'static str,
+pub(super) struct Face<'a> {
+    pub(super) family: &'a str,
     pub(super) size: f32,
     pub(super) weight: f32,
     pub(super) bold_weight: f32,
@@ -186,7 +188,7 @@ pub(super) struct Face {
     pub(super) color: Hsla,
 }
 
-impl Face {
+impl Face<'_> {
     pub(super) fn font(&self, flags: MarkFlags) -> Font {
         let mut requested = font(self.family);
         requested.weight = FontWeight(if flags.contains(MarkFlags::BOLD) {
@@ -629,10 +631,10 @@ pub(super) fn finish(
     }
 }
 
-fn body_face(ctx: &LayoutContext) -> Face {
+fn body_face<'a>(ctx: &LayoutContext<'a>) -> Face<'a> {
     let t = ctx.typography;
     Face {
-        family: PROSE_FONT,
+        family: ctx.family,
         size: t.body_size,
         weight: t.body_weight,
         bold_weight: t.bold_weight,
@@ -676,7 +678,7 @@ pub fn layout_block_with(
         BlockKind::Heading(level) => {
             let level = level.clamp(1, 3);
             let face = Face {
-                family: PROSE_FONT,
+                family: ctx.family,
                 size: t.heading_size(level),
                 weight: t.heading_weight,
                 bold_weight: t.bold_weight,
@@ -700,7 +702,7 @@ pub fn layout_block_with(
         }
         BlockKind::Blockquote => {
             let face = Face {
-                family: PROSE_FONT,
+                family: ctx.family,
                 size: t.quote_size,
                 weight: t.body_weight,
                 bold_weight: t.bold_weight,

@@ -23,7 +23,7 @@ use crate::kit::menu::overlay_shadow;
 use crate::kit::ring;
 use crate::kit::toast::ToastContent;
 use crate::kit::tooltip::{self, TooltipText};
-use crate::prose::layout::{MONO_FONT, PROSE_FONT};
+use crate::prose::layout::MONO_FONT;
 use crate::shown_text as shown;
 use crate::theme::{ActiveTheme, Token};
 use crate::{MainWindow, UI_FONT};
@@ -581,7 +581,7 @@ impl MainWindow {
                                 .test_support(),
                         ),
                 )
-                .child(diff_box(&changes, &theme));
+                .child(diff_box(&changes, self.look.family.clone(), &theme));
         }
         let restore = press(Self::restore_selected);
         let discard = press(Self::discard_selected);
@@ -697,7 +697,11 @@ impl MainWindow {
 
 /// The changed paragraphs as plain body text, what went struck through on
 /// its red, what came on its green.
-fn diff_box(changes: &WordDiff, theme: &crate::theme::Theme) -> impl IntoElement {
+fn diff_box(
+    changes: &WordDiff,
+    family: gpui_kit::SharedString,
+    theme: &crate::theme::Theme,
+) -> impl IntoElement {
     let colour = |token| theme.color(token).rgba();
     let paragraphs: Vec<AnyElement> = changes
         .paragraphs
@@ -754,7 +758,7 @@ fn diff_box(changes: &WordDiff, theme: &crate::theme::Theme) -> impl IntoElement
         .bg(colour(Token::BgCanvas))
         .py(px(14.0))
         .px(px(18.0))
-        .font_family(PROSE_FONT)
+        .font_family(family)
         .text_size(px(DIFF_SIZE))
         .line_height(px(DIFF_SIZE * DIFF_LINE))
         .text_color(colour(Token::TextPrimary))

@@ -156,8 +156,8 @@ pub struct MainWindow {
     /// How many frames the window has drawn, for the driver.
     #[cfg(feature = "driver")]
     frames: u64,
-    /// The paragraph style the page is drawn in.
-    style: ParagraphStyle,
+    /// How every page of the window sets its prose.
+    look: prose::look::ProseLook,
     /// What floats over the window: the menu, the toast, the dialog.
     pub overlays: overlays::Overlays,
     /// The day-label picker, while it is open.
@@ -572,7 +572,9 @@ impl Render for MainWindow {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, action: &SetParagraphStyle, _, cx| {
-                this.set_style(action.0, cx);
+                let mut look = this.look.clone();
+                look.style = action.0;
+                this.set_look(look, cx);
             }))
             .on_action(cx.listener(|this, _: &SaveAll, _, cx| {
                 this.save_in_background(cx);
@@ -840,7 +842,8 @@ fn open_window_of(
         cx,
         move |window, cx| {
             let view = cx.new(|cx| {
-                let parts = page_parts(session, style, window, cx);
+                let look = prose::look::ProseLook::standard(style);
+                let parts = page_parts(session, &look, window, cx);
                 let main = cx.entity().downgrade();
                 // The bar's own close button, where the window draws its own
                 // frame: the same steps as a close the system asks for.
@@ -885,7 +888,7 @@ fn open_window_of(
                     place: None,
                     #[cfg(feature = "driver")]
                     frames: 0,
-                    style,
+                    look,
                     overlays: overlays::Overlays::new(window, cx),
                     picker: None,
                     timelines: Default::default(),
@@ -960,7 +963,7 @@ pub(crate) struct PageParts {
 /// closed.
 pub(crate) fn page_parts(
     session: WorkspaceSession,
-    style: ParagraphStyle,
+    look: &prose::look::ProseLook,
     window: &mut Window,
     cx: &mut App,
 ) -> PageParts {
@@ -969,11 +972,11 @@ pub(crate) fn page_parts(
     let has_project = session.folder().is_some();
     let title = session.title().map(|title| title.to_owned().into());
     let session = cx.new(|_| session);
-    let panes = panes::Panes::new(workspace, &pages, &session, style, window, cx);
+    let panes = panes::Panes::new(workspace, &pages, &session, look, window, cx);
     let prose = match panes.shown(panes.workspace.active_pane()) {
         Some(page) => page.clone(),
         None => {
-            let page = cx.new(|cx| ProseView::new(cx, session.clone(), style));
+            let page = cx.new(|cx| ProseView::new(cx, session.clone(), look.clone()));
             page.update(cx, |page, cx| page.attach(window, cx));
             page
         }

@@ -136,6 +136,32 @@ typography! {
 }
 
 impl Typography {
+    /// The table for the writer's three settings: the body's font size and
+    /// line height, and the column in characters. The text inside a scene
+    /// keeps its proportions to the body: headings, quotes and raw blocks
+    /// grow and shrink with the body size, so a heading is never smaller
+    /// than the body, and quote and raw lines keep their ratio to the body's
+    /// line height. The headings' line height and everything else stay as
+    /// the standard table has them; gaps given in em follow by themselves.
+    pub fn from_settings(body_size: f32, body_line: f32, column_chars: f32) -> Self {
+        let standard = Self::STANDARD;
+        let size = body_size / standard.body_size;
+        let line = body_line / standard.body_line;
+        Self {
+            body_size,
+            body_line,
+            column_chars,
+            h1_size: standard.h1_size * size,
+            h2_size: standard.h2_size * size,
+            h3_size: standard.h3_size * size,
+            quote_size: standard.quote_size * size,
+            quote_line: standard.quote_line * line,
+            raw_size: standard.raw_size * size,
+            raw_line: standard.raw_line * line,
+            ..standard
+        }
+    }
+
     pub fn paragraph_gap(&self, style: ParagraphStyle) -> f32 {
         let em = match style {
             ParagraphStyle::WebSerialBlock => self.paragraph_gap_web_em,
@@ -482,5 +508,55 @@ mod tests {
         );
         assert_eq!(ParagraphStyle::from_slug("block"), None);
         assert_eq!(ParagraphStyle::default(), ParagraphStyle::WebSerialBlock);
+    }
+    /// The one function that turns the three settings into the table, at
+    /// the limits and the defaults of each.
+    #[test]
+    fn the_settings_scale_the_text_of_a_scene_and_nothing_around_it() {
+        assert_eq!(Typography::from_settings(16.5, 1.75, 66.0), T);
+        for size in [12.0_f32, 16.5, 28.0] {
+            for line in [1.2_f32, 1.75, 2.4] {
+                for column in [45.0_f32, 66.0, 90.0] {
+                    let t = Typography::from_settings(size, line, column);
+                    let k = size / 16.5;
+                    near(t.body_size, size);
+                    near(t.body_line_height(), size * line);
+                    near(t.column_chars, column);
+                    near(t.h1_size, 24.0 * k);
+                    near(t.h2_size, 20.0 * k);
+                    near(t.h3_size, 17.5 * k);
+                    assert!(t.h3_size > t.body_size, "a heading stays above the body");
+                    near(t.quote_size, 16.0 * k);
+                    near(t.raw_size, 13.5 * k);
+                    near(t.quote_line, 1.70 * line / 1.75);
+                    near(t.raw_line, line);
+                    near(t.heading_line, 1.35);
+                    near(t.paragraph_gap(ParagraphStyle::WebSerialBlock), size * 0.85);
+                    near(t.book_indent(), size * 1.5);
+                    // The page around the text stays as it is.
+                    for (name, value, _) in t.entries() {
+                        let scaled = [
+                            "body_size",
+                            "body_line",
+                            "column_chars",
+                            "h1_size",
+                            "h2_size",
+                            "h3_size",
+                            "quote_size",
+                            "quote_line",
+                            "raw_size",
+                            "raw_line",
+                        ];
+                        if !scaled.contains(&name) {
+                            let standard = T.entries().into_iter().find(|e| e.0 == name).unwrap();
+                            near(value, standard.1);
+                        }
+                    }
+                }
+            }
+        }
+        // Openings and the line between scenes do not read the table.
+        near(opening::STORY_TITLE_SIZE, 64.0);
+        near(T.divider_title_size, 12.0);
     }
 }

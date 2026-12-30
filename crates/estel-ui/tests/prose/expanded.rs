@@ -995,6 +995,7 @@ fn lay(markdown: &str, column: f32) -> BlockLayout {
         &LayoutContext {
             text: &system,
             typography: &Typography::STANDARD,
+            family: estel_ui::prose::layout::PROSE_FONT,
             style: ParagraphStyle::WebSerialBlock,
             theme: &theme,
             column,

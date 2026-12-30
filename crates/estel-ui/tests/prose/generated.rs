@@ -910,6 +910,7 @@ fn lay_out(
             &LayoutContext {
                 text: system,
                 typography: &Typography::STANDARD,
+                family: estel_ui::prose::layout::PROSE_FONT,
                 style,
                 theme,
                 column,

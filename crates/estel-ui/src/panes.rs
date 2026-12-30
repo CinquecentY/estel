@@ -21,8 +21,8 @@ use gpui_kit::{
 };
 
 use crate::MainWindow;
+use crate::prose::look::ProseLook;
 use crate::prose::pin_menu::PageEvent;
-use crate::prose::typography::ParagraphStyle;
 use crate::prose::view::ProseView;
 
 /// The tab strip's height.
@@ -57,7 +57,7 @@ impl Panes {
         workspace: Workspace,
         pages: &HashMap<TabId, PageState>,
         session: &Entity<WorkspaceSession>,
-        style: ParagraphStyle,
+        look: &ProseLook,
         window: &mut Window,
         cx: &mut App,
     ) -> Self {
@@ -75,7 +75,7 @@ impl Panes {
         };
         for pane in panes.workspace.panes().to_vec() {
             for tab in pane.tabs() {
-                let view = make_page(session, &tab.scope, style, window, cx);
+                let view = make_page(session, &tab.scope, look, window, cx);
                 if let Some(state) = pages.get(&tab.id) {
                     view.update(cx, |page, cx| page.restore_page(*state, cx));
                 }
@@ -153,12 +153,12 @@ pub fn page_rect(pane: Rect, timeline: bool) -> Rect {
 fn make_page(
     session: &Entity<WorkspaceSession>,
     scope: &Scope,
-    style: ParagraphStyle,
+    look: &ProseLook,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<ProseView> {
     let docs = session.read(cx).docs_of(scope);
-    let view = cx.new(|cx| ProseView::of_docs(cx, session.clone(), &docs, style));
+    let view = cx.new(|cx| ProseView::of_docs(cx, session.clone(), &docs, look.clone()));
     view.update(cx, |page, cx| {
         page.set_scope(scope.clone());
         page.attach(window, cx);
@@ -227,7 +227,7 @@ impl MainWindow {
             .collect();
         for tab in tabs {
             if self.panes.view(tab.id).is_none() {
-                let view = make_page(&self.session, &tab.scope, self.style, window, cx);
+                let view = make_page(&self.session, &tab.scope, &self.look, window, cx);
                 self.panes.insert(tab.id, view.clone(), cx);
                 self.watch_view(tab.id, &view, window, cx);
             }
@@ -270,14 +270,15 @@ impl MainWindow {
         result
     }
 
-    /// Shows every tab's page, and every page made later, in `style`: the
-    /// window's style is the one source.
-    pub(crate) fn set_style(&mut self, style: ParagraphStyle, cx: &mut Context<Self>) {
-        self.style = style;
+    /// Shows every tab's page, and every page made later, in `look`: the
+    /// window's look is the one source.
+    pub(crate) fn set_look(&mut self, look: ProseLook, cx: &mut Context<Self>) {
+        self.look = look;
         let pages: Vec<_> = self.panes.views().map(|(_, page)| page.clone()).collect();
         for page in pages.into_iter().chain([self.prose.clone()]) {
+            let look = self.look.clone();
             page.update(cx, |page, cx| {
-                page.set_style(style);
+                page.set_look(look);
                 cx.notify();
             });
         }

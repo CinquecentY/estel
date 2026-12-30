@@ -42,6 +42,7 @@ fn scene_followed(
     let ctx = LayoutContext {
         text: &system,
         typography: &Typography::STANDARD,
+        family: estel_ui::prose::layout::PROSE_FONT,
         style,
         theme: &theme,
         column,

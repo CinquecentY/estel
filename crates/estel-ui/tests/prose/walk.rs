@@ -248,6 +248,7 @@ fn every_grapheme_boundary_of_every_row_has_a_place_and_the_places_never_run_bac
     let ctx = LayoutContext {
         text: &system,
         typography: &Typography::STANDARD,
+        family: estel_ui::prose::layout::PROSE_FONT,
         style: ParagraphStyle::WebSerialBlock,
         theme: &theme,
         column: 420.0,

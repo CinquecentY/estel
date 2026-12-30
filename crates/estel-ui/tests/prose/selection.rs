@@ -24,6 +24,7 @@ fn middle_of_a_scene(markdown: &str) -> FrameRows {
     let ctx = LayoutContext {
         text: &system,
         typography: &Typography::STANDARD,
+        family: estel_ui::prose::layout::PROSE_FONT,
         style: ParagraphStyle::WebSerialBlock,
         theme: &theme,
         column: COLUMN,

@@ -27,7 +27,8 @@ use super::caret::{Caret, first_place, pos_of};
 use super::commands::Command;
 use super::flow::{SceneLayout, layout_scene_with};
 use super::frame::{FrameBuilder, FrameRows, RowGeometry};
-use super::layout::{LayoutContext, PROSE_FONT, VisualRow, layout_block_with, token_colour};
+use super::layout::{LayoutContext, VisualRow, layout_block_with, token_colour};
+use super::look::ProseLook;
 use super::motion::{PinMotions, Press};
 use super::nav::{Pos, row_of};
 use super::notes::{NoteCache, Notes};
@@ -291,14 +292,11 @@ pub(super) fn lay_out_scene(
 /// design asks for, or all the room there is where that is more. A font that
 /// cannot give the width of a character has no column of its own, so the text
 /// takes the room.
-pub(super) fn column_width(
-    text: &WindowTextSystem,
-    typography: &Typography,
-    pane_width: f32,
-) -> f32 {
+pub(super) fn column_width(text: &WindowTextSystem, look: &ProseLook, pane_width: f32) -> f32 {
+    let typography = &look.typography;
     let room = (pane_width - 2.0 * typography.pane_padding).max(typography.column_min);
     text.ch_advance(
-        text.resolve_font(&font(PROSE_FONT)),
+        text.resolve_font(&font(look.family.clone())),
         px(typography.body_size),
     )
     .map_or(room, |advance| {
@@ -319,10 +317,10 @@ pub(super) fn column_width(
 pub struct ProseView {
     pub(super) session: Entity<WorkspaceSession>,
     pub(super) page: MultibufferState,
-    style: ParagraphStyle,
+    look: ProseLook,
     pub(super) cache: LayoutCache,
     last_column: Option<f32>,
-    last_style: Option<ParagraphStyle>,
+    last_look: Option<ProseLook>,
     /// The scenes of the last frame, to find the row being read by.
     pub(super) laid: HashMap<usize, SceneLayout>,
     frame: FrameRows,
@@ -411,10 +409,10 @@ impl ProseView {
     pub fn new(
         cx: &mut Context<Self>,
         session: Entity<WorkspaceSession>,
-        style: ParagraphStyle,
+        look: impl Into<ProseLook>,
     ) -> Self {
         let docs = session.read(cx).store().ids().to_vec();
-        Self::of_docs(cx, session, &docs, style)
+        Self::of_docs(cx, session, &docs, look)
     }
 
     /// A page of the scenes `docs` of `session`, in that order, scrolled to
@@ -423,13 +421,14 @@ impl ProseView {
         cx: &mut Context<Self>,
         session: Entity<WorkspaceSession>,
         docs: &[DocId],
-        style: ParagraphStyle,
+        look: impl Into<ProseLook>,
     ) -> Self {
         let store = session.read(cx).store();
         let mut page = MultibufferState::new(docs.iter().filter_map(|&id| {
             let open = store.get(id)?;
             Some((id, estimate_scene_height(&open.doc)))
         }));
+        let look: ProseLook = look.into();
         let pad = f64::from(Typography::STANDARD.pane_padding);
         page.set_padding(pad, pad);
         // The caret starts at the first place of the page.
@@ -443,10 +442,11 @@ impl ProseView {
         Self {
             session,
             page,
-            style,
+            smart_typography: look.smart_typography,
+            look,
             cache: LayoutCache::default(),
             last_column: None,
-            last_style: None,
+            last_look: None,
             laid: HashMap::new(),
             frame: FrameRows::default(),
             focus: cx.focus_handle().tab_stop(true),
@@ -464,7 +464,6 @@ impl ProseView {
             absorb: None,
             committing: false,
             committing_frames: 0,
-            smart_typography: true,
             dash: None,
             editing: None,
             hovered_pin: None,
@@ -725,12 +724,23 @@ impl ProseView {
     }
 
     pub fn style(&self) -> ParagraphStyle {
-        self.style
+        self.look.style
+    }
+
+    /// How the page's prose is set.
+    pub fn look(&self) -> &ProseLook {
+        &self.look
     }
 
     /// Shows the page in another paragraph style from the next frame on.
     pub fn set_style(&mut self, style: ParagraphStyle) {
-        self.style = style;
+        self.look.style = style;
+    }
+
+    /// Sets the page's prose another way from the next frame on.
+    pub fn set_look(&mut self, look: ProseLook) {
+        self.smart_typography = look.smart_typography;
+        self.look = look;
     }
 
     pub fn focus_handle(&self) -> &FocusHandle {
@@ -822,7 +832,7 @@ impl ProseView {
     /// Scrolls by a wheel or trackpad step. Moving the wheel down moves the
     /// text up, so the page goes down.
     pub fn scroll(&mut self, delta: ScrollDelta) {
-        let line = px(Typography::STANDARD.body_line_height());
+        let line = px(self.look.typography.body_line_height());
         let moved = f64::from(f32::from(delta.pixel_delta(line).y));
         self.page.scroll_by(-moved);
     }
@@ -841,8 +851,9 @@ impl ProseView {
         pane_height: f32,
         now: Instant,
     ) {
-        let typography = Typography::STANDARD;
-        let column = column_width(text, &typography, pane_width);
+        let look = self.look.clone();
+        let typography = look.typography;
+        let column = column_width(text, &look, pane_width);
         // The rows are lifted while the pins are open, and while they close
         // until the notes are back.
         let lifted = self.markers_expanded
@@ -860,7 +871,8 @@ impl ProseView {
         let ctx = LayoutContext {
             text,
             typography: &typography,
-            style: self.style,
+            family: &look.family,
+            style: look.style,
             theme,
             column,
             notes: Notes {
@@ -868,7 +880,7 @@ impl ProseView {
                 lifted,
             },
         };
-        let hash = typography.hash(self.style, theme.name());
+        let hash = look.hash(theme.name());
         // A marker is only open while its scene is on the page.
         if self
             .editing
@@ -880,7 +892,10 @@ impl ProseView {
         let column_changed = self
             .last_column
             .is_some_and(|last| (last - column).abs() > SAME_COLUMN);
-        let style_changed = self.last_style.is_some_and(|last| last != self.style);
+        let style_changed = self
+            .last_look
+            .as_ref()
+            .is_some_and(|last| !last.same_layout(&look));
         let lift_changed = self.last_lifted.is_some_and(|last| last != lifted);
         // What the writer is reading is found again by its text: the row that
         // holds the byte the anchor row started at is put where the anchor
@@ -1113,7 +1128,7 @@ impl ProseView {
         self.cache.finish_frame();
         self.notes.borrow_mut().finish_frame();
         self.last_column = Some(column);
-        self.last_style = Some(self.style);
+        self.last_look = Some(self.look.clone());
         self.last_lifted = Some(lifted);
         self.lifted = lifted;
     }

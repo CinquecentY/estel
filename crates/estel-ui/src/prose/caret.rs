@@ -20,7 +20,6 @@ use super::nav::{self, Page, Pos, Step};
 use super::pins::EditingMarker;
 use super::place::{Affinity, Granularity, Place, Selection};
 use super::scene_break;
-use super::typography::Typography;
 use super::view::{ProseView, column_width, lay_out_scene};
 use crate::ClipboardGlobal;
 use crate::theme::ActiveTheme;
@@ -376,12 +375,14 @@ impl ProseView {
     ) -> Option<R> {
         let text = self.text.clone()?;
         let theme = cx.global::<ActiveTheme>().0;
-        let typography = Typography::STANDARD;
-        let column = column_width(&text, &typography, self.pane.0);
+        let look = self.look().clone();
+        let typography = look.typography;
+        let column = column_width(&text, &look, self.pane.0);
         let ctx = LayoutContext {
             text: &text,
             typography: &typography,
-            style: self.style(),
+            family: &look.family,
+            style: look.style,
             theme: &theme,
             column,
             notes: super::notes::Notes {
@@ -389,7 +390,7 @@ impl ProseView {
                 lifted: self.lifted,
             },
         };
-        let hash = typography.hash(self.style(), theme.name());
+        let hash = look.hash(theme.name());
         let session = self.session.read(cx);
         let live = LivePage::new(session, self.page.slots(), ctx, hash, &mut self.cache)
             .with_editing(self.editing)
@@ -406,7 +407,7 @@ impl ProseView {
             return;
         };
         let goal = self.caret.goal_x;
-        let page_height = self.pane.1 - Typography::STANDARD.body_line_height();
+        let page_height = self.pane.1 - self.look().typography.body_line_height();
         let moved = self
             .with_page(cx, |live, _| {
                 let from = Selection {
@@ -472,6 +473,7 @@ impl ProseView {
     /// gained or lost since the last frame is not counted a second time.
     pub(super) fn show_place(&mut self, place: &Place, cx: &App) {
         let pane_height = f64::from(self.pane.1);
+        let margin = f64::from(self.look().typography.caret_margin());
         // The scenes of the last frame, to see what the lifts were.
         let drawn = if self.lifted {
             std::mem::take(&mut self.laid)
@@ -504,7 +506,7 @@ impl ProseView {
                 let reach = Reach {
                     scroll_top: page.scroll_top(),
                     pane_height,
-                    margin: f64::from(Typography::STANDARD.caret_margin()),
+                    margin,
                     near: page.materialize_range().contains(&head.scene),
                 };
                 let row_height = live.row_height(head.scene, head.block, row);
