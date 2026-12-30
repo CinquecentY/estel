@@ -3,11 +3,14 @@
 //! side it shows on; it shows after the toolkit's delay of 500 ms and goes
 //! when the pointer leaves or presses.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui_kit::base::{Placement, TooltipDefaults, TooltipOverlay, TooltipRequest};
 use gpui_kit::{
-    AnyView, App, AppContext, Bounds, Context, Entity, InteractiveElement, IntoElement,
+    AnyElement, AnyView, App, AppContext, Bounds, Context, Entity, InteractiveElement, IntoElement,
     ParentElement, Pixels, Render, Role, SharedString, StatefulInteractiveElement, Styled,
-    TestSupportExt, Window, div, point, px, size,
+    TestSupportExt, Window, canvas, div, point, px, size,
 };
 
 use crate::keymap::Shown;
@@ -124,6 +127,22 @@ pub fn layer(cx: &mut App) -> Entity<TooltipOverlay> {
 /// How far a tooltip stands clear of the outer edge of the bar, strip or
 /// frame its control sits in, on every side it can take.
 pub const CLEAR: f32 = 4.0;
+
+/// Where an element was drawn last, for a tooltip to stand next to: the
+/// drawn place, not the sum of the bars above, which rounds to device pixels
+/// at each bar.
+pub type Seen = Rc<Cell<Option<Bounds<Pixels>>>>;
+
+/// An empty child that records where its parent was drawn into `seen`.
+pub fn seen_by(seen: &Seen) -> AnyElement {
+    let seen = seen.clone();
+    canvas(move |bounds, _, _| seen.set(Some(bounds)), |_, _, _, _| {})
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .into_any_element()
+}
 
 /// A rectangle of the window, for a tooltip to stand next to.
 pub fn rect(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {

@@ -101,6 +101,8 @@ pub struct FindStrip {
     pub tab: Option<TabId>,
     /// The focus of each stop of [`STOPS`].
     pub stops: [FocusHandle; 7],
+    /// Where the strip was drawn last, for its tooltips.
+    seen: tooltip::Seen,
     _watch: Subscription,
 }
 
@@ -198,6 +200,7 @@ impl MainWindow {
             open: false,
             tab: None,
             stops: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            seen: tooltip::Seen::default(),
             _watch: watch,
         }
     }
@@ -347,6 +350,22 @@ impl MainWindow {
         Rect::new(rect.x, rect.y + top, rect.width, FIND_STRIP)
     }
 
+    /// Where the strip of `pane` was drawn last, or `computed` before its
+    /// first frame.
+    fn drawn_strip(&self, pane: usize, computed: Rect) -> Rect {
+        self.panes.find[pane]
+            .as_ref()
+            .and_then(|strip| strip.seen.get())
+            .map_or(computed, |drawn| {
+                Rect::new(
+                    drawn.origin.x.into(),
+                    drawn.origin.y.into(),
+                    drawn.size.width.into(),
+                    drawn.size.height.into(),
+                )
+            })
+    }
+
     /// The tooltip for a pattern that does not compile, while the field has
     /// the focus.
     fn show_invalid_tip(&mut self, pane: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -362,12 +381,12 @@ impl MainWindow {
             return;
         }
         let rect = self.layout.panes.get(pane).copied().unwrap_or_default();
-        let strip = self.find_strip_rect(rect);
+        let strip = self.drawn_strip(pane, self.find_strip_rect(rect));
         let left = strip.x + PADDING + self.panes.find_label_width + GAP;
         tooltip::show(
             &self.tooltips,
             TooltipText::plain(shown::INVALID_REGEX),
-            tooltip::rect(left, strip.y, self.panes.find_field_width, FIND_STRIP),
+            tooltip::rect(left, strip.y, self.panes.find_field_width, strip.height),
             Placement::Top,
             TIP_OFFSET,
             window,
@@ -479,6 +498,8 @@ impl MainWindow {
             .id(numbered("find-strip", pane))
             .role(Role::Search)
             .aria_label(shown::FIND)
+            .relative()
+            .child(tooltip::seen_by(&strip.seen))
             .flex()
             .flex_none()
             .items_center()
@@ -581,15 +602,26 @@ impl MainWindow {
         name: &'static str,
         x: f32,
         width: f32,
+        pane: usize,
         strip: Rect,
     ) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
         let layer = self.tooltips.clone();
+        let seen = self.panes.find[pane]
+            .as_ref()
+            .map(|strip| strip.seen.clone());
         move |hovered, window, cx| {
             if *hovered {
+                // Clear of the strip as drawn, not as summed.
+                let (y, height) = seen
+                    .as_ref()
+                    .and_then(|seen| seen.get())
+                    .map_or((strip.y, FIND_STRIP), |drawn| {
+                        (drawn.origin.y.into(), drawn.size.height.into())
+                    });
                 tooltip::show(
                     &layer,
                     TooltipText::plain(name),
-                    tooltip::rect(x, strip.y, width, FIND_STRIP),
+                    tooltip::rect(x, y, width, height),
                     Placement::Top,
                     TIP_OFFSET,
                     window,
@@ -659,7 +691,7 @@ impl MainWindow {
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 tooltip::dismiss(&press, cx)
             })
-            .on_hover(self.hover_tip(name, self.stop_left(stop, strip), BUTTON, strip))
+            .on_hover(self.hover_tip(name, self.stop_left(stop, strip), BUTTON, pane, strip))
             .test_support()
             .into_any_element()
     }
@@ -704,7 +736,7 @@ impl MainWindow {
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 tooltip::dismiss(&press, cx)
             })
-            .on_hover(self.hover_tip(name, self.stop_left(stop, strip), TOGGLE_MIN, strip))
+            .on_hover(self.hover_tip(name, self.stop_left(stop, strip), TOGGLE_MIN, pane, strip))
             .test_support()
             .into_any_element()
     }

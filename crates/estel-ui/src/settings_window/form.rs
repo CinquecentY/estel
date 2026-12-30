@@ -1,7 +1,6 @@
 //! How the Settings window draws: the header with its scope switch, the
 //! sidebar of categories, and the form of the category shown.
 
-use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -9,9 +8,9 @@ use estel_assets::icons::{self, Weight};
 use estel_io::settings::{Key, ParagraphKey, SettingsMap, ThemeKey};
 use gpui_kit::base::{Dialog, Placement};
 use gpui_kit::{
-    AnyElement, Bounds, Context, Div, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement,
-    MouseButton, ParentElement, Pixels, Role, SharedString, StatefulInteractiveElement, Styled,
-    TestSupportExt, Window, canvas, div, px, svg,
+    AnyElement, Context, Div, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled,
+    TestSupportExt, Window, div, px, svg,
 };
 
 mod appearance;
@@ -20,7 +19,7 @@ mod editor;
 
 use super::{Category, Shown, Stop};
 use crate::MainWindow;
-use crate::kit::tooltip::{self, TooltipText};
+use crate::kit::tooltip::{self, Seen, TooltipText, seen_by};
 use crate::kit::{field as kit_field, menu::overlay_shadow, ring};
 use crate::launcher::MONO_FONT;
 use crate::settings_state::{self, Scope};
@@ -173,19 +172,6 @@ pub fn preview_paragraphs() -> Vec<String> {
     }
     paragraphs.truncate(2);
     paragraphs
-}
-
-/// Where an element was drawn last, for a tooltip to stand next to.
-type Seen = Rc<Cell<Option<Bounds<Pixels>>>>;
-
-fn seen_by(seen: &Seen) -> AnyElement {
-    let seen = seen.clone();
-    canvas(move |bounds, _, _| seen.set(Some(bounds)), |_, _, _, _| {})
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-        .into_any_element()
 }
 
 /// The inks of the window, in the theme that runs.
