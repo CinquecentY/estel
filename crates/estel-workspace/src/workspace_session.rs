@@ -101,17 +101,21 @@ pub struct WorkspaceSession {
     manuscript_total: std::cell::Cell<Option<(u64, usize)>>,
     /// The journal and its writer, for a session with a project.
     journal: recovery::Journal,
+    /// The story's own settings.
+    story: StorySettings,
 }
 
 mod creation;
 mod places;
 mod reading;
 mod recovery;
+mod story_settings;
 pub use creation::{CreateError, Created, Preview};
 pub use places::{estimate_scene_height, offset_in_scene, place_in_scene};
 pub use recovery::{
     JOURNAL_CHECK_EVERY, MIRROR_EVERY, RecoveryError, SAVE_LOOK_EVERY, SaveState, damaged_line,
 };
+pub use story_settings::{StorySettings, StoryWriteError};
 
 /// Where a page was, in documents of this session: the scene at the top of
 /// the view and how far below its top, and the selection in one scene as
@@ -223,9 +227,14 @@ impl WorkspaceSession {
                 text_revision: crate::next_revision(),
                 manuscript_total: Default::default(),
                 journal,
+                story: StorySettings::NoProject,
             },
             skipped,
         ))
+        .map(|(mut session, skipped)| {
+            session.story = session.read_story_settings(&project.root);
+            (session, skipped)
+        })
     }
 
     pub fn store(&self) -> &DocumentStore {
