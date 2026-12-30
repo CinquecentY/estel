@@ -26,15 +26,32 @@ pub fn tools(mode: Toolbar) -> Tools {
     }
 }
 
+/// What stands between a pane's tab strip and its page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bars {
+    /// The Formatting toolbar setting.
+    pub mode: Toolbar,
+    /// The Find strip is open.
+    pub find: bool,
+    /// Raw Markdown Peek shows; its strip stands where the bar does.
+    pub peek: bool,
+}
+
 /// How far the page starts below the top of its pane: the tab strip, the
-/// breadcrumb and, when it shows, the formatting bar.
-pub fn page_top(mode: Toolbar) -> f32 {
-    let bar = if tools(mode).bar {
+/// breadcrumb, then the formatting bar or Peek's strip when either shows,
+/// then the Find strip when it is open.
+pub fn page_top(bars: Bars) -> f32 {
+    let bar = if tools(bars.mode).bar || bars.peek {
         super::FORMAT_BAR
     } else {
         0.0
     };
-    crate::panes::STRIP + super::BREADCRUMB + bar
+    let find = if bars.find {
+        super::find_strip::FIND_STRIP
+    } else {
+        0.0
+    };
+    crate::panes::STRIP + super::BREADCRUMB + bar + find
 }
 
 /// What decides whether the bubble shows over a page that offers it.
@@ -143,7 +160,7 @@ pub const BUBBLE_RADIUS: f32 = 8.0;
 pub const BUBBLE_BUTTON_RADIUS: f32 = 4.0;
 pub const BUBBLE_OFFSET: f32 = 8.0;
 /// The room between the bubble's outer edge and a button's tooltip.
-pub const BUBBLE_TOOLTIP_GAP: f32 = 4.0;
+pub const BUBBLE_TOOLTIP_GAP: f32 = crate::kit::tooltip::CLEAR;
 /// How far a button's tooltip stands from the button: the bubble's padding
 /// and border lie between them before the gap.
 pub const BUBBLE_TOOLTIP_FROM_BUTTON: f32 = BUBBLE_TOOLTIP_GAP + BUBBLE_PADDING + BUBBLE_BORDER;
@@ -225,16 +242,35 @@ mod tests {
     }
 
     #[test]
-    fn each_choice_shows_its_own_tools_and_gives_the_bar_room_back() {
-        let bars = super::super::BREADCRUMB + crate::panes::STRIP;
+    fn each_choice_shows_its_own_tools() {
         let table = [
-            (Toolbar::Bar, (true, false), bars + super::super::FORMAT_BAR),
-            (Toolbar::Bubble, (false, true), bars),
-            (Toolbar::Off, (false, false), bars),
+            (Toolbar::Bar, (true, false)),
+            (Toolbar::Bubble, (false, true)),
+            (Toolbar::Off, (false, false)),
         ];
-        for (mode, (bar, bubble), top) in table {
+        for (mode, (bar, bubble)) in table {
             assert_eq!(tools(mode), Tools { bar, bubble }, "{mode:?}");
-            assert_eq!(page_top(mode), top, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn the_page_starts_under_every_bar_that_shows_and_nothing_else() {
+        // Tab strip and breadcrumb: 34 + 26; the bar or Peek's strip: 30;
+        // the Find strip: 32.
+        let table = [
+            (Toolbar::Bar, false, false, 90.0),
+            (Toolbar::Bar, true, false, 122.0),
+            (Toolbar::Bar, false, true, 90.0),
+            (Toolbar::Bubble, false, false, 60.0),
+            (Toolbar::Bubble, true, false, 92.0),
+            (Toolbar::Bubble, false, true, 90.0),
+            (Toolbar::Off, false, false, 60.0),
+            (Toolbar::Off, true, false, 92.0),
+            (Toolbar::Off, false, true, 90.0),
+        ];
+        for (mode, find, peek, top) in table {
+            let bars = Bars { mode, find, peek };
+            assert_eq!(page_top(bars), top, "{bars:?}");
         }
     }
 

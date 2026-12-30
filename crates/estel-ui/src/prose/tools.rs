@@ -34,7 +34,7 @@ pub struct PageTools {
     /// The selection `Esc` hid the bubble for.
     dismissed: Option<Selection<Place>>,
     /// Whether the last frame showed the bubble.
-    shown: bool,
+    pub(super) shown: bool,
     /// The pointer rests on a button of the bubble, so the tooltip that
     /// shows is the bubble's.
     tip: bool,

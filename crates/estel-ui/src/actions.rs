@@ -85,5 +85,13 @@ gpui_kit::actions!(
         StripLast,
         StripActivate,
         StripLeave,
+        Find,
+        RawMarkdownPeek,
+        ClosePeek,
     ]
 );
+
+/// Scrolls Raw Markdown Peek by one step.
+#[derive(Clone, PartialEq, Debug, gpui_kit::Action)]
+#[action(namespace = estel, no_json)]
+pub struct PeekScroll(pub crate::peek::PeekStep);

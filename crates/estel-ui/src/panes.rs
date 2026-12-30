@@ -12,7 +12,6 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use estel_io::settings::Toolbar;
 use estel_workspace::outline::Scope;
 use estel_workspace::shell::Rect;
 use estel_workspace::tabs::{Moved, Opening, TabId, Workspace};
@@ -22,6 +21,10 @@ use gpui_kit::{
     WeakEntity, Window,
 };
 
+use crate::actions::{ClosePeek, Find, RawMarkdownPeek};
+use crate::page_bars::find_strip::{FIELD_WIDTH, FindStrip, FindToggles};
+use crate::page_bars::tools::Bars;
+use crate::peek::Peek;
 use crate::prose::look::ProseLook;
 use crate::prose::pin_menu::PageEvent;
 use crate::prose::view::ProseView;
@@ -44,12 +47,24 @@ pub struct Panes {
     pub strip_focus: [FocusHandle; 2],
     /// The `Split Pane` button of each pane.
     pub split_focus: [FocusHandle; 2],
+    /// The `···` button of each pane, and the pane whose Editor menu is open.
+    pub more_focus: [FocusHandle; 2],
+    pub editor_menu: Option<(usize, WeakEntity<crate::kit::menu::MenuView>)>,
     /// Pane 1 with no tab: one stop of the focus; on the page of a project
     /// with no scene, its `+ New Scene` row.
     pub empty_focus: FocusHandle,
     /// The `Command Palette` row of the page of a project with no scene.
     pub palette_row_focus: FocusHandle,
     pub scroll: [ScrollHandle; 2],
+    /// The Find strip of each pane, the window's toggles, and how wide the
+    /// strip's label, field and Scene only words were last drawn.
+    pub find: [Option<FindStrip>; 2],
+    pub find_toggles: FindToggles,
+    pub find_label_width: f32,
+    pub find_field_width: f32,
+    pub find_scene_width: f32,
+    /// Raw Markdown Peek of each pane, when it shows.
+    pub peek: [Option<Peek>; 2],
     /// The active tab of each pane and the pane's width as last brought
     /// into view, and how many frames still bring it.
     pub in_view: [(Option<TabId>, f32, u8); 2],
@@ -75,6 +90,14 @@ impl Panes {
             watches: HashMap::new(),
             tab_focus: HashMap::new(),
             strip_focus: [cx.focus_handle(), cx.focus_handle()],
+            more_focus: [cx.focus_handle(), cx.focus_handle()],
+            editor_menu: None,
+            find: [None, None],
+            find_toggles: FindToggles::default(),
+            find_label_width: 0.0,
+            find_field_width: FIELD_WIDTH,
+            find_scene_width: 0.0,
+            peek: [None, None],
             split_focus: [cx.focus_handle(), cx.focus_handle()],
             empty_focus: cx.focus_handle().tab_stop(true),
             palette_row_focus: cx.focus_handle().tab_stop(true),
@@ -139,12 +162,11 @@ impl Panes {
     }
 }
 
-/// The rectangle of the page of a pane at `pane`: below its strip, its
-/// breadcrumb and its formatting bar, and left of the story timeline while
-/// `timeline` shows it. The window lays every part out on whole device
-/// pixels.
-pub fn page_rect(pane: Rect, timeline: bool, toolbar: Toolbar) -> Rect {
-    let above = crate::page_bars::tools::page_top(toolbar);
+/// The rectangle of the page of a pane at `pane`: below its strip and the
+/// bars `bars` says show, and left of the story timeline while `timeline`
+/// shows it. The window lays every part out on whole device pixels.
+pub fn page_rect(pane: Rect, timeline: bool, bars: Bars) -> Rect {
+    let above = crate::page_bars::tools::page_top(bars);
     let rail = if timeline {
         crate::prose::timeline::TIMELINE
     } else {
@@ -209,6 +231,8 @@ impl MainWindow {
                 PageEvent::Pasted { doc, words, breaks } => {
                     this.show_paste_toast(page.clone(), doc, words, breaks, window, cx)
                 }
+                PageEvent::FindCounted => cx.notify(),
+                PageEvent::CloseFind => this.close_find_of(page, window, cx),
             },
         );
         self.panes.watches.insert(tab, watch);
@@ -261,6 +285,17 @@ impl MainWindow {
             self.prose = view.clone();
         }
         self.shell.split = self.panes.workspace.panes().len() == 2;
+        self.keep_find_with_tabs(cx);
+        self.keep_peek_with_tabs(window, cx);
+    }
+
+    /// What stands above the page of `pane`.
+    pub(crate) fn bars(&self, pane: usize) -> Bars {
+        Bars {
+            mode: self.settings.toolbar,
+            find: self.find_shows(pane),
+            peek: self.peek_shows(pane),
+        }
     }
 
     /// Runs a tab operation, then brings the pages in step and moves the
@@ -443,7 +478,7 @@ impl MainWindow {
     pub(crate) fn place_pages(&mut self, panes: &[Rect], cx: &mut App) {
         for (index, rect) in panes.iter().enumerate() {
             if let Some(view) = self.panes.shown(index).cloned() {
-                let page = page_rect(*rect, !self.shell.timeline_collapsed, self.settings.toolbar);
+                let page = page_rect(*rect, !self.shell.timeline_collapsed, self.bars(index));
                 view.update(cx, |view, _| {
                     view.set_area(page.x, page.y, page.width, page.height);
                 });
@@ -536,6 +571,19 @@ impl MainWindow {
             if !this.something_floats() {
                 this.split_pane(window, cx);
             }
+        }))
+        .on_action(cx.listener(|this, _: &Find, window, cx| {
+            if !this.something_floats() {
+                this.open_find(window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &RawMarkdownPeek, window, cx| {
+            if !this.something_floats() {
+                this.open_peek(window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &ClosePeek, window, cx| {
+            this.close_peek(window, cx);
         }))
     }
 }

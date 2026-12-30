@@ -21,6 +21,7 @@ use gpui_kit::{
 
 use crate::keymap::Shortcut;
 use crate::kit::menu::{Area, MenuEntry, MenuItem, MenuSpec};
+use crate::kit::ring;
 use crate::kit::tooltip::{self, TooltipText};
 use crate::panes::STRIP;
 use crate::shown_text as shown;
@@ -46,9 +47,25 @@ pub const ACTIVE_BAR: f32 = 2.0;
 /// The buttons at the strip's right: their size, radius, icon, the gap
 /// between them and the room after the last one.
 pub const BUTTON: f32 = 28.0;
+
+/// One icon button of the tab strip.
+struct StripIcon<'a> {
+    id: gpui_kit::ElementId,
+    icon: &'static str,
+    name: &'static str,
+    focus: &'a gpui_kit::FocusHandle,
+    /// Its menu is open: it shows pressed.
+    open: bool,
+    pane: usize,
+    /// From the pane's right edge to the button's left edge.
+    from_right: f32,
+}
 const BUTTON_RADIUS: f32 = 4.0;
 const BUTTON_ICON: f32 = 16.0;
-const BUTTON_GAP: f32 = 2.0;
+/// Room between the strip's buttons: a focus ring reaches 3 px outside a
+/// button and must end clear of the next.
+pub const BUTTON_GAP: f32 = 4.0;
+const EDITOR_MENU_WIDTH: f32 = 300.0;
 const BUTTONS_RIGHT: f32 = 6.0;
 /// The empty pane's text size.
 pub const EMPTY_TEXT: f32 = 12.0;
@@ -112,13 +129,16 @@ impl MainWindow {
         let bars = page
             .as_ref()
             .map(|view| self.page_bars(pane, rect, view, window, cx));
+        let peek = self.panes.peek[pane.min(1)]
+            .as_ref()
+            .map(|peek| peek.view.clone());
         let body = match page {
+            Some(_) if scenes && peek.is_some() => {
+                div().size_full().children(peek).into_any_element()
+            }
             Some(view) if scenes => {
-                let area = crate::panes::page_rect(
-                    rect,
-                    !self.shell.timeline_collapsed,
-                    self.settings.toolbar,
-                );
+                let area =
+                    crate::panes::page_rect(rect, !self.shell.timeline_collapsed, self.bars(pane));
                 let edge = self.page_edge(pane, area, &view, cx);
                 div()
                     .relative()
@@ -269,7 +289,8 @@ impl MainWindow {
             .items_center()
             .gap(px(BUTTON_GAP))
             .pr(px(BUTTONS_RIGHT))
-            .child(self.split_button(pane, active.is_some(), window, cx));
+            .child(self.split_button(pane, active.is_some(), window, cx))
+            .children(self.more_button(pane, active.is_some(), window, cx));
         div()
             .id(numbered("tab-strip", pane))
             .role(Role::TabList)
@@ -491,24 +512,97 @@ impl MainWindow {
                 .flex_none()
                 .into_any_element();
         }
+        let press = cx.listener(
+            move |this: &mut Self, _: &gpui_kit::ClickEvent, window, cx| {
+                this.panes.workspace.focus_pane(pane);
+                this.split_pane(window, cx);
+            },
+        );
+        let from_right = BUTTONS_RIGHT + BUTTON + BUTTON_GAP + BUTTON;
+        self.strip_icon(
+            StripIcon {
+                id: numbered("split-pane", pane),
+                icon: "columns",
+                name: shown::SPLIT_PANE,
+                focus: &self.panes.split_focus[pane],
+                open: false,
+                pane,
+                from_right,
+            },
+            press,
+            window,
+            cx,
+        )
+    }
+
+    /// `···`: the Editor menu of the pane's page.
+    fn more_button(
+        &self,
+        pane: usize,
+        shown_here: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !shown_here {
+            return None;
+        }
+        let press = cx.listener(
+            move |this: &mut Self, event: &gpui_kit::ClickEvent, window, cx| {
+                this.open_editor_menu(pane, event.is_keyboard(), window, cx);
+            },
+        );
+        let open = self.editor_menu_open(pane);
+        Some(self.strip_icon(
+            StripIcon {
+                id: numbered("editor-menu", pane),
+                icon: "dots-three",
+                name: shown::MORE,
+                focus: &self.panes.more_focus[pane],
+                open,
+                pane,
+                from_right: BUTTONS_RIGHT + BUTTON,
+            },
+            press,
+            window,
+            cx,
+        ))
+    }
+
+    /// One icon button of the strip, `from_right` px from the pane's right
+    /// edge to its left edge, its tooltip under the strip.
+    fn strip_icon(
+        &self,
+        button: StripIcon<'_>,
+        press: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.global::<ActiveTheme>().0;
         let colour = |token| theme.color(token).rgba();
-        let focused = self.panes.split_focus[pane].is_focused(window);
-        let rect = self.layout.panes.get(pane).copied().unwrap_or_default();
+        let focused = button.focus.is_focused(window);
+        let rect = self
+            .layout
+            .panes
+            .get(button.pane)
+            .copied()
+            .unwrap_or_default();
+        let top = (STRIP - BUTTON) / 2.0;
         let spot = Rect::new(
-            rect.right() - BUTTONS_RIGHT - BUTTON,
-            rect.y + (STRIP - BUTTON) / 2.0,
+            rect.right() - button.from_right,
+            rect.y + top,
             BUTTON,
             BUTTON,
         );
         let layer = self.tooltips.clone();
         let leave = self.tooltips.clone();
-        let press = self.tooltips.clone();
+        let dismiss = self.tooltips.clone();
+        let name = button.name;
         div()
-            .id(numbered("split-pane", pane))
+            .id(button.id)
             .role(Role::Button)
-            .aria_label(shown::SPLIT_PANE)
-            .track_focus(&self.panes.split_focus[pane])
+            .aria_label(name)
+            .aria_expanded(button.open)
+            .track_focus(button.focus)
             .relative()
             .flex()
             .flex_none()
@@ -516,37 +610,33 @@ impl MainWindow {
             .justify_center()
             .size(px(BUTTON))
             .rounded(px(BUTTON_RADIUS))
-            .hover(|style| style.bg(colour(Token::BgHover)))
-            .active(|style| style.bg(colour(Token::BgActive)))
+            .when(button.open, |el| el.bg(colour(Token::BgActive)))
+            .when(!button.open, |el| {
+                el.hover(|style| style.bg(colour(Token::BgHover)))
+                    .active(|style| style.bg(colour(Token::BgActive)))
+            })
             .child(
                 svg()
-                    .path(icons::path("columns", Weight::Regular))
+                    .path(icons::path(button.icon, Weight::Regular))
                     .size(px(BUTTON_ICON))
                     .text_color(colour(Token::TextSecondary)),
             )
-            .children(focused.then(|| {
-                div()
-                    .absolute()
-                    .inset_0()
-                    .rounded(px(BUTTON_RADIUS))
-                    .border(px(RING))
-                    .border_color(colour(Token::AccentPrimary))
-            }))
-            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                tooltip::dismiss(&press, cx);
+            .children(focused.then(|| ring::found(colour(Token::AccentPrimary), BUTTON_RADIUS)))
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                // The press leaves the keyboard focus where it was.
+                window.prevent_default();
+                tooltip::dismiss(&dismiss, cx);
             })
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.panes.workspace.focus_pane(pane);
-                this.split_pane(window, cx);
-            }))
+            .on_click(press)
             .on_hover(move |hovered, window, cx| {
                 if *hovered {
+                    // Clear of the strip's lower edge, not of the button.
                     tooltip::show(
                         &layer,
-                        TooltipText::plain(shown::SPLIT_PANE),
+                        TooltipText::plain(name),
                         tooltip::rect(spot.x, spot.y, spot.width, spot.height),
                         Placement::Bottom,
-                        4.0,
+                        top + tooltip::CLEAR,
                         window,
                         cx,
                     );
@@ -556,6 +646,60 @@ impl MainWindow {
             })
             .test_support()
             .into_any_element()
+    }
+
+    /// Whether the Editor menu of `pane` is open.
+    fn editor_menu_open(&self, pane: usize) -> bool {
+        let Some((at, menu)) = &self.panes.editor_menu else {
+            return false;
+        };
+        *at == pane
+            && self
+                .overlays
+                .menu
+                .as_ref()
+                .is_some_and(|open| open.view.downgrade() == *menu)
+    }
+
+    /// The Editor menu under `···`: Raw Markdown Peek.
+    fn open_editor_menu(
+        &mut self,
+        pane: usize,
+        by_key: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.panes.workspace.focus_pane(pane);
+        let rect = self.layout.panes.get(pane).copied().unwrap_or_default();
+        let this = cx.entity().downgrade();
+        let menu = MenuSpec {
+            name: shown::EDITOR_MENU.into(),
+            entries: vec![MenuEntry::Item(MenuItem {
+                icon: Some("code"),
+                label: shown::RAW_MARKDOWN_PEEK.into(),
+                shortcut: None,
+                hint: None,
+                action: Rc::new(move |window: &mut Window, cx: &mut App| {
+                    let _ = this.update(cx, |main, cx| main.open_peek(window, cx));
+                }),
+                muted: false,
+            })],
+            width: EDITOR_MENU_WIDTH,
+            icon: crate::kit::menu::ICON,
+        };
+        let anchor = Area {
+            x: rect.right() - BUTTONS_RIGHT - BUTTON,
+            y: rect.y + (STRIP - BUTTON) / 2.0,
+            width: BUTTON,
+            height: BUTTON,
+        };
+        self.open_menu(menu, anchor, by_key, window, cx);
+        self.panes.editor_menu = self
+            .overlays
+            .menu
+            .as_ref()
+            .map(|open| (pane, open.view.downgrade()));
+        cx.notify();
     }
 
     /// The tabs and the `Split Pane` button of `pane`, in the order the
@@ -569,6 +713,7 @@ impl MainWindow {
             .collect();
         if p.active().is_some() {
             stops.push(self.panes.split_focus[pane].clone());
+            stops.push(self.panes.more_focus[pane].clone());
         }
         stops
     }
@@ -606,6 +751,8 @@ impl MainWindow {
         if self.panes.split_focus[pane].is_focused(window) {
             self.panes.workspace.focus_pane(pane);
             self.split_pane(window, cx);
+        } else if self.panes.more_focus[pane].is_focused(window) {
+            self.open_editor_menu(pane, true, window, cx);
         } else if let Some(index) = self.focused_tab(pane, window) {
             self.activate_tab(pane, index, window, cx);
         }

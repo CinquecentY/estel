@@ -9,6 +9,7 @@ pub mod commands;
 pub mod copy;
 pub mod edit;
 mod expand;
+pub mod find;
 pub mod flow;
 pub mod frame;
 pub mod geometry;

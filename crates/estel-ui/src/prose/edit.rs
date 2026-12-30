@@ -502,6 +502,7 @@ impl ProseView {
         {
             self.dash = None;
         }
+        self.find_changed(*doc, cx);
         cx.notify();
     }
 }

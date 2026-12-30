@@ -68,6 +68,28 @@ async fn the_bubble_shows_over_a_selection_until_something_takes_it_away(cx: &mu
 }
 
 /// A selection over two scenes of the Full Manuscript gets no bubble.
+/// With the focus in the Find field the bubble hides; `Esc` there gives
+/// the page its focus back and the bubble comes back over the match.
+#[gpui_kit::test]
+async fn the_find_field_takes_the_bubble_away_and_esc_brings_it_back(cx: &mut TestAppContext) {
+    let win = open(cx, Toolbar::Bubble, ONE_PANE).await;
+    let page = pages(cx, &win)[0].clone();
+    focus(cx, &win, &page);
+    press(cx, &win, "ctrl-home shift-ctrl-right");
+    assert!(shows(cx, &win, "format-bubble"));
+    press(cx, &win, "ctrl-f");
+    settle(cx, &win);
+    assert!(shows(cx, &win, "find-strip"));
+    assert!(
+        !shows(cx, &win, "format-bubble"),
+        "hidden while the field has the focus"
+    );
+    press(cx, &win, "escape");
+    settle(cx, &win);
+    assert!(page_focused(cx, &win));
+    assert!(shows(cx, &win, "format-bubble"), "back over the match");
+}
+
 #[gpui_kit::test]
 async fn a_selection_over_two_scenes_gets_no_bubble(cx: &mut TestAppContext) {
     let win = open(cx, Toolbar::Bubble, TWO_PANES).await;

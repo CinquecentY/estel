@@ -139,15 +139,18 @@ async fn the_parts_stand_in_order_with_the_buttons_at_the_right_edge(cx: &mut Te
     assert_eq!(wordmark.0, 12.0, "12 px before the mark");
     assert!(wordmark.0 < divider.0 && divider.0 < story.0 && story.0 <= caption.0);
     assert_eq!((divider.2, divider.3), (1.0, 16.0), "a hairline 16 px high");
-    // The slot holds the Quick Open icon, then a hairline 8 px from either
-    // side, against the buttons.
+    // The slot holds the Quick Open icon, the left-dock toggle 6 px after
+    // it, then a hairline 8 px from either side, against the buttons.
     let icon = bounds_of(cx, handle, "title-bar-quick-open");
+    let dock = bounds_of(cx, handle, "title-bar-left-dock");
     let hairline = bounds_of(cx, handle, "title-bar-slot-divider");
     assert_eq!((icon.2, icon.3), (28.0, 28.0), "a 28 px icon button");
+    assert_eq!((dock.2, dock.3), (28.0, 28.0), "a 28 px icon button");
     assert_eq!(icon.0, slot.0);
-    assert_eq!(hairline.0, icon.0 + 28.0 + 8.0);
+    assert_eq!(dock.0, icon.0 + 28.0 + 6.0);
+    assert_eq!(hairline.0, dock.0 + 28.0 + 8.0);
     assert_eq!((hairline.2, hairline.3), (1.0, 16.0));
-    assert_eq!(slot.2, 28.0 + 8.0 + 1.0 + 8.0);
+    assert_eq!(slot.2, 28.0 + 6.0 + 28.0 + 8.0 + 1.0 + 8.0);
     assert_eq!(slot.0 + slot.2, width - 3.0 * 36.0);
     let mut right = width;
     for id in BUTTONS.iter().rev() {
@@ -205,6 +208,7 @@ async fn the_bar_shows_the_story_title_and_nothing_that_does_not_work_yet(cx: &m
         "title-bar-buttons",
         "title-bar-slot",
         "title-bar-quick-open",
+        "title-bar-left-dock",
         "window-minimise",
         "window-maximise",
         "window-close",
@@ -222,7 +226,7 @@ async fn the_bar_shows_the_story_title_and_nothing_that_does_not_work_yet(cx: &m
             }
         }
         let slot = window.find("title-bar-slot");
-        assert_eq!(f32::from(slot.bounds().size.width), 45.0);
+        assert_eq!(f32::from(slot.bounds().size.width), 79.0);
     })
     .expect("the window is open");
 }

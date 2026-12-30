@@ -268,7 +268,8 @@ fn saving_has_its_key_in_the_window_and_the_editing_keys_only_in_the_page() {
                 .filter(|name| name.starts_with("estel::"))
                 .collect()
         };
-        assert!(ours_for("ctrl-f").is_empty(), "ctrl-f is still unbound");
+        // Ctrl+F opens Find wherever the focus is in the window.
+        assert_eq!(ours_for("ctrl-f"), ["estel::Find"]);
         // Ctrl+K only waits for the second stroke of a chord.
         let mut chord = ours_for("ctrl-k");
         chord.dedup();

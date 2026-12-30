@@ -288,6 +288,30 @@ pub const PASTE_AS_PLAIN_TEXT: &str = "Paste as Plain Text";
 pub const SELECT_ALL: &str = "Select All";
 pub const TOGGLE_MARKER_NOTES: &str = "Toggle Marker Notes";
 
+/// The Find strip under a page: its label, its field's name, its buttons,
+/// a pattern that does not compile, and the command.
+pub const FIND_LABEL: &str = "Find:";
+pub const FIND: &str = "Find";
+pub const PREVIOUS_MATCH: &str = "Previous Match";
+pub const NEXT_MATCH: &str = "Next Match";
+pub const MATCH_CASE: &str = "Match Case";
+pub const WHOLE_WORD: &str = "Whole Word";
+pub const REGEX: &str = "Regex";
+pub const SCENE_ONLY: &str = "Scene only";
+pub const CLOSE_FIND: &str = "Close Find";
+pub const INVALID_REGEX: &str = "Invalid regex";
+
+/// Raw Markdown Peek: its strip in two parts round the dot, its button, a
+/// scene it cannot show, the command, and the menu of the tab strip's
+/// `···` button.
+pub const RAW_MARKDOWN: &str = "Raw Markdown";
+pub const READ_ONLY: &str = "Read-only";
+pub const CLOSE_PEEK: &str = "Close Peek";
+pub const CANNOT_SHOW_MARKDOWN: &str = "This scene can’t be shown as Markdown.";
+pub const RAW_MARKDOWN_PEEK: &str = "Raw Markdown Peek";
+pub const MORE: &str = "More";
+pub const EDITOR_MENU: &str = "Editor menu";
+
 /// Every constant above.
 #[cfg(test)]
 const ALL: &[&str] = &[
@@ -495,6 +519,23 @@ const ALL: &[&str] = &[
     PASTE_AS_PLAIN_TEXT,
     SELECT_ALL,
     TOGGLE_MARKER_NOTES,
+    FIND_LABEL,
+    FIND,
+    PREVIOUS_MATCH,
+    NEXT_MATCH,
+    MATCH_CASE,
+    WHOLE_WORD,
+    REGEX,
+    SCENE_ONLY,
+    CLOSE_FIND,
+    INVALID_REGEX,
+    RAW_MARKDOWN,
+    READ_ONLY,
+    CLOSE_PEEK,
+    CANNOT_SHOW_MARKDOWN,
+    RAW_MARKDOWN_PEEK,
+    MORE,
+    EDITOR_MENU,
 ];
 
 /// The empty pane's hint, with `keys` written as the keymap shows the key

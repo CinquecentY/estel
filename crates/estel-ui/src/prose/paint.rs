@@ -22,6 +22,8 @@ const WHOLE: f32 = 1.0;
 
 /// The least a line is ever drawn: one device pixel.
 const ONE_DEVICE_PIXEL: f32 = 1.0;
+/// The ring round the current match of Find.
+const FOUND_RING: f32 = 1.0;
 
 /// How thick a thin line is drawn, in whole device pixels: its logical width
 /// times the display scale, rounded down, and never less than one. This is how
@@ -430,6 +432,7 @@ impl Element for ProseCanvasElement {
                         bottom,
                         radius,
                         color,
+                        ring,
                     } => {
                         let scale = window.scale_factor();
                         let edge = |at: f32| (at * scale).round() / scale;
@@ -443,6 +446,11 @@ impl Element for ProseCanvasElement {
                             *color,
                         );
                         quad.corner_radii = px(*radius).into();
+                        if let Some(ring) = ring {
+                            quad.border_widths =
+                                px(line_device_pixels(FOUND_RING, scale) / scale).into();
+                            quad.border_color = *ring;
+                        }
                         window.paint_quad(quad);
                     }
                     PaintItem::Glyphs {

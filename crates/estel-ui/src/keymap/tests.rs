@@ -1,6 +1,8 @@
 use gpui_kit::Action;
 
 use super::{Cap, KEYMAP, MenuPiece, Platform, Shortcut, UnknownKey, shown, shown_keys};
+use crate::actions::PeekScroll;
+use crate::peek::PeekStep;
 use crate::prose::nav::Step;
 use crate::tree::NAME_CONTEXT;
 use crate::{
@@ -111,6 +113,7 @@ fn expected() -> Vec<(&'static str, &'static str, Box<dyn Action>, &'static str)
         ("ctrl-shift-p", "cmd-shift-p", Box::new(CommandPalette), win),
         ("ctrl-k", "cmd-k", Box::new(StartChord), win),
         ("ctrl-k b", "cmd-k b", Box::new(ToggleLeftDock), win),
+        ("ctrl-f", "cmd-f", Box::new(crate::actions::Find), win),
         ("ctrl-w", "cmd-w", Box::new(CloseTab), win),
         ("ctrl-tab", "ctrl-tab", Box::new(NextRecentTab), win),
         (
@@ -128,6 +131,18 @@ fn expected() -> Vec<(&'static str, &'static str, Box<dyn Action>, &'static str)
             "cmd-k m",
             Box::new(crate::tree::StayInNameField),
             name,
+        ),
+        (
+            "ctrl-home",
+            "cmd-home",
+            Box::new(PeekScroll(PeekStep::Start)),
+            crate::peek::PEEK_CONTEXT,
+        ),
+        (
+            "ctrl-end",
+            "cmd-end",
+            Box::new(PeekScroll(PeekStep::End)),
+            crate::peek::PEEK_CONTEXT,
         ),
     ]
 }
@@ -354,6 +369,8 @@ fn every_shown_shortcut_is_bound_on_both_systems_as_it_shows() {
         Shortcut::OpenSettings,
         Shortcut::QuickOpen,
         Shortcut::CommandPalette,
+        Shortcut::Find,
+        Shortcut::ToggleLeftDock,
     ] {
         let entries: Vec<_> = KEYMAP
             .iter()

@@ -673,12 +673,24 @@ impl ProseView {
     /// head.
     pub fn collapse_marker_key(&mut self, cx: &mut Context<Self>) {
         self.begin_action(cx);
-        let Some((editing, range)) = self.editing(cx) else {
-            if self.dismiss_bubble() {
-                cx.notify();
-                return;
+        let editing = self.editing(cx);
+        let selection = self.caret.selection.is_some_and(|s| !s.is_empty());
+        let step = escape_step(
+            editing.is_some(),
+            self.tools.shown,
+            self.find_open(),
+            selection,
+        );
+        let Some((editing, range)) = editing else {
+            match step {
+                Escape::Bubble => {
+                    self.dismiss_bubble();
+                    cx.notify();
+                }
+                Escape::Find => cx.emit(super::pin_menu::PageEvent::CloseFind),
+                Escape::Selection => self.collapse_selection(cx),
+                Escape::Marker | Escape::Nothing => {}
             }
-            self.collapse_selection(cx);
             return;
         };
         self.caret.selection = Some(Selection::caret(place(
@@ -692,5 +704,91 @@ impl ProseView {
         self.show_head(cx);
         self.touch_caret(cx);
         cx.notify();
+    }
+}
+
+/// What one `Esc` in the page takes away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Escape {
+    /// The marker being edited goes back to a pin.
+    Marker,
+    /// The bubble over the selection hides; the selection stays.
+    Bubble,
+    /// The Find strip of the page's pane closes.
+    Find,
+    /// The selection collapses to its head.
+    Selection,
+    Nothing,
+}
+
+/// What one `Esc` takes away when the page has the focus, one thing per
+/// press, the nearest first: the marker being edited, the bubble, the Find
+/// strip, the selection.
+pub fn escape_step(editing: bool, bubble: bool, find: bool, selection: bool) -> Escape {
+    if editing {
+        Escape::Marker
+    } else if bubble {
+        Escape::Bubble
+    } else if find {
+        Escape::Find
+    } else if selection {
+        Escape::Selection
+    } else {
+        Escape::Nothing
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Takes away what one `Esc` takes, as the page does.
+    fn press(state: &mut [bool; 4]) -> Escape {
+        let [editing, bubble, find, selection] = *state;
+        let step = escape_step(editing, bubble, find, selection);
+        match step {
+            Escape::Marker => state[0] = false,
+            Escape::Bubble => state[1] = false,
+            Escape::Find => state[2] = false,
+            Escape::Selection => {
+                state[3] = false;
+                // A bubble needs a selection.
+                state[1] = false;
+            }
+            Escape::Nothing => {}
+        }
+        step
+    }
+
+    #[test]
+    fn each_esc_takes_away_the_nearest_thing_until_nothing_is_left() {
+        use Escape::*;
+        // (editing, bubble, find, selection) → every step to the end.
+        let table: [([bool; 4], &[Escape]); 10] = [
+            ([false, false, false, false], &[Nothing]),
+            ([true, false, false, false], &[Marker, Nothing]),
+            ([false, true, false, true], &[Bubble, Selection, Nothing]),
+            ([false, false, true, false], &[Find, Nothing]),
+            ([false, false, false, true], &[Selection, Nothing]),
+            ([false, false, true, true], &[Find, Selection, Nothing]),
+            (
+                [false, true, true, true],
+                &[Bubble, Find, Selection, Nothing],
+            ),
+            ([true, false, true, false], &[Marker, Find, Nothing]),
+            (
+                [true, false, true, true],
+                &[Marker, Find, Selection, Nothing],
+            ),
+            (
+                [true, true, true, true],
+                &[Marker, Bubble, Find, Selection, Nothing],
+            ),
+        ];
+        for (start, expected) in table {
+            let mut state = start;
+            let steps: Vec<Escape> = (0..expected.len()).map(|_| press(&mut state)).collect();
+            assert_eq!(steps, expected, "{start:?}");
+        }
     }
 }

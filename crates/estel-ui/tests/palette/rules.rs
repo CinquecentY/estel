@@ -269,6 +269,35 @@ async fn every_key_shown_is_the_key_bound(cx: &mut TestAppContext) {
         spoken_of(Shortcut::QuickOpen)
     );
     with(cx, &win, |window, cx| window.hover("status-bar", cx));
+    // The left-dock toggle: its tooltip, its spoken name, then its key.
+    with(cx, &win, |window, cx| {
+        window.hover("title-bar-left-dock", cx)
+    });
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(550));
+    assert_eq!(label(cx, &win, "tooltip-text"), shown::TOGGLE_LEFT_DOCK);
+    assert_eq!(
+        label(cx, &win, "tooltip-keys"),
+        spoken_of(Shortcut::ToggleLeftDock)
+    );
+    assert_eq!(
+        label(cx, &win, "title-bar-left-dock"),
+        format!(
+            "{} ({})",
+            shown::TOGGLE_LEFT_DOCK,
+            shown(Shortcut::ToggleLeftDock, platform).plain()
+        )
+    );
+    with(cx, &win, |window, cx| window.hover("status-bar", cx));
+    let dock = shows(cx, &win, "left-dock");
+    click(cx, &win, "title-bar-left-dock");
+    assert_ne!(
+        shows(cx, &win, "left-dock"),
+        dock,
+        "the toggle runs its action"
+    );
+    press(cx, &win, "ctrl-k b");
+    assert_eq!(shows(cx, &win, "left-dock"), dock, "and so does its key");
     // The empty pane's sentence, then its key.
     press(cx, &win, "ctrl-w");
     let menu = shown(Shortcut::QuickOpen, platform).plain();

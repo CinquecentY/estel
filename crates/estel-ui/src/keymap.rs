@@ -5,6 +5,8 @@
 
 use gpui_kit::{App, Global, KeyBinding, SharedString};
 
+use crate::actions::{Find, PeekScroll};
+use crate::peek::{PEEK_CONTEXT, PeekStep};
 use crate::prose::nav::Step;
 use crate::tree::{NAME_CONTEXT, StayInNameField};
 use crate::{
@@ -34,6 +36,8 @@ pub enum Shortcut {
     OpenSettings,
     QuickOpen,
     CommandPalette,
+    Find,
+    ToggleLeftDock,
 }
 
 /// One binding: its keys on Windows and Linux and on macOS, its key
@@ -261,7 +265,14 @@ pub static KEYMAP: &[Entry] = &[
         Shortcut::CommandPalette
     ),
     entry!("ctrl-k", "cmd-k", WINDOW_CONTEXT, StartChord),
-    entry!("ctrl-k b", "cmd-k b", WINDOW_CONTEXT, ToggleLeftDock),
+    entry!(
+        "ctrl-k b",
+        "cmd-k b",
+        WINDOW_CONTEXT,
+        ToggleLeftDock,
+        Shortcut::ToggleLeftDock
+    ),
+    entry!("ctrl-f", "cmd-f", WINDOW_CONTEXT, Find, Shortcut::Find),
     entry!(
         "ctrl-w",
         "cmd-w",
@@ -283,6 +294,19 @@ pub static KEYMAP: &[Entry] = &[
     // The page's chord does nothing in the name field, and its second key
     // is no text there.
     entry!("ctrl-k m", "cmd-k m", NAME_CONTEXT, StayInNameField),
+    // Raw Markdown Peek goes to its ends.
+    entry!(
+        "ctrl-home",
+        "cmd-home",
+        PEEK_CONTEXT,
+        PeekScroll(PeekStep::Start)
+    ),
+    entry!(
+        "ctrl-end",
+        "cmd-end",
+        PEEK_CONTEXT,
+        PeekScroll(PeekStep::End)
+    ),
 ];
 
 /// One cap: a word, or a Phosphor icon.

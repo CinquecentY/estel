@@ -334,6 +334,7 @@ pub struct ProseView {
     pub(super) markers_expanded: bool,
     /// The bubble and the `+` of the Bubble choice.
     pub(super) tools: super::tools::PageTools,
+    pub(super) find: super::find::PageFind,
     /// The motions of the pins, a key press waiting for the layout that has
     /// the pins to give them to, and whether the last frame asked for another.
     pub(super) motions: PinMotions,
@@ -432,6 +433,7 @@ impl ProseView {
             pin_pane: super::pins::Pane::default(),
             markers_expanded: false,
             tools: Default::default(),
+            find: Default::default(),
             motions: PinMotions::default(),
             press: None,
             animating: false,
@@ -1024,6 +1026,8 @@ impl ProseView {
                 .filter(|_| self.blink.caret_shown()),
         );
         builder.mark_composition(self.composing_range(session));
+        builder
+            .mark_found(self.found_in(&visible.iter().map(|(slot, _)| *slot).collect::<Vec<_>>()));
         builder.hover(self.hovered_pin);
         builder.motion(&self.motions, now, self.markers_expanded);
         for (slot, top) in visible {

@@ -3,6 +3,7 @@
 //! status bar with the word counts. Each bar keeps its height in every state,
 //! so the text below never moves.
 
+pub mod find_strip;
 pub mod tools;
 
 use std::sync::Arc;
@@ -173,7 +174,13 @@ fn tabular() -> FontFeatures {
 
 /// How wide `text` is in the interface font. The ink plays no part in the
 /// width, so any colour of the theme does.
-fn text_width(window: &Window, text: &str, size: f32, weight: FontWeight, ink: Hsla) -> f32 {
+pub(crate) fn text_width(
+    window: &Window,
+    text: &str,
+    size: f32,
+    weight: FontWeight,
+    ink: Hsla,
+) -> f32 {
     let mut face = gpui_kit::font(crate::UI_FONT);
     face.weight = weight;
     let run = gpui_kit::TextRun {
@@ -202,9 +209,10 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let breadcrumb = self.breadcrumb(pane, rect, view, window, cx);
-        let bar = tools::tools(self.settings.toolbar)
-            .bar
+        // Peek draws its own strip where the bar stands.
+        let bar = (tools::tools(self.settings.toolbar).bar && !self.peek_shows(pane))
             .then(|| self.format_bar(pane, rect, view, cx));
+        let find = self.find_strip(pane, rect, window, cx);
         div()
             .flex()
             .flex_col()
@@ -212,6 +220,7 @@ impl MainWindow {
             .w_full()
             .child(breadcrumb)
             .children(bar)
+            .children(find)
             .into_any_element()
     }
 

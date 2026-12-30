@@ -45,6 +45,10 @@ pub enum When {
     Splittable,
     /// There is an active page to edit.
     Page,
+    /// The active pane shows a page, as prose or as Raw Markdown Peek.
+    Shown,
+    /// The active pane shows Raw Markdown Peek.
+    Peek,
     /// The window shows two panes and the focus is not in pane `n` already.
     FocusPane(usize),
     /// The active page has a step to undo.
@@ -68,7 +72,12 @@ pub struct Situation {
     /// and those right of it.
     pub tab: Option<(bool, usize, usize)>,
     pub panes: usize,
+    /// The active pane shows a page to edit: there is a tab and Peek does
+    /// not show.
     pub page: bool,
+    /// The active pane shows a page, as prose or as Peek.
+    pub shown: bool,
+    pub peek: bool,
     /// The pane the focus was in when the palette opened.
     pub focus_pane: Option<usize>,
     pub undo: bool,
@@ -103,6 +112,8 @@ pub fn can_act(when: When, situation: &Situation) -> bool {
         When::TabsRight => tab.is_some_and(|(_, _, right)| right > 0),
         When::Splittable => tab.is_some() && situation.panes == 1,
         When::Page => situation.page,
+        When::Shown => situation.shown,
+        When::Peek => situation.peek,
         When::FocusPane(n) => situation.panes > 1 && situation.focus_pane != Some(n),
         When::Undo => situation.page && situation.undo,
         When::Redo => situation.page && situation.redo,
@@ -259,6 +270,9 @@ pub static COMMANDS: &[Command] = &[
     command!("paste-as-plain-text", shown::PASTE_AS_PLAIN_TEXT, When::Page, action PasteAsPlainText),
     command!("select-all", shown::SELECT_ALL, When::Page, action SelectAll),
     command!("toggle-marker-notes", shown::TOGGLE_MARKER_NOTES, When::Page, action ToggleMarkerNotes),
+    command!("find", shown::FIND, When::Shown, action Find),
+    command!("raw-markdown-peek", shown::RAW_MARKDOWN_PEEK, When::Page, action RawMarkdownPeek),
+    command!("close-peek", shown::CLOSE_PEEK, When::Peek, action ClosePeek),
 ];
 
 /// The program's actions that are no command, each with its reason.
@@ -297,6 +311,7 @@ pub static NOT_COMMANDS: &[(&str, &str)] = &[
     ("estel::StripLast", "a key of the tab strip"),
     ("estel::StripActivate", "a key of the tab strip"),
     ("estel::StripLeave", "a key of the tab strip"),
+    ("estel::PeekScroll", "a key of Raw Markdown Peek"),
     ("estel::SetTheme", "driver only; Settings chooses the theme"),
     (
         "estel::SetParagraphStyle",

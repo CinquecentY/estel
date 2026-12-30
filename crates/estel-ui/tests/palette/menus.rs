@@ -28,15 +28,18 @@ enum Menu {
     Tab,
     /// The menu of the tree's `+`.
     New,
+    /// The Editor menu of the tab strip's `···`.
+    Editor,
 }
 
-const MENUS: [Menu; 6] = [
+const MENUS: [Menu; 7] = [
     Menu::Pin,
     Menu::Style,
     Menu::Block,
     Menu::Edge,
     Menu::Tab,
     Menu::New,
+    Menu::Editor,
 ];
 
 /// Where a press can land outside a menu.
@@ -49,9 +52,16 @@ enum Place {
     SplitPane,
     FormatButton,
     Page,
+    EditorMenu,
+    LeftDockToggle,
+    FindField,
+    FindStep,
+    FindToggle,
+    FindClose,
+    ClosePeek,
 }
 
-const PLACES: [Place; 7] = [
+const PLACES: [Place; 14] = [
     Place::TreeRow,
     Place::RailButton,
     Place::Tab,
@@ -59,6 +69,13 @@ const PLACES: [Place; 7] = [
     Place::SplitPane,
     Place::FormatButton,
     Place::Page,
+    Place::EditorMenu,
+    Place::LeftDockToggle,
+    Place::FindField,
+    Place::FindStep,
+    Place::FindToggle,
+    Place::FindClose,
+    Place::ClosePeek,
 ];
 
 impl Place {
@@ -73,6 +90,13 @@ impl Place {
             Place::SplitPane => "split-pane".into(),
             Place::FormatButton => "format-text-b".into(),
             Place::Page => return None,
+            Place::EditorMenu => "editor-menu".into(),
+            Place::LeftDockToggle => "title-bar-left-dock".into(),
+            Place::FindField => "find-field".into(),
+            Place::FindStep => "find-next".into(),
+            Place::FindToggle => "find-matchcase".into(),
+            Place::FindClose => "find-close".into(),
+            Place::ClosePeek => "close-peek".into(),
         })
     }
 
@@ -80,14 +104,37 @@ impl Place {
     fn has_tooltip(self) -> bool {
         matches!(
             self,
-            Place::RailButton | Place::TitleBarIcon | Place::SplitPane | Place::FormatButton
+            Place::RailButton
+                | Place::TitleBarIcon
+                | Place::SplitPane
+                | Place::FormatButton
+                | Place::EditorMenu
+                | Place::LeftDockToggle
+                | Place::FindStep
+                | Place::FindToggle
+                | Place::FindClose
         )
+    }
+
+    /// Whether the place is on the Find strip, which is open for it.
+    fn on_find_strip(self) -> bool {
+        matches!(
+            self,
+            Place::FindField | Place::FindStep | Place::FindToggle | Place::FindClose
+        )
+    }
+
+    /// Whether `menu` opens while the place shows: in Raw Markdown Peek
+    /// there is no page, no bar and no timeline.
+    fn offers(self, menu: Menu) -> bool {
+        self != Place::ClosePeek || matches!(menu, Menu::Tab | Menu::New | Menu::Editor)
     }
 }
 
-/// The story the menu needs: the block menu needs the Bubble choice, the
-/// pin menu a marker on the first line.
-async fn story_for(cx: &mut TestAppContext, menu: Menu) -> Win {
+/// The story the menu needs, and what `place` needs: the block menu needs
+/// the Bubble choice, the pin menu a marker on the first line, a place of
+/// the Find strip the strip with matches, Close Peek Raw Markdown Peek.
+async fn story_for(cx: &mut TestAppContext, menu: Menu, place: Place) -> Win {
     let first = if menu == Menu::Pin { "[TODO] " } else { "" };
     let win = long_story_from(cx, menu == Menu::Block, first).await;
     away(cx, &win);
@@ -98,6 +145,18 @@ async fn story_for(cx: &mut TestAppContext, menu: Menu) -> Win {
     press(cx, &win, "ctrl-home");
     if menu == Menu::Block {
         press(cx, &win, "end enter");
+    }
+    if place.on_find_strip() {
+        press(cx, &win, "ctrl-f");
+        type_in(cx, &win, "the");
+        settle(cx, &win);
+        with(cx, &win, |window, cx| window.focus(&page, cx));
+    }
+    if place == Place::ClosePeek {
+        press(cx, &win, "ctrl-shift-p");
+        type_in(cx, &win, "Raw Markdown Peek");
+        press(cx, &win, "enter");
+        settle(cx, &win);
     }
     win
 }
@@ -114,6 +173,7 @@ fn open_menu(cx: &mut TestAppContext, win: &Win, menu: Menu) {
             window.right_click(("tab", 0usize), cx)
         }),
         Menu::New => click(cx, win, "dock-plus"),
+        Menu::Editor => click(cx, win, "editor-menu"),
     }
     assert!(menu_open(cx, win), "{menu:?} opens");
 }
@@ -185,9 +245,9 @@ fn nothing_but_the_menu_went(cx: &mut TestAppContext, win: &Win, before: &Under,
 #[gpui_kit::test]
 async fn nothing_under_an_open_menu_takes_the_pointer(cx: &mut TestAppContext) {
     for menu in MENUS {
-        for place in PLACES {
+        for place in PLACES.into_iter().filter(|place| place.offers(menu)) {
             let what = format!("{menu:?} over {place:?}");
-            let win = story_for(cx, menu).await;
+            let win = story_for(cx, menu, place).await;
             let Some(at) = spot(cx, &win, place) else {
                 continue;
             };

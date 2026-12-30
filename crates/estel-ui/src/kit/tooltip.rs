@@ -121,6 +121,10 @@ pub fn layer(cx: &mut App) -> Entity<TooltipOverlay> {
     })
 }
 
+/// How far a tooltip stands clear of the outer edge of the bar, strip or
+/// frame its control sits in, on every side it can take.
+pub const CLEAR: f32 = 4.0;
+
 /// A rectangle of the window, for a tooltip to stand next to.
 pub fn rect(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
     Bounds::new(point(px(x), px(y)), size(px(width), px(height)))

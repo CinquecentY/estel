@@ -545,7 +545,9 @@ impl MainWindow {
             makeable,
             tab,
             panes,
-            page: tab.is_some(),
+            page: tab.is_some() && !self.peek_shows(pane),
+            shown: tab.is_some(),
+            peek: tab.is_some() && self.peek_shows(pane),
             focus_pane,
             ..Situation::default()
         };
@@ -579,7 +581,26 @@ impl MainWindow {
             }),
             tooltips: self.tooltips.clone(),
         };
-        self.title_bar.update(cx, |bar, _| bar.set_quick_open(icon));
+        let toggle = {
+            let this = cx.entity().downgrade();
+            let open = cx.entity().downgrade();
+            crate::title_bar::DockToggle {
+                icon: crate::title_bar::QuickOpenIcon {
+                    press: Rc::new(move |window, cx| {
+                        let _ = this.update(cx, |main, cx| main.toggle_left_dock(window, cx));
+                    }),
+                    tooltips: self.tooltips.clone(),
+                },
+                open: Rc::new(move |cx| {
+                    open.upgrade()
+                        .is_some_and(|main| main.read(cx).shell.left.open)
+                }),
+            }
+        };
+        self.title_bar.update(cx, |bar, _| {
+            bar.set_quick_open(icon);
+            bar.set_dock_toggle(toggle);
+        });
     }
 
     /// `Open Full Manuscript`: as the tree's pinned row opens it.

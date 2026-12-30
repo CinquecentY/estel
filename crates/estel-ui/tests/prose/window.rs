@@ -498,8 +498,12 @@ fn the_page_moves_only_its_pins_and_has_no_spacing_of_its_own() {
     for file in files {
         let text = std::fs::read_to_string(&file).expect("a source file");
         // The one timer of the page is the caret's blink, in `blink.rs`; no
-        // other file starts a task or waits for a time.
+        // other file starts a task or waits for a time, but the search of
+        // Find.
         let own = file.ends_with("blink.rs");
+        // Find searches the page off the main thread, in `find.rs`; it
+        // starts that task and nothing else.
+        let search = file.ends_with("find.rs");
         // The one motion of the page is the pins': its curves and times are
         // in `motion.rs` and nowhere else, and the page asks for a frame only
         // in `view.rs`, while one of them runs.
@@ -528,6 +532,9 @@ fn the_page_moves_only_its_pins_and_has_no_spacing_of_its_own() {
             "CursorStyle",
         ] {
             if own && matches!(word, "spawn" | "Timer" | ".timer(") {
+                continue;
+            }
+            if search && word == "spawn" {
                 continue;
             }
             if frames && word == "request_animation_frame" {

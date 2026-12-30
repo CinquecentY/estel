@@ -45,10 +45,103 @@ pub const QUICK_OPEN_BUTTON: f32 = 28.0;
 const QUICK_OPEN_RADIUS: f32 = 4.0;
 const SLOT_DIVIDER_MARGIN: f32 = 8.0;
 
-/// What the Quick Open icon opens, and where its tooltip shows.
+/// The room between the Quick Open icon and the left-dock toggle.
+const DOCK_TOGGLE_GAP: f32 = 6.0;
+
+/// What an icon of the title bar's slot runs, and where its tooltip shows.
 pub struct QuickOpenIcon {
     pub press: crate::launcher::Press,
     pub tooltips: gpui_kit::Entity<gpui_kit::base::TooltipOverlay>,
+}
+
+/// The left-dock toggle: what it runs and whether the dock is open.
+pub struct DockToggle {
+    pub icon: QuickOpenIcon,
+    pub open: Rc<dyn Fn(&App) -> bool>,
+}
+
+/// One icon of the slot: what it is called, its shortcut, whether it shows
+/// pressed, and where it stands from the window's left edge.
+struct SlotIcon {
+    id: &'static str,
+    icon: &'static str,
+    name: &'static str,
+    shortcut: crate::keymap::Shortcut,
+    pressed: bool,
+    left: f32,
+    /// Its spoken name says its keys too.
+    label_keys: bool,
+}
+
+/// An icon of the title bar's slot: 28 px with 4 px corners, on the accent's
+/// soft fill while pressed, its tooltip with its keys under the bar.
+fn slot_icon(slot: SlotIcon, icon: &QuickOpenIcon, cx: &App) -> gpui_kit::AnyElement {
+    let theme = cx.global::<ActiveTheme>().0;
+    let colour = |token| theme.color(token).rgba();
+    let keys = crate::keymap::shown(slot.shortcut, crate::keymap::Platform::of(cx));
+    let top = (HEIGHT - QUICK_OPEN_BUTTON) / 2.0;
+    let (layer, leave_layer, press_layer) = (
+        icon.tooltips.clone(),
+        icon.tooltips.clone(),
+        icon.tooltips.clone(),
+    );
+    let press = icon.press.clone();
+    let (name, left, open) = (slot.name, slot.left, slot.pressed);
+    div()
+        .id(slot.id)
+        .group(slot.id)
+        .role(Role::Button)
+        .aria_label(if slot.label_keys {
+            format!("{name} ({})", keys.plain())
+        } else {
+            name.to_owned()
+        })
+        .aria_toggled(open.into())
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(QUICK_OPEN_BUTTON))
+        .rounded(px(QUICK_OPEN_RADIUS))
+        .when(open, |button| button.bg(colour(Token::AccentSubtle)))
+        .when(!open, |button| {
+            button
+                .hover(|style| style.bg(colour(Token::BgHover)))
+                .active(|style| style.bg(colour(Token::BgActive)))
+        })
+        .child(
+            svg()
+                .path(icons::path(slot.icon, Weight::Regular))
+                .size(px(ICON))
+                .text_color(colour(Token::TextSecondary)),
+        )
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation();
+            tooltip::dismiss(&press_layer, cx);
+        })
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            press(window, cx);
+        })
+        .on_hover(move |hovered, window, cx| {
+            if *hovered {
+                // Clear of the bar's lower edge, not of the icon.
+                tooltip::show(
+                    &layer,
+                    TooltipText::plain(name).with_keys(keys.clone()),
+                    tooltip::rect(left, top, QUICK_OPEN_BUTTON, QUICK_OPEN_BUTTON),
+                    gpui_kit::base::Placement::Bottom,
+                    top + tooltip::CLEAR,
+                    window,
+                    cx,
+                );
+            } else {
+                tooltip::leave(&leave_layer, window, cx);
+            }
+        })
+        .test_support()
+        .into_any_element()
 }
 
 /// What a window button is called aloud.
@@ -87,6 +180,7 @@ pub struct TitleBar {
     quick_open: Option<QuickOpenIcon>,
     /// Quick Open is open: the icon shows pressed.
     quick_open_shown: bool,
+    dock: Option<DockToggle>,
 }
 
 impl TitleBar {
@@ -97,6 +191,7 @@ impl TitleBar {
             close,
             quick_open: None,
             quick_open_shown: false,
+            dock: None,
         }
     }
 
@@ -104,6 +199,11 @@ impl TitleBar {
     /// story's title, so never on the Launcher.
     pub fn set_quick_open(&mut self, icon: QuickOpenIcon) {
         self.quick_open = Some(icon);
+    }
+
+    /// Gives the bar its left-dock toggle, beside the Quick Open icon.
+    pub fn set_dock_toggle(&mut self, toggle: DockToggle) {
+        self.dock = Some(toggle);
     }
 
     /// Shows the icon pressed while Quick Open is open.
@@ -119,91 +219,70 @@ impl TitleBar {
         self.quick_open_shown
     }
 
-    /// The Quick Open icon and its hairline, `right` px from the window's
-    /// right edge, when the bar shows a story.
+    /// The Quick Open icon, the left-dock toggle and the hairline after
+    /// them, `right` px from the window's right edge, when the bar shows a
+    /// story.
     fn quick_open(
         &self,
         right: f32,
         window: &Window,
         cx: &App,
-    ) -> Option<[gpui_kit::AnyElement; 2]> {
+    ) -> Option<Vec<gpui_kit::AnyElement>> {
         let icon = self.quick_open.as_ref().filter(|_| self.title.is_some())?;
         let theme = cx.global::<ActiveTheme>().0;
         let colour = |token| theme.color(token).rgba();
-        let keys = crate::keymap::shown(
-            crate::keymap::Shortcut::QuickOpen,
-            crate::keymap::Platform::of(cx),
-        );
         let width = f32::from(window.viewport_size().width);
-        let left = width - right - QUICK_OPEN_BUTTON;
-        let top = (HEIGHT - QUICK_OPEN_BUTTON) / 2.0;
-        let (layer, leave_layer, press_layer) = (
-            icon.tooltips.clone(),
-            icon.tooltips.clone(),
-            icon.tooltips.clone(),
-        );
-        let press = icon.press.clone();
-        let open = self.quick_open_shown;
-        let button = div()
-            .id("title-bar-quick-open")
-            .group("title-bar-quick-open")
-            .role(Role::Button)
-            .aria_label(shown::QUICK_OPEN)
-            .aria_toggled(open.into())
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(px(QUICK_OPEN_BUTTON))
-            .rounded(px(QUICK_OPEN_RADIUS))
-            .when(open, |button| button.bg(colour(Token::AccentSubtle)))
-            .when(!open, |button| {
-                button
-                    .hover(|style| style.bg(colour(Token::BgHover)))
-                    .active(|style| style.bg(colour(Token::BgActive)))
-            })
-            .child(
-                svg()
-                    .path(icons::path("magnifying-glass", Weight::Regular))
-                    .size(px(ICON))
-                    .text_color(colour(Token::TextSecondary)),
-            )
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                window.prevent_default();
-                cx.stop_propagation();
-                tooltip::dismiss(&press_layer, cx);
-            })
-            .on_click(move |_, window, cx| {
-                cx.stop_propagation();
-                press(window, cx);
-            })
-            .on_hover(move |hovered, window, cx| {
-                if *hovered {
-                    tooltip::show(
-                        &layer,
-                        TooltipText::plain(shown::QUICK_OPEN).with_keys(keys.clone()),
-                        tooltip::rect(left, top, QUICK_OPEN_BUTTON, QUICK_OPEN_BUTTON),
-                        gpui_kit::base::Placement::Bottom,
-                        top,
-                        window,
+        let dock_left = width - right - QUICK_OPEN_BUTTON;
+        let mut slot = Vec::new();
+        let quick_left = match &self.dock {
+            Some(_) => dock_left - DOCK_TOGGLE_GAP - QUICK_OPEN_BUTTON,
+            None => dock_left,
+        };
+        slot.push(slot_icon(
+            SlotIcon {
+                id: "title-bar-quick-open",
+                icon: "magnifying-glass",
+                name: shown::QUICK_OPEN,
+                shortcut: crate::keymap::Shortcut::QuickOpen,
+                pressed: self.quick_open_shown,
+                left: quick_left,
+                label_keys: false,
+            },
+            icon,
+            cx,
+        ));
+        if let Some(dock) = &self.dock {
+            slot.push(
+                div()
+                    .ml(px(DOCK_TOGGLE_GAP))
+                    .child(slot_icon(
+                        SlotIcon {
+                            id: "title-bar-left-dock",
+                            icon: "sidebar-simple",
+                            name: shown::TOGGLE_LEFT_DOCK,
+                            shortcut: crate::keymap::Shortcut::ToggleLeftDock,
+                            pressed: (dock.open)(cx),
+                            left: dock_left,
+                            label_keys: true,
+                        },
+                        &dock.icon,
                         cx,
-                    );
-                } else {
-                    tooltip::leave(&leave_layer, window, cx);
-                }
-            })
-            .test_support()
-            .into_any_element();
-        let hairline = div()
-            .id("title-bar-slot-divider")
-            .flex_none()
-            .mx(px(SLOT_DIVIDER_MARGIN))
-            .w(px(1.0))
-            .h(px(DIVIDER_HEIGHT))
-            .bg(colour(Token::BorderStrong))
-            .test_support()
-            .into_any_element();
-        Some([button, hairline])
+                    ))
+                    .into_any_element(),
+            );
+        }
+        slot.push(
+            div()
+                .id("title-bar-slot-divider")
+                .flex_none()
+                .mx(px(SLOT_DIVIDER_MARGIN))
+                .w(px(1.0))
+                .h(px(DIVIDER_HEIGHT))
+                .bg(colour(Token::BorderStrong))
+                .test_support()
+                .into_any_element(),
+        );
+        Some(slot)
     }
 
     /// Shows `title` as the story's title, or none.
@@ -393,8 +472,8 @@ impl Render for TitleBar {
                     .flex_none()
                     .h_full()
                     .items_center()
-                    // The Quick Open icon; the dock toggles join it once
-                    // they work.
+                    // The Quick Open icon and the left-dock toggle; the
+                    // right dock's joins them once it works.
                     .child(
                         div()
                             .id("title-bar-slot")

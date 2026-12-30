@@ -24,6 +24,7 @@ pub mod page_bars;
 mod page_rail;
 pub mod palette;
 pub mod panes;
+pub mod peek;
 #[cfg(feature = "driver")]
 mod probe;
 mod project_switch;

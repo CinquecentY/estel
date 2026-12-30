@@ -1563,10 +1563,16 @@ async fn tabs_that_fit_beside_split_pane_are_not_clipped(cx: &mut TestAppContext
             assert!(rect_of(cx, &win, ("tab-close", id.0 as usize)).is_some());
         }
     }
+    // `···` stands 4 px after it, and 6 px before the pane's edge.
     let pane = rect_of(cx, &win, "pane").unwrap();
+    let more = rect_of(cx, &win, "editor-menu").unwrap();
     assert!(
-        (pane.right() - button.right() - 6.0).abs() < 0.6,
-        "6 px after the button"
+        (more.x - button.right() - 4.0).abs() < 0.6,
+        "4 px between the buttons"
+    );
+    assert!(
+        (pane.right() - more.right() - 6.0).abs() < 0.6,
+        "6 px after the last button"
     );
 }
 

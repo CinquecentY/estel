@@ -74,10 +74,17 @@ pub(super) struct Under {
     pub(super) format: String,
     pub(super) scroll: String,
     pub(super) settings: estel_io::settings::Settings,
+    /// The Find strip of each pane, the strip's toggles, Peek of each pane
+    /// and the left dock.
+    pub(super) find: Vec<bool>,
+    pub(super) toggles: String,
+    pub(super) peek: Vec<bool>,
+    pub(super) dock: bool,
 }
 
 pub(super) fn under(cx: &mut TestAppContext, win: &Win) -> Under {
     let panes = panes(cx, win);
+    let dock = shows(cx, win, "left-dock");
     win.view.read_with(cx, |main, cx| {
         let page = main.prose().read(cx);
         Under {
@@ -87,6 +94,10 @@ pub(super) fn under(cx: &mut TestAppContext, win: &Win) -> Under {
             format: format!("{:?}", page.format_state(cx)),
             scroll: format!("{:?}", page.page().scroll_top()),
             settings: main.effective_settings(cx),
+            find: (0..2).map(|pane| main.find_shows(pane)).collect(),
+            toggles: format!("{:?}", main.panes.find_toggles),
+            peek: (0..2).map(|pane| main.peek_shows(pane)).collect(),
+            dock,
         }
     })
 }

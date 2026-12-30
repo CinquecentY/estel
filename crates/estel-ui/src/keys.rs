@@ -26,6 +26,7 @@ pub(crate) fn bind_all(cx: &mut App) {
     kit::toast::bind_keys(cx);
     tab_strip::bind_keys(cx);
     tree::bind_keys(cx);
+    crate::peek::bind_keys(cx);
 }
 
 /// The caret keys: each of the steps with its key, with and without Shift.

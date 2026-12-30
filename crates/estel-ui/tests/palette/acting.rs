@@ -32,9 +32,11 @@ pub enum Case {
     Selection,
     Undone,
     FocusElsewhere,
+    /// The page shows as Raw Markdown Peek.
+    Peek,
 }
 
-pub const CASES: [Case; 12] = [
+pub const CASES: [Case; 13] = [
     Case::Launcher,
     Case::EmptyProject,
     Case::NoTab,
@@ -47,6 +49,7 @@ pub const CASES: [Case; 12] = [
     Case::Selection,
     Case::Undone,
     Case::FocusElsewhere,
+    Case::Peek,
 ];
 
 fn focus_page(cx: &mut TestAppContext, win: &Win) {
@@ -111,6 +114,10 @@ pub async fn window_of(cx: &mut TestAppContext, case: Case) -> Win {
             let tree = win.view.read(cx).dock_focus().clone();
             window.focus(&tree, cx);
         }),
+        Case::Peek => {
+            press(cx, &win, "ctrl-shift-p");
+            run_command(cx, &win, "raw-markdown-peek");
+        }
         _ => {}
     }
     win
@@ -142,7 +149,7 @@ pub fn acting(case: Case) -> Vec<When> {
     let scenes = [project.clone(), make.to_vec(), vec![When::Scenes]].concat();
     let tab = [
         scenes.clone(),
-        vec![When::Tab, When::Splittable, When::Page],
+        vec![When::Tab, When::Splittable, When::Page, When::Shown],
         styles_but(Style::Body),
     ]
     .concat();
@@ -163,6 +170,12 @@ pub fn acting(case: Case) -> Vec<When> {
         Case::Selection => with(&[When::Undo, When::Selection]),
         // Typing a space and a word is two steps: one is still there.
         Case::Undone => with(&[When::Undo, When::Redo]),
+        // Peek shows no page to edit: nothing that edits acts.
+        Case::Peek => [
+            scenes,
+            vec![When::Tab, When::Splittable, When::Shown, When::Peek],
+        ]
+        .concat(),
     }
 }
 
@@ -227,11 +240,15 @@ struct Seen {
     format: String,
     notes: bool,
     copied: Option<String>,
+    find: bool,
+    peek: bool,
 }
 
 fn seen(cx: &mut TestAppContext, win: &Win) -> Seen {
     let dock = shows(cx, win, "left-dock");
     let filter = shows(cx, win, "tree-filter");
+    let find = shows(cx, win, "find-strip");
+    let peek = shows(cx, win, "peek");
     let folder_asked = cx.did_prompt_for_paths();
     let copied = CLIPBOARD.with(|kept| {
         kept.borrow()
@@ -285,6 +302,8 @@ fn seen(cx: &mut TestAppContext, win: &Win) -> Seen {
             format: format!("{:?}", page.format_state(cx)),
             notes: page.markers_expanded(),
             copied,
+            find,
+            peek,
         }
     })
 }
