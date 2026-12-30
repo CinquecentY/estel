@@ -415,24 +415,22 @@ async fn a_command_run_from_the_palette_is_used_recently_and_kept(cx: &mut TestA
     let mut sorted = names.to_vec();
     sorted.sort_by_key(|name| name.to_lowercase());
     assert_eq!(names, sorted.as_slice());
-    assert!(names.iter().any(|name| name == shown::CLOSE_TAB));
-    // One pane, so no pane to focus; one tab, so no other tab; nothing
-    // to save.
+    assert!(names.iter().any(|name| name == shown::SAVE_NOW));
+    // One pane, so no pane to focus; one tab, so no other tab.
     for hidden in [
-        shown::SAVE_NOW,
         shown::FOCUS_SECOND_PANE,
         shown::NEXT_TAB,
         shown::CLOSE_OTHER_TABS,
     ] {
         assert!(!names.iter().any(|name| name == hidden), "{hidden}");
     }
-    type_in(cx, &win, "toggle left dock");
-    assert_eq!(rows(cx, &win)[1], shown::TOGGLE_LEFT_DOCK);
+    type_in(cx, &win, "save now");
+    assert_eq!(rows(cx, &win)[1], shown::SAVE_NOW);
     press(cx, &win, "enter");
     assert_eq!(mode(cx, &win), None);
     let config = config_file(&win);
     assert!(config.contains("recent_commands:"), "{config}");
-    assert!(config.contains("- toggle-left-dock"), "{config}");
+    assert!(config.contains("- save-now"), "{config}");
     assert!(
         config.contains("title_bar: true"),
         "unknown keys stay: {config}"
@@ -441,21 +439,16 @@ async fn a_command_run_from_the_palette_is_used_recently_and_kept(cx: &mut TestA
     let all = rows(cx, &win);
     assert_eq!(
         all[..3],
-        [
-            shown::RECENTLY_USED,
-            shown::TOGGLE_LEFT_DOCK,
-            shown::ALL_COMMANDS
-        ]
+        [shown::RECENTLY_USED, shown::SAVE_NOW, shown::ALL_COMMANDS]
     );
-    assert!(!all[3..].iter().any(|name| name == shown::TOGGLE_LEFT_DOCK));
+    assert!(!all[3..].iter().any(|name| name == shown::SAVE_NOW));
 }
 
 /// The recent ids the file holds show first, newest first; an unknown id
-/// and a command that cannot act now are not shown and stay in the file.
+/// is not shown and stays in the file.
 #[gpui_kit::test]
 async fn recent_commands_from_the_file_show_first(cx: &mut TestAppContext) {
-    let config =
-        "recent_commands:\n  - toggle-left-dock\n  - gone-away\n  - save-now\n  - close-tab\n";
+    let config = "recent_commands:\n  - toggle-left-dock\n  - gone-away\n  - save-now\n";
     let win = open(cx, config).await;
     open_mode(cx, &win, Mode::Commands);
     let all = rows(cx, &win);
@@ -464,7 +457,7 @@ async fn recent_commands_from_the_file_show_first(cx: &mut TestAppContext) {
         [
             shown::RECENTLY_USED,
             shown::TOGGLE_LEFT_DOCK,
-            shown::CLOSE_TAB,
+            shown::SAVE_NOW,
             shown::ALL_COMMANDS
         ]
     );
@@ -472,7 +465,6 @@ async fn recent_commands_from_the_file_show_first(cx: &mut TestAppContext) {
     press(cx, &win, "enter");
     let config = config_file(&win);
     assert!(config.contains("gone-away"), "{config}");
-    assert!(config.contains("save-now"), "{config}");
 }
 
 /// `Save Now` saves the typed text.

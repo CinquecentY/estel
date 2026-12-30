@@ -521,18 +521,12 @@ impl MainWindow {
             .into_iter()
             .filter(|kind| session.placeable(*kind, &origin))
             .collect();
-        let store = session.store();
-        let unsaved = store
-            .ids()
-            .iter()
-            .any(|doc| store.get(*doc).is_some_and(|open| open.is_dirty()));
         if !scenes {
             // A project with no scene shows its own page and no tab.
             return Situation {
                 project: true,
                 makeable,
                 panes: 1,
-                unsaved,
                 ..Situation::default()
             };
         }
@@ -543,8 +537,6 @@ impl MainWindow {
             let (others, right) = workspace.closable(pane, index);
             (workspace.panes()[pane].tabs()[index].preview, others, right)
         });
-        let manuscript = active
-            .is_some_and(|index| workspace.panes()[pane].tabs()[index].scope == Scope::Manuscript);
         let panes = workspace.panes().len();
         let focus_pane = (0..panes).find(|&p| self.pane_has_focus(p, window, cx));
         let mut situation = Situation {
@@ -554,8 +546,6 @@ impl MainWindow {
             tab,
             panes,
             page: tab.is_some(),
-            unsaved,
-            manuscript,
             focus_pane,
             ..Situation::default()
         };
@@ -567,12 +557,6 @@ impl MainWindow {
                 .selection()
                 .is_some_and(|selection| selection.anchor != selection.head);
             situation.style = Some(page.format_state(cx).style);
-            situation.clipboard = cx
-                .try_global::<crate::ClipboardGlobal>()
-                .and_then(|clipboard| clipboard.0.read().ok())
-                .is_some_and(|read| {
-                    read.text.is_some_and(|text| !text.is_empty()) || read.html.is_some()
-                });
         }
         situation
     }

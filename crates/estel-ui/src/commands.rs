@@ -45,10 +45,6 @@ pub enum When {
     Splittable,
     /// There is an active page to edit.
     Page,
-    /// A scene holds text that is not saved yet.
-    Unsaved,
-    /// There are scenes and the active tab is not the Full Manuscript.
-    NotManuscript,
     /// The window shows two panes and the focus is not in pane `n` already.
     FocusPane(usize),
     /// The active page has a step to undo.
@@ -57,8 +53,6 @@ pub enum When {
     Redo,
     /// The active page has a selection that is not empty.
     Selection,
-    /// The active page is open and the clipboard holds something to paste.
-    Clipboard,
     /// The active page's caret is in a block of another style.
     NotStyle(Style),
 }
@@ -75,15 +69,11 @@ pub struct Situation {
     pub tab: Option<(bool, usize, usize)>,
     pub panes: usize,
     pub page: bool,
-    pub unsaved: bool,
-    /// The active tab shows the Full Manuscript.
-    pub manuscript: bool,
     /// The pane the focus was in when the palette opened.
     pub focus_pane: Option<usize>,
     pub undo: bool,
     pub redo: bool,
     pub selection: bool,
-    pub clipboard: bool,
     /// The style of the caret's block on the active page.
     pub style: Option<Style>,
 }
@@ -94,12 +84,7 @@ impl When {
     pub fn on_page(self) -> bool {
         matches!(
             self,
-            When::Page
-                | When::Undo
-                | When::Redo
-                | When::Selection
-                | When::Clipboard
-                | When::NotStyle(_)
+            When::Page | When::Undo | When::Redo | When::Selection | When::NotStyle(_)
         )
     }
 }
@@ -118,13 +103,10 @@ pub fn can_act(when: When, situation: &Situation) -> bool {
         When::TabsRight => tab.is_some_and(|(_, _, right)| right > 0),
         When::Splittable => tab.is_some() && situation.panes == 1,
         When::Page => situation.page,
-        When::Unsaved => situation.unsaved,
-        When::NotManuscript => situation.project && situation.scenes && !situation.manuscript,
         When::FocusPane(n) => situation.panes > 1 && situation.focus_pane != Some(n),
         When::Undo => situation.page && situation.undo,
         When::Redo => situation.page && situation.redo,
         When::Selection => situation.page && situation.selection,
-        When::Clipboard => situation.page && situation.clipboard,
         When::NotStyle(style) => situation.page && situation.style != Some(style),
     }
 }
@@ -173,8 +155,8 @@ pub static COMMANDS: &[Command] = &[
     command!("open-project-folder", shown::OPEN_PROJECT_MORE, When::Anywhere, action OpenProjectFolder),
     command!("settings", shown::SETTINGS_MORE, When::Anywhere, action OpenSettings),
     command!("quick-open", shown::QUICK_OPEN, When::Project, action QuickOpen),
-    command!("save-now", shown::SAVE_NOW, When::Unsaved, action SaveAll),
-    command!("open-full-manuscript", shown::OPEN_FULL_MANUSCRIPT, When::NotManuscript, window MainWindow::open_full_manuscript),
+    command!("save-now", shown::SAVE_NOW, When::Project, action SaveAll),
+    command!("open-full-manuscript", shown::OPEN_FULL_MANUSCRIPT, When::Scenes, window MainWindow::open_full_manuscript),
     command!(
         "new-scene",
         shown::NEW_SCENE,
@@ -273,8 +255,8 @@ pub static COMMANDS: &[Command] = &[
     command!("redo", shown::REDO, When::Redo, action Redo),
     command!("cut", shown::CUT, When::Selection, action CutSelection),
     command!("copy", shown::COPY, When::Selection, action CopySelection),
-    command!("paste", shown::PASTE, When::Clipboard, action Paste),
-    command!("paste-as-plain-text", shown::PASTE_AS_PLAIN_TEXT, When::Clipboard, action PasteAsPlainText),
+    command!("paste", shown::PASTE, When::Page, action Paste),
+    command!("paste-as-plain-text", shown::PASTE_AS_PLAIN_TEXT, When::Page, action PasteAsPlainText),
     command!("select-all", shown::SELECT_ALL, When::Page, action SelectAll),
     command!("toggle-marker-notes", shown::TOGGLE_MARKER_NOTES, When::Page, action ToggleMarkerNotes),
 ];

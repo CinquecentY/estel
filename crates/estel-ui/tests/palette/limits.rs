@@ -207,3 +207,25 @@ async fn editing_from_the_palette_gives_what_the_keys_give(cx: &mut TestAppConte
     assert_eq!(texts(cx, &keys), quote, "redo");
     assert_eq!(texts(cx, &palette), quote, "redo");
 }
+
+/// Open Full Manuscript shows over the Full Manuscript as well, and there
+/// it focuses that page, as the tree's row does; Save Now shows with
+/// nothing unsaved and saves nothing.
+#[gpui_kit::test]
+async fn open_full_manuscript_and_save_now_always_show(cx: &mut TestAppContext) {
+    let win = open(cx, "").await;
+    run_by_name(cx, &win, "open-full-manuscript");
+    let tabs = panes(cx, &win);
+    assert_eq!(tabs[0].0[tabs[0].1.unwrap()], Place::Manuscript);
+    with(cx, &win, |window, cx| {
+        let tree = win.view.read(cx).dock_focus().clone();
+        window.focus(&tree, cx);
+    });
+    assert!(!page_focused(cx, &win));
+    run_by_name(cx, &win, "open-full-manuscript");
+    assert_eq!(panes(cx, &win), tabs, "no tab opens");
+    assert!(page_focused(cx, &win), "the page takes the focus");
+    let text = texts(cx, &win);
+    run_by_name(cx, &win, "save-now");
+    assert_eq!(texts(cx, &win), text);
+}

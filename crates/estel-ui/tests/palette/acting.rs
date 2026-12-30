@@ -139,15 +139,10 @@ pub fn acting(case: Case) -> Vec<When> {
         When::Make(Kind::Chapter),
         When::Make(Kind::Arc),
     ];
-    let scenes = [
-        project.clone(),
-        make.to_vec(),
-        vec![When::Scenes, When::NotManuscript],
-    ]
-    .concat();
+    let scenes = [project.clone(), make.to_vec(), vec![When::Scenes]].concat();
     let tab = [
         scenes.clone(),
-        vec![When::Tab, When::Splittable, When::Page, When::Clipboard],
+        vec![When::Tab, When::Splittable, When::Page],
         styles_but(Style::Body),
     ]
     .concat();
@@ -165,9 +160,9 @@ pub fn acting(case: Case) -> Vec<When> {
             .into_iter()
             .filter(|when| *when != When::Splittable)
             .collect(),
-        Case::Selection => with(&[When::Unsaved, When::Undo, When::Selection]),
+        Case::Selection => with(&[When::Undo, When::Selection]),
         // Typing a space and a word is two steps: one is still there.
-        Case::Undone => with(&[When::Unsaved, When::Undo, When::Redo]),
+        Case::Undone => with(&[When::Undo, When::Redo]),
     }
 }
 
@@ -320,10 +315,31 @@ pub fn run_command(cx: &mut TestAppContext, win: &Win, id: &str) {
     draw(cx, win);
 }
 
+/// The commands that show though running them may change nothing, each
+/// with its reason.
+const MAY_CHANGE_NOTHING: [(&str, &str); 4] = [
+    ("paste", "the palette does not look into the clipboard"),
+    (
+        "paste-as-plain-text",
+        "the palette does not look into the clipboard",
+    ),
+    (
+        "save-now",
+        "saving with nothing unsaved is allowed and changes nothing",
+    ),
+    (
+        "open-full-manuscript",
+        "over the Full Manuscript it focuses that page, as the tree's row does",
+    ),
+];
+
 /// Every command the palette shows changes something when it runs, in
-/// every kind of window.
+/// every kind of window, but for the named exceptions.
 #[gpui_kit::test]
 async fn every_shown_command_changes_something(cx: &mut TestAppContext) {
+    for (id, _) in MAY_CHANGE_NOTHING {
+        assert!(COMMANDS.iter().any(|command| command.id == id), "{id}");
+    }
     let mut idle = Vec::new();
     for case in CASES {
         let win = window_of(cx, case).await;
@@ -335,7 +351,7 @@ async fn every_shown_command_changes_something(cx: &mut TestAppContext) {
             press(cx, &win, "ctrl-shift-p");
             run_command(cx, &win, id);
             let after = seen(cx, &win);
-            if after == before {
+            if after == before && !MAY_CHANGE_NOTHING.iter().any(|(named, _)| *named == id) {
                 idle.push(format!("{case:?}: {id}"));
             }
         }
