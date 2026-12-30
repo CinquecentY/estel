@@ -16,9 +16,12 @@ pub enum Transient {
 /// A surface that stays until it is closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Floating {
+    /// A dialog or prompt that waits for an answer.
     Dialog,
     /// The Settings window.
     Settings,
+    /// Quick Open or the Command Palette: one surface in two modes.
+    Palette,
 }
 
 /// The layers of a window, from the bottom up, with their stacking value: a
@@ -172,7 +175,7 @@ mod tests {
 
     #[test]
     fn a_floating_surface_closes_the_transient_surface_first() {
-        for kind in [Floating::Dialog, Floating::Settings] {
+        for kind in [Floating::Dialog, Floating::Settings, Floating::Palette] {
             let mut overlays = OverlayController::new();
             let (menu, _) = overlays
                 .open_transient(Transient::Menu, false, None)

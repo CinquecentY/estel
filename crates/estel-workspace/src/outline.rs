@@ -343,9 +343,7 @@ impl Outline {
                 None => CHAPTER.to_owned(),
             },
             Scope::Scene(id) => {
-                let title = scene_title
-                    .and_then(one_line)
-                    .unwrap_or_else(|| UNTITLED_SCENE.to_owned());
+                let title = scene_name(scene_title);
                 match self.scene_numbers.get(id) {
                     Some(number) => format!("{number:02}. {title}"),
                     None => title.to_owned(),
@@ -353,6 +351,14 @@ impl Outline {
             }
         }
     }
+}
+
+/// A scene's name as the tree and Quick Open show it, without its number:
+/// its title on one line, or "Untitled Scene".
+pub fn scene_name(scene_title: Option<&str>) -> String {
+    scene_title
+        .and_then(one_line)
+        .unwrap_or_else(|| UNTITLED_SCENE.to_owned())
 }
 
 /// A title on one line: a line break or a tab counts as a space, and the
