@@ -145,8 +145,8 @@ async fn a_stop_between_any_two_writes_of_saves_in_the_background_keeps_the_newe
         settle_saves(&session, cx);
         session.update(cx, |s, _| s.abandon());
         for (name, _) in FILES {
-            let file = std::fs::read_to_string(dir.path().join("manuscript/Chapter").join(name))
-                .unwrap();
+            let file =
+                std::fs::read_to_string(dir.path().join("manuscript/Chapter").join(name)).unwrap();
             let body = file.rsplit("\n\n").next().unwrap();
             assert!(
                 ["Alpha.\n", "Alpha. first\n", "Alpha. first second\n"].contains(&body)
