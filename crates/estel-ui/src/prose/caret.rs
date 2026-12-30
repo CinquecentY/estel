@@ -365,6 +365,17 @@ pub fn scroll_to_show(scene_top: f64, row_top: f64, row_height: f64, reach: Reac
 }
 
 impl ProseView {
+    /// The column the caret keeps to for the next move up or down.
+    pub fn goal_x(&self) -> Option<f32> {
+        self.caret.goal_x
+    }
+
+    /// Whether the caret bar is drawn now: only while the page has the focus
+    /// in an active window, in the shown half of the blink.
+    pub fn caret_shown(&self) -> bool {
+        self.blink.caret_shown()
+    }
+
     /// Runs `body` on the page as the rules see it, laid out for the column,
     /// style and theme of the last frame, and on the page's own state. What it
     /// lays out goes through the layout cache the frames use.

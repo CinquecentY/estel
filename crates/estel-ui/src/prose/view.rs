@@ -703,17 +703,6 @@ impl ProseView {
         cx.notify();
     }
 
-    /// The column the caret keeps to for the next move up or down.
-    pub fn goal_x(&self) -> Option<f32> {
-        self.caret.goal_x
-    }
-
-    /// Whether the caret bar is drawn now: only while the page has the focus
-    /// in an active window, in the shown half of the blink.
-    pub fn caret_shown(&self) -> bool {
-        self.blink.caret_shown()
-    }
-
     /// The page: where it is scrolled to and how tall each scene is.
     pub fn page(&self) -> &MultibufferState {
         &self.page
