@@ -349,6 +349,7 @@ impl MainWindow {
             }
         };
         palette.matched_in = started.elapsed();
+        #[cfg(feature = "driver")]
         crate::probe::matched(palette.matched_in);
         palette.highlighted = palette.first_selectable();
         let count = palette.rows.len();

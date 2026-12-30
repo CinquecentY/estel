@@ -604,3 +604,38 @@ async fn the_empty_places_point_to_the_palette(cx: &mut TestAppContext) {
     let all = rows(cx, &empty);
     assert!(all.iter().any(|name| name == shown::NEW_SCENE), "{all:?}");
 }
+
+/// The palette is 620 px wide and 60 px from the window's top, centred,
+/// with a 46 px input row, 40 px scene rows and 32 px command rows; its
+/// list stops 16 px above the bottom of a short window.
+#[gpui_kit::test]
+async fn the_palette_has_the_drawn_sizes(cx: &mut TestAppContext) {
+    let win = open(cx, "").await;
+    open_mode(cx, &win, Mode::Scenes);
+    let size = |cx: &mut TestAppContext, id: gpui_kit::ElementId| {
+        with(cx, &win, |window, _| {
+            let found = window.find(id).bounds();
+            (
+                f32::from(found.origin.x),
+                f32::from(found.origin.y),
+                f32::from(found.size.width),
+                f32::from(found.size.height),
+            )
+        })
+    };
+    let (x, y, width, _) = size(cx, "palette".into());
+    assert_eq!((width, y), (620.0, 60.0));
+    assert_eq!(x, (1440.0 - 620.0) / 2.0);
+    assert_eq!(size(cx, "palette-input-row".into()).3, 46.0);
+    assert_eq!(size(cx, ("palette-row", 0usize).into()).3, 40.0);
+    open_mode(cx, &win, Mode::Commands);
+    assert_eq!(size(cx, ("palette-row", 1usize).into()).3, 32.0);
+    VisualTestContext::from_window(win.handle, cx).simulate_resize(size_of(1000.0, 300.0));
+    draw(cx, &win);
+    let (_, top, _, height) = size(cx, "palette".into());
+    assert!(top + height <= 300.0 - 16.0, "{top} + {height}");
+}
+
+fn size_of(width: f32, height: f32) -> gpui_kit::Size<gpui_kit::Pixels> {
+    size(px(width), px(height))
+}
