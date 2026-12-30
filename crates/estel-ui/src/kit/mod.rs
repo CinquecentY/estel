@@ -3,6 +3,7 @@
 pub mod chrome;
 pub mod dialog;
 pub mod field;
+pub mod keycap;
 pub mod menu;
 pub mod resize_grip;
 pub mod ring;

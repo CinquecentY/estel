@@ -90,9 +90,6 @@ pub const OPEN_IN_OTHER_PANE: &str = "Open in Other Pane";
 pub const MOVE_TO_OTHER_PANE: &str = "Move to Other Pane";
 pub const CLOSE_OTHERS: &str = "Close Others";
 pub const CLOSE_TO_THE_RIGHT: &str = "Close to the Right";
-/// The key that closes a tab, as menus show it on each system.
-pub const CLOSE_TAB_KEY: &str = "Ctrl+W";
-pub const CLOSE_TAB_KEY_MAC: &str = "⌘W";
 /// What the reading order's levels are called; the words live with the
 /// labels they make.
 pub const FULL_MANUSCRIPT: &str = estel_workspace::outline::FULL_MANUSCRIPT;
@@ -118,7 +115,7 @@ pub const NAME: &str = "Name";
 pub const BREADCRUMB: &str = "Breadcrumb";
 /// The day-label picker: its spoken name and what an unset one reads.
 pub const CHRONOLOGY: &str = "Chronology";
-/// The formatting bar, aloud, and its controls with their keys.
+/// The formatting bar, aloud, and its controls.
 pub const FORMATTING: &str = "Formatting";
 pub const PARAGRAPH_STYLE: &str = "Paragraph Style";
 pub const BODY: &str = "Body";
@@ -127,11 +124,8 @@ pub const HEADING_2: &str = "Heading 2";
 pub const HEADING_3: &str = "Heading 3";
 pub const QUOTE: &str = "Quote";
 pub const BOLD: &str = "Bold";
-pub const BOLD_KEY: &str = "Ctrl+B";
 pub const ITALIC: &str = "Italic";
-pub const ITALIC_KEY: &str = "Ctrl+I";
 pub const STRIKETHROUGH: &str = "Strikethrough";
-pub const STRIKETHROUGH_KEY: &str = "Ctrl+Shift+X";
 pub const BULLET_LIST: &str = "Bullet List";
 pub const NUMBERED_LIST: &str = "Numbered List";
 pub const SCENE_BREAK: &str = "Scene Break";
@@ -263,8 +257,6 @@ const ALL: &[&str] = &[
     MOVE_TO_OTHER_PANE,
     CLOSE_OTHERS,
     CLOSE_TO_THE_RIGHT,
-    CLOSE_TAB_KEY,
-    CLOSE_TAB_KEY_MAC,
     FILTER_MANUSCRIPT,
     NO_MATCHES,
     ADD,
@@ -287,11 +279,8 @@ const ALL: &[&str] = &[
     HEADING_3,
     QUOTE,
     BOLD,
-    BOLD_KEY,
     ITALIC,
-    ITALIC_KEY,
     STRIKETHROUGH,
-    STRIKETHROUGH_KEY,
     BULLET_LIST,
     NUMBERED_LIST,
     SCENE_BREAK,
@@ -599,6 +588,20 @@ mod tests {
                 !text.contains(['\'', '"']),
                 "straight quote or apostrophe in shown text: {text}"
             );
+        }
+    }
+
+    #[test]
+    fn no_shown_text_writes_a_shortcut_itself() {
+        for text in ALL {
+            for written in [
+                "Ctrl+", "Cmd", "\u{2318}", "\u{2325}", "\u{21E7}", "\u{2303}",
+            ] {
+                assert!(
+                    !text.contains(written),
+                    "shortcut written into shown text: {text}"
+                );
+            }
         }
     }
 

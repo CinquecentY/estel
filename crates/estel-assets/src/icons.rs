@@ -120,6 +120,11 @@ icons! {
     "minus" => MINUS,
     "square" => SQUARE,
     "x" => X,
+    // The modifier keys of macOS, in keycaps and menus.
+    "control" => CONTROL,
+    "option" => OPTION,
+    "arrow-fat-up" => ARROW_FAT_UP,
+    "command" => COMMAND,
 }
 
 /// Where asset paths of icons start.
@@ -158,7 +163,8 @@ pub fn load(asset_path: &str) -> Option<&'static str> {
 mod tests {
     use super::*;
 
-    /// The icon names of the design's icon table, in its order.
+    /// The icon names of the design's icon table, in its order, then the
+    /// modifier keys of macOS.
     const DESIGN_NAMES: &[&str] = &[
         "book-open-text",
         "books",
@@ -219,6 +225,11 @@ mod tests {
         "minus",
         "square",
         "x",
+        // Named by the design's keyboard keys, not its icon table.
+        "control",
+        "option",
+        "arrow-fat-up",
+        "command",
     ];
 
     /// The icons that are drawn in Duotone when active.

@@ -30,7 +30,7 @@ use crate::theme::{ActiveTheme, Token};
 /// The key context of the name field, in which Tab and Shift+Tab are
 /// taken so that the keys never move the focus out of it, and the page's
 /// chord does nothing.
-const NAME_CONTEXT: &str = "TreeNameField";
+pub(crate) const NAME_CONTEXT: &str = "TreeNameField";
 
 gpui_kit::actions!(estel, [StayInNameField]);
 
@@ -39,8 +39,6 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         gpui_kit::KeyBinding::new("tab", StayInNameField, Some(NAME_CONTEXT)),
         gpui_kit::KeyBinding::new("shift-tab", StayInNameField, Some(NAME_CONTEXT)),
-        // The page's chord does nothing here, and its second key is no text.
-        gpui_kit::KeyBinding::new("ctrl-k m", StayInNameField, Some(NAME_CONTEXT)),
     ]);
 }
 

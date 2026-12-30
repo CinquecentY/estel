@@ -7,6 +7,7 @@ mod actions;
 mod assets;
 mod chronology_picker;
 mod empty_page;
+pub mod keymap;
 mod keys;
 pub mod kit;
 pub mod launcher;
@@ -1042,11 +1043,14 @@ fn bind_driver_chords(cx: &mut App) {
 pub fn prepare_app(cx: &mut App) {
     gpui_kit::init(cx);
     install_fonts(cx);
+    let platform = keymap::Platform::current();
+    cx.set_global(platform);
+    keymap::bind_all(cx, platform);
     keys::bind_caret_keys(cx);
     keys::bind_edit_keys(cx);
     kit::menu::bind_keys(cx);
     kit::toast::bind_keys(cx);
-    tab_strip::bind_keys(cx, WINDOW_CONTEXT);
+    tab_strip::bind_keys(cx);
     tree::bind_keys(cx);
     #[cfg(feature = "driver")]
     {

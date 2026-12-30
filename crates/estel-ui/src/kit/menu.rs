@@ -27,6 +27,8 @@ use gpui_kit::{
 
 use estel_workspace::overlay::Layer;
 
+use crate::keymap::{Platform, Shortcut, shown};
+use crate::kit::keycap::menu_keys;
 use crate::prose::layout::MONO_FONT;
 use crate::prose::motion::ease_out;
 use crate::theme::{ActiveTheme, Theme, Token, TokenValue};
@@ -68,7 +70,7 @@ pub struct MenuItem {
     /// The Phosphor name of its icon, if it has one.
     pub icon: Option<&'static str>,
     pub label: SharedString,
-    pub shortcut: Option<SharedString>,
+    pub shortcut: Option<Shortcut>,
     pub action: MenuAction,
     /// Shown in the muted ink; choosing it does nothing.
     pub muted: bool,
@@ -483,14 +485,18 @@ impl MenuView {
                     }))
             }))
             .child(item.label.clone())
-            .children(item.shortcut.clone().map(|keys| {
+            .children(item.shortcut.map(|shortcut| {
                 div()
                     .ml_auto()
                     .pl(px(SHORTCUT_GAP))
                     .font_family(MONO_FONT)
                     .text_size(px(SHORTCUT_SIZE))
-                    .text_color(colour(shortcut_token))
-                    .child(keys)
+                    .child(menu_keys(
+                        &format!("menu-keys-{index}"),
+                        &shown(shortcut, Platform::of(cx)),
+                        shortcut_token,
+                        theme,
+                    ))
             }))
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 let muted =

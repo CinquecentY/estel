@@ -16,6 +16,7 @@ use gpui_kit::{
 };
 
 use crate::MainWindow;
+use crate::keymap::{Platform, Shortcut, shown};
 use crate::kit::menu::{Area, MenuEntry, MenuItem, MenuSpec};
 use crate::kit::tooltip::{self, TooltipText};
 use crate::prose::commands::Command;
@@ -77,7 +78,7 @@ pub struct Button {
     pub command: Command,
     pub icon: &'static str,
     pub name: &'static str,
-    pub key: Option<&'static str>,
+    pub key: Option<Shortcut>,
 }
 
 /// The buttons, left to right, in their groups.
@@ -87,21 +88,21 @@ pub const BUTTONS: [Button; 6] = [
         command: Command::Bold,
         icon: "text-b",
         name: shown::BOLD,
-        key: Some(shown::BOLD_KEY),
+        key: Some(Shortcut::Bold),
     },
     Button {
         left: 160.0,
         command: Command::Italic,
         icon: "text-italic",
         name: shown::ITALIC,
-        key: Some(shown::ITALIC_KEY),
+        key: Some(Shortcut::Italic),
     },
     Button {
         left: 189.0,
         command: Command::Strike,
         icon: "text-strikethrough",
         name: shown::STRIKETHROUGH,
-        key: Some(shown::STRIKETHROUGH_KEY),
+        key: Some(Shortcut::Strikethrough),
     },
     Button {
         left: 232.0,
@@ -510,10 +511,9 @@ impl MainWindow {
                     .on_hover(move |hovered, window, cx| {
                         if *hovered {
                             let text = match key {
-                                Some(key) => TooltipText::pieces(vec![
-                                    (name.into(), false),
-                                    (format!("  {key}").into(), true),
-                                ]),
+                                Some(key) => {
+                                    TooltipText::plain(name).with_keys(shown(key, Platform::of(cx)))
+                                }
                                 None => TooltipText::plain(name),
                             };
                             tooltip::show(

@@ -10,6 +10,8 @@ use gpui_kit::{
     TestSupportExt, Window, div, point, px, size,
 };
 
+use crate::keymap::Shown;
+use crate::kit::keycap::keycaps;
 use crate::theme::{ActiveTheme, Token};
 
 /// The look of a tooltip in the design: its padding, corners and type.
@@ -22,37 +24,53 @@ const LINE_HEIGHT: f32 = 1.45;
 /// How long the pointer rests before a tooltip shows, in milliseconds.
 pub const DELAY_MS: u64 = 500;
 
-/// The text of one tooltip: pieces in the primary ink, or in the muted ink.
-pub struct TooltipText(Vec<(SharedString, bool)>);
+/// The room between a tooltip's text and its keycaps.
+pub const KEYS_GAP: f32 = 10.0;
+
+/// The text of one tooltip: pieces in the primary ink, or in the muted ink,
+/// and the keycaps of a shortcut after them, if it has one.
+pub struct TooltipText {
+    pieces: Vec<(SharedString, bool)>,
+    keys: Option<Shown>,
+}
 
 impl TooltipText {
     /// One piece of text in the primary ink.
     pub fn plain(text: impl Into<SharedString>) -> Self {
-        Self(vec![(text.into(), false)])
+        Self::pieces(vec![(text.into(), false)])
     }
 
     /// Pieces of text; those marked true are muted.
     pub fn pieces(pieces: Vec<(SharedString, bool)>) -> Self {
-        Self(pieces)
+        Self { pieces, keys: None }
     }
 
-    /// The whole text, as it reads.
+    /// The text followed by the keycaps of `keys`.
+    pub fn with_keys(mut self, keys: Shown) -> Self {
+        self.keys = Some(keys);
+        self
+    }
+
+    /// The whole text, as it reads; the keycaps say their own label.
     pub fn text(&self) -> String {
-        self.0.iter().map(|(piece, _)| piece.as_ref()).collect()
+        self.pieces
+            .iter()
+            .map(|(piece, _)| piece.as_ref())
+            .collect()
     }
 }
 
 impl Render for TooltipText {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<ActiveTheme>().0;
-        div()
+        let text = div()
             .id("tooltip-text")
             .role(Role::Label)
             .aria_label(self.text())
             .flex()
             .whitespace_nowrap()
             .test_support()
-            .children(self.0.iter().map(|(piece, muted)| {
+            .children(self.pieces.iter().map(|(piece, muted)| {
                 let token = if *muted {
                     Token::TextMuted
                 } else {
@@ -61,7 +79,17 @@ impl Render for TooltipText {
                 div()
                     .text_color(theme.color(token).rgba())
                     .child(piece.clone())
-            }))
+            }));
+        div()
+            .flex()
+            .items_center()
+            .gap(px(KEYS_GAP))
+            .child(text)
+            .children(
+                self.keys
+                    .as_ref()
+                    .map(|keys| keycaps("tooltip-keys", keys, &theme)),
+            )
     }
 }
 

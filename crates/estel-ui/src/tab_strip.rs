@@ -19,14 +19,14 @@ use gpui_kit::{
     div, point, prelude::*, px, svg,
 };
 
+use crate::keymap::Shortcut;
 use crate::kit::menu::{Area, MenuEntry, MenuItem, MenuSpec};
 use crate::kit::tooltip::{self, TooltipText};
 use crate::panes::STRIP;
 use crate::shown_text as shown;
 use crate::theme::{ActiveTheme, Token};
 use crate::{
-    CloseTab, FocusFirstPane, FocusSecondPane, MainWindow, NextRecentTab, NextTab, OpenContextMenu,
-    PreviousRecentTab, PreviousTab, StripActivate, StripFirst, StripLast, StripLeave, StripNext,
+    MainWindow, OpenContextMenu, StripActivate, StripFirst, StripLast, StripLeave, StripNext,
     StripPrevious,
 };
 
@@ -57,70 +57,10 @@ pub const TAB_MENU_WIDTH: f32 = 220.0;
 /// The focus ring's width.
 const RING: f32 = 2.0;
 
-/// What a tab key does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TabKey {
-    Close,
-    NextRecent,
-    PreviousRecent,
-    Next,
-    Previous,
-    FirstPane,
-    SecondPane,
-}
-
-/// The tab keys of a system: on macOS `Ctrl` becomes `Cmd`, except for the
-/// two that walk the last-used order, which stay on `Ctrl`.
-pub fn tab_keys(mac: bool) -> Vec<(&'static str, TabKey)> {
-    if mac {
-        vec![
-            ("cmd-w", TabKey::Close),
-            ("ctrl-tab", TabKey::NextRecent),
-            ("ctrl-shift-tab", TabKey::PreviousRecent),
-            ("cmd-pagedown", TabKey::Next),
-            ("cmd-pageup", TabKey::Previous),
-            ("cmd-1", TabKey::FirstPane),
-            ("cmd-2", TabKey::SecondPane),
-        ]
-    } else {
-        vec![
-            ("ctrl-w", TabKey::Close),
-            ("ctrl-tab", TabKey::NextRecent),
-            ("ctrl-shift-tab", TabKey::PreviousRecent),
-            ("ctrl-pagedown", TabKey::Next),
-            ("ctrl-pageup", TabKey::Previous),
-            ("ctrl-1", TabKey::FirstPane),
-            ("ctrl-2", TabKey::SecondPane),
-        ]
-    }
-}
-
-/// The key that closes a tab as a menu shows it on this system.
-pub fn close_key_text() -> &'static str {
-    if cfg!(target_os = "macos") {
-        shown::CLOSE_TAB_KEY_MAC
-    } else {
-        shown::CLOSE_TAB_KEY
-    }
-}
-
-/// Binds the tab keys for the whole window, and the strip's own keys.
-pub fn bind_keys(cx: &mut App, window_context: &'static str) {
-    let mut bindings: Vec<KeyBinding> = tab_keys(cfg!(target_os = "macos"))
-        .into_iter()
-        .map(|(key, what)| {
-            let context = Some(window_context);
-            match what {
-                TabKey::Close => KeyBinding::new(key, CloseTab, context),
-                TabKey::NextRecent => KeyBinding::new(key, NextRecentTab, context),
-                TabKey::PreviousRecent => KeyBinding::new(key, PreviousRecentTab, context),
-                TabKey::Next => KeyBinding::new(key, NextTab, context),
-                TabKey::Previous => KeyBinding::new(key, PreviousTab, context),
-                TabKey::FirstPane => KeyBinding::new(key, FocusFirstPane, context),
-                TabKey::SecondPane => KeyBinding::new(key, FocusSecondPane, context),
-            }
-        })
-        .collect();
+/// Binds the strip's own keys; the tab keys of the whole window are in the
+/// keymap.
+pub fn bind_keys(cx: &mut App) {
+    let mut bindings: Vec<KeyBinding> = Vec::new();
     let strip = Some(STRIP_CONTEXT);
     bindings.extend([
         KeyBinding::new("right", StripNext, strip),
@@ -734,11 +674,11 @@ impl MainWindow {
                     });
                 }) as crate::kit::menu::MenuAction
             };
-        let item = |label: &'static str, icon, shortcut: Option<&'static str>, muted, action| {
+        let item = |label: &'static str, icon, shortcut: Option<Shortcut>, muted, action| {
             MenuEntry::Item(MenuItem {
                 icon,
                 label: label.into(),
-                shortcut: shortcut.map(Into::into),
+                shortcut,
                 action,
                 muted,
             })
@@ -782,7 +722,7 @@ impl MainWindow {
             item(
                 shown::CLOSE,
                 None,
-                Some(close_key_text()),
+                Some(Shortcut::CloseTab),
                 false,
                 act(|main, pane, index, window, cx| {
                     main.change_tabs(crate::panes::Then::FocusPage, window, cx, |w| {
@@ -819,33 +759,5 @@ impl MainWindow {
             width: TAB_MENU_WIDTH,
         };
         self.open_menu(menu, anchor, by_key, window, cx);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{TabKey, tab_keys};
-
-    fn key_of(mac: bool, what: TabKey) -> &'static str {
-        tab_keys(mac)
-            .into_iter()
-            .find(|(_, of)| *of == what)
-            .map(|(key, _)| key)
-            .expect("every tab key is bound")
-    }
-
-    #[test]
-    fn on_macos_tab_switching_stays_on_ctrl_and_the_others_move_to_cmd() {
-        assert_eq!(key_of(true, TabKey::NextRecent), "ctrl-tab");
-        assert_eq!(key_of(true, TabKey::PreviousRecent), "ctrl-shift-tab");
-        assert_eq!(key_of(true, TabKey::Close), "cmd-w");
-        assert_eq!(key_of(true, TabKey::Next), "cmd-pagedown");
-        assert_eq!(key_of(true, TabKey::FirstPane), "cmd-1");
-        assert_eq!(key_of(false, TabKey::NextRecent), "ctrl-tab");
-        assert_eq!(key_of(false, TabKey::PreviousRecent), "ctrl-shift-tab");
-        assert_eq!(key_of(false, TabKey::Close), "ctrl-w");
-        assert_eq!(key_of(false, TabKey::Previous), "ctrl-pageup");
-        assert_eq!(key_of(false, TabKey::SecondPane), "ctrl-2");
-        assert_eq!(tab_keys(true).len(), tab_keys(false).len());
     }
 }

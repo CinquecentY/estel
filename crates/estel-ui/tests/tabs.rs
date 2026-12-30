@@ -596,6 +596,7 @@ async fn ctrl_1_and_ctrl_2_move_the_focus_between_the_panes(cx: &mut TestAppCont
 
 /// The labels of the open menu's rows, with whether each is muted.
 fn menu_rows(cx: &mut TestAppContext, win: &Win) -> Vec<String> {
+    use estel_ui::keymap::Platform;
     win.view.read_with(cx, |main, cx| {
         let menu = main.overlays.menu.as_ref().expect("a menu").view.read(cx);
         menu.entries()
@@ -604,8 +605,10 @@ fn menu_rows(cx: &mut TestAppContext, win: &Win) -> Vec<String> {
                 estel_ui::kit::menu::MenuEntry::Item(item) => {
                     let shortcut = item
                         .shortcut
-                        .clone()
-                        .map(|s| format!(" [{s}]"))
+                        .map(|s| {
+                            let shown = estel_ui::keymap::shown(s, Platform::WindowsLinux);
+                            format!(" [{}]", estel_ui::kit::keycap::menu_text(&shown))
+                        })
                         .unwrap_or_default();
                     let muted = if item.muted { " (muted)" } else { "" };
                     format!("{}{shortcut}{muted}", item.label)

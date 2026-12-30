@@ -13,6 +13,8 @@ use gpui_kit::{
 };
 
 use crate::MainWindow;
+use crate::keymap::{self, Platform, Shortcut, Shown};
+use crate::kit::keycap::keycaps;
 use crate::kit::ring;
 use crate::kit::text::SECTION_TITLE;
 use crate::shown_text as shown;
@@ -29,6 +31,8 @@ pub const ROW_GAP: f32 = 12.0;
 pub const ROW_RADIUS: f32 = 4.0;
 pub const ROW_TEXT: f32 = 14.0;
 pub const ROW_ICON: f32 = 16.0;
+/// The least room between a row's text and the keycaps at its right.
+pub const KEYS_GAP: f32 = 16.0;
 /// A path under a project's title: mono, 11.5 px.
 pub const PATH_TEXT: f32 = 11.5;
 pub const MONO_FONT: &str = "JetBrains Mono";
@@ -98,15 +102,17 @@ pub fn heading(label: &str, above: f32, theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
-/// A row with an icon (or none) and its text, a Tab stop; the focus ring
-/// shows when `ring` says the keyboard moved the focus. A click or `Enter`
-/// presses it.
+/// A row with an icon (or none), its text and, at its right edge, the
+/// keycaps of its shortcut (or none) as the group `keys.0`; a Tab stop. The
+/// focus ring shows when `ring` says the keyboard moved the focus. A click
+/// or `Enter` presses it.
 #[allow(clippy::too_many_arguments)]
 pub fn row(
     id: impl Into<gpui_kit::ElementId>,
     icon: Option<&'static str>,
     label: SharedString,
     under: Option<SharedString>,
+    keys: Option<(&str, Shown)>,
     focus: &FocusHandle,
     ring: bool,
     theme: &Theme,
@@ -162,6 +168,13 @@ pub fn row(
                 .text_color(colour(Token::TextSecondary))
         }))
         .child(text)
+        .children(keys.map(|(id, keys)| {
+            div()
+                .ml_auto()
+                .pl(px(KEYS_GAP))
+                .flex_none()
+                .child(keycaps(id, &keys, theme))
+        }))
         .children(focused.then(|| ring::found(colour(Token::AccentPrimary), ROW_RADIUS)))
         .track_focus(focus)
         .on_key_down(move |event, window, cx| {
@@ -207,6 +220,10 @@ impl MainWindow {
                 Some("plus"),
                 shown::NEW_PROJECT.into(),
                 None,
+                Some((
+                    "launcher-new-project-keys",
+                    keymap::shown(Shortcut::NewProject, Platform::of(cx)),
+                )),
                 &self.launcher.new_project,
                 self.keyboard_ring,
                 &theme,
@@ -218,6 +235,10 @@ impl MainWindow {
                 Some("folder"),
                 shown::OPEN_PROJECT.into(),
                 None,
+                Some((
+                    "launcher-open-folder-keys",
+                    keymap::shown(Shortcut::OpenProjectFolder, Platform::of(cx)),
+                )),
                 &self.launcher.open_folder,
                 self.keyboard_ring,
                 &theme,
@@ -238,6 +259,7 @@ impl MainWindow {
                     None,
                     project.title.clone().into(),
                     Some(project.path.display().to_string().into()),
+                    None,
                     &self.launcher.rows[index],
                     self.keyboard_ring,
                     &theme,
