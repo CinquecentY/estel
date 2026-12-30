@@ -218,15 +218,25 @@ impl WorkspaceSession {
     }
 
     /// Whether crash recovery is off at `now`: the journal of this project
-    /// cannot be written, or holds the unsaved text of a scene only as it
-    /// was more than five seconds before. Never for a session without a
-    /// project.
+    /// has stopped, the newest journal write of a scene with unsaved text
+    /// failed, or the journal holds the unsaved text of a scene only as it
+    /// was more than five seconds before. A scene saved since its failed
+    /// write counts no more. Never for a session without a project.
     pub fn recovery_off(&self, now: Instant) -> bool {
         let Some(writer) = &self.journal.writer else {
             return false;
         };
         writer.with_report(|report| {
-            let cannot_write = report.ended || !report.failing.is_empty();
+            let failing_unsaved = self.store.ids().iter().any(|doc| {
+                self.store.get(*doc).is_some_and(|open| {
+                    open.is_dirty()
+                        && open
+                            .scene_id
+                            .as_ref()
+                            .is_some_and(|scene| report.failing.contains(scene))
+                })
+            });
+            let cannot_write = report.ended || failing_unsaved;
             let oldest = self
                 .journal
                 .lag

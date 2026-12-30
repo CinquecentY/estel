@@ -96,9 +96,8 @@ async fn nothing_is_tried_again_once_everything_is_saved(cx: &mut TestAppContext
     assert!(off(&session, cx));
     session.update(cx, |s, _| assert!(s.save_dirty().is_empty()));
     check(&session, cx);
-    // Until a journal write gets through, the journal still cannot be
-    // written; with nothing unsaved, nothing is tried.
-    assert!(off(&session, cx));
+    // With nothing unsaved, nothing is at risk and nothing is tried.
+    assert!(!off(&session, cx));
     let logged = session.read_with(cx, |s, _| s.mirror_failures_logged());
     check(&session, cx);
     assert_eq!(
@@ -110,6 +109,73 @@ async fn nothing_is_tried_again_once_everything_is_saved(cx: &mut TestAppContext
     settle(&session, cx);
     check(&session, cx);
     assert!(!off(&session, cx));
+    session.update(cx, |s, _| s.release());
+}
+
+#[gpui_kit::test]
+async fn a_failing_scene_once_saved_no_longer_keeps_recovery_off(cx: &mut TestAppContext) {
+    let (dir, session) = project(&[ONE, TWO]);
+    let ids = session.store().ids().to_vec();
+    let session = cx.new(|_| session);
+    std::fs::write(recovery_dir(dir.path()), "in the way").unwrap();
+    type_at_end(&session, ids[0], " one", cx);
+    settle(&session, cx);
+    assert!(off(&session, cx));
+    session.update(cx, |s, _| assert!(s.save_dirty().is_empty()));
+    assert!(!off(&session, cx), "the saved scene needs the journal no more");
+    std::fs::remove_file(recovery_dir(dir.path())).unwrap();
+    type_at_end(&session, ids[1], " two", cx);
+    settle(&session, cx);
+    check(&session, cx);
+    assert!(!off(&session, cx));
+    assert!(holds_unsaved(&session, cx));
+    session.update(cx, |s, _| s.release());
+}
+
+/// Makes the live entry of `scene` read-only, or writable again. Only on
+/// Windows, where a read-only file cannot be replaced; `false` elsewhere.
+fn live_read_only(root: &Path, scene: &str, on: bool) -> bool {
+    #[cfg(windows)]
+    {
+        let file = recovery_dir(root).join(LIVE).join(format!("{scene}.json"));
+        let mut permissions = std::fs::metadata(&file).unwrap().permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(on);
+        std::fs::set_permissions(&file, permissions).unwrap();
+        true
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (root, scene, on);
+        false
+    }
+}
+
+#[gpui_kit::test]
+async fn a_scene_still_failing_keeps_recovery_off_while_another_is_written(
+    cx: &mut TestAppContext,
+) {
+    let (dir, session) = project(&[ONE, TWO]);
+    let ids = session.store().ids().to_vec();
+    let session = cx.new(|_| session);
+    type_at_end(&session, ids[0], " one", cx);
+    type_at_end(&session, ids[1], " two", cx);
+    settle(&session, cx);
+    assert!(!off(&session, cx));
+    if !live_read_only(dir.path(), "scn_0000000a", true) {
+        return;
+    }
+    type_at_end(&session, ids[0], " more", cx);
+    type_at_end(&session, ids[1], " more", cx);
+    settle(&session, cx);
+    check(&session, cx);
+    assert!(off(&session, cx), "the first scene's newest text is not kept");
+    assert!(!holds_unsaved(&session, cx));
+    // Once its entry can be written, the next try brings it in.
+    live_read_only(dir.path(), "scn_0000000a", false);
+    check(&session, cx);
+    assert!(!off(&session, cx));
+    assert!(holds_unsaved(&session, cx));
     session.update(cx, |s, _| s.release());
 }
 
