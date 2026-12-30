@@ -162,8 +162,6 @@ pub struct Palette {
     candidates: Vec<SceneCandidate>,
     situation: Situation,
     fuzzy: Fuzzy,
-    /// The time the matcher took for the last query, for the driver.
-    pub matched_in: std::time::Duration,
     _watch: Subscription,
 }
 
@@ -257,9 +255,8 @@ impl MainWindow {
             launcher,
             give_back,
             candidates,
-            situation: self.situation(cx),
+            situation: self.situation(window, cx),
             fuzzy: Fuzzy::new(),
-            matched_in: std::time::Duration::ZERO,
             _watch: watch,
         });
         self.refresh_palette(cx);
@@ -328,6 +325,7 @@ impl MainWindow {
             return;
         };
         let query = palette.input.read(cx).value().to_string();
+        #[cfg(feature = "driver")]
         let started = std::time::Instant::now();
         palette.rows = match palette.mode {
             Mode::Scenes => scene_rows(&query, &palette.candidates, &mut palette.fuzzy),
@@ -348,9 +346,8 @@ impl MainWindow {
                 )
             }
         };
-        palette.matched_in = started.elapsed();
         #[cfg(feature = "driver")]
-        crate::probe::matched(palette.matched_in);
+        crate::probe::matched(started.elapsed());
         palette.highlighted = palette.first_selectable();
         let count = palette.rows.len();
         palette.sizes = Rc::new(
@@ -435,7 +432,7 @@ impl MainWindow {
                 self.close_palette(window, cx);
                 match command.run {
                     Run::Action(make) => {
-                        if command.when == When::Page {
+                        if command.when.on_page() {
                             self.focus_page(window, cx);
                         }
                         window.dispatch_action(make(), cx);
@@ -511,7 +508,7 @@ impl MainWindow {
     }
 
     /// What the window is like, for what the commands can do.
-    fn situation(&self, cx: &gpui_kit::App) -> Situation {
+    fn situation(&self, window: &Window, cx: &gpui_kit::App) -> Situation {
         if !self.has_project(cx) {
             return Situation::default();
         }
@@ -524,19 +521,67 @@ impl MainWindow {
             .into_iter()
             .filter(|kind| session.placeable(*kind, &origin))
             .collect();
+        let store = session.store();
+        let unsaved = store
+            .ids()
+            .iter()
+            .any(|doc| store.get(*doc).is_some_and(|open| open.is_dirty()));
+        if !scenes {
+            // A project with no scene shows its own page and no tab.
+            return Situation {
+                project: true,
+                makeable,
+                panes: 1,
+                unsaved,
+                ..Situation::default()
+            };
+        }
         let workspace = &self.panes.workspace;
         let pane = workspace.active_pane();
-        let tab = workspace.panes()[pane].active().map(|index| {
+        let active = workspace.panes()[pane].active();
+        let tab = active.map(|index| {
             let (others, right) = workspace.closable(pane, index);
             (workspace.panes()[pane].tabs()[index].preview, others, right)
         });
-        Situation {
+        let manuscript = active
+            .is_some_and(|index| workspace.panes()[pane].tabs()[index].scope == Scope::Manuscript);
+        let panes = workspace.panes().len();
+        let focus_pane = (0..panes).find(|&p| self.pane_has_focus(p, window, cx));
+        let mut situation = Situation {
             project: true,
             scenes,
             makeable,
             tab,
-            panes: workspace.panes().len(),
-            page: scenes && tab.is_some(),
+            panes,
+            page: tab.is_some(),
+            unsaved,
+            manuscript,
+            focus_pane,
+            ..Situation::default()
+        };
+        if let Some(page) = self.panes.shown(pane).filter(|_| tab.is_some()) {
+            let page = page.read(cx);
+            situation.undo = page.can_undo(cx);
+            situation.redo = page.can_redo(cx);
+            situation.selection = page
+                .selection()
+                .is_some_and(|selection| selection.anchor != selection.head);
+            situation.style = Some(page.format_state(cx).style);
+            situation.clipboard = cx
+                .try_global::<crate::ClipboardGlobal>()
+                .and_then(|clipboard| clipboard.0.read().ok())
+                .is_some_and(|read| {
+                    read.text.is_some_and(|text| !text.is_empty()) || read.html.is_some()
+                });
+        }
+        situation
+    }
+
+    /// Runs `change` on the active tab of the active pane, if there is one.
+    pub(crate) fn with_active_tab(&mut self, change: impl FnOnce(&mut Self, usize, usize)) {
+        let pane = self.panes.workspace.active_pane();
+        if let Some(index) = self.panes.workspace.panes()[pane].active() {
+            change(self, pane, index);
         }
     }
 

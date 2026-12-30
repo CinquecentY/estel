@@ -53,6 +53,22 @@ impl ProseView {
         self.page.slots().iter().map(|slot| slot.doc).collect()
     }
 
+    /// Whether `Ctrl+Z` would undo a step of the scenes on the page.
+    pub fn can_undo(&self, cx: &App) -> bool {
+        self.session
+            .read(cx)
+            .peek_undo(&self.visible_docs())
+            .is_some()
+    }
+
+    /// Whether `Ctrl+Y` would do an undone step of the page again.
+    pub fn can_redo(&self, cx: &App) -> bool {
+        self.session
+            .read(cx)
+            .peek_redo(&self.visible_docs())
+            .is_some()
+    }
+
     /// The caret or the selection ended or moved: what typing may still join
     /// is over, and a format toggled for the next letter is dropped.
     pub(super) fn caret_moved(&mut self, cx: &mut Context<Self>) {
