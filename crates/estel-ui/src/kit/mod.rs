@@ -1,6 +1,7 @@
 //! Estel's thin adaptations of the toolkit's own parts.
 
 pub mod chrome;
+pub mod cover;
 pub mod dialog;
 pub mod field;
 pub mod keycap;

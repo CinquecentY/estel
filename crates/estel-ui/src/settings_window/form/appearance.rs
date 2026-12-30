@@ -549,21 +549,20 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         self.settings.panel.as_ref()?.font_list.as_ref()?;
-        let viewport = window.viewport_size();
-        let cover = div()
-            .id("settings-font-list-cover")
-            .w(viewport.width)
-            .h(viewport.height)
-            .occlude()
-            .on_any_mouse_down(cx.listener(|this, _, window, cx| {
-                cx.stop_propagation();
-                window.prevent_default();
-                if let Some(panel) = this.settings.panel.as_mut()
-                    && panel.font_list.take().is_some()
-                {
-                    cx.notify();
-                }
-            }));
+        let this = cx.entity().downgrade();
+        let cover = crate::kit::cover::outside(
+            "settings-font-list-cover",
+            window.viewport_size(),
+            move |_, cx| {
+                let _ = this.update(cx, |main, cx| {
+                    if let Some(panel) = main.settings.panel.as_mut()
+                        && panel.font_list.take().is_some()
+                    {
+                        cx.notify();
+                    }
+                });
+            },
+        );
         Some(
             deferred(
                 anchored()
