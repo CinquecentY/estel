@@ -544,46 +544,6 @@ impl Render for MainWindow {
                     this.cycle_focus(true, window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
-                if !this.something_floats() {
-                    this.close_active_tab(window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &NextRecentTab, window, cx| {
-                if !this.something_floats() {
-                    this.walk_tabs(false, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &PreviousRecentTab, window, cx| {
-                if !this.something_floats() {
-                    this.walk_tabs(true, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &NextTab, window, cx| {
-                if !this.something_floats() {
-                    this.step_tabs(true, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
-                if !this.something_floats() {
-                    this.step_tabs(false, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &FocusFirstPane, window, cx| {
-                if !this.something_floats() {
-                    this.focus_pane_number(0, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &FocusSecondPane, window, cx| {
-                if !this.something_floats() {
-                    this.focus_pane_number(1, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &SplitPane, window, cx| {
-                if !this.something_floats() {
-                    this.split_pane(window, cx);
-                }
-            }))
             // A walk through the last-used tabs ends when Ctrl is let go,
             // or with any other key.
             .on_modifiers_changed(cx.listener(
@@ -650,6 +610,7 @@ impl Render for MainWindow {
         } else {
             root = root.child(self.launcher(window, cx));
         }
+        root = self.with_pane_keys(root, cx);
         root = self.with_palette_keys(self.with_settings_keys(root, cx), cx);
         root = self.with_overlays(root, window, cx);
         root = root.children(self.chronology_panel(window, cx));

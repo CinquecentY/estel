@@ -18,13 +18,17 @@ use estel_workspace::shell::Rect;
 use estel_workspace::tabs::{Moved, Opening, TabId, Workspace};
 use estel_workspace::{PageState, SessionEvent, WorkspaceSession};
 use gpui_kit::{
-    App, AppContext, Context, Entity, FocusHandle, ScrollHandle, Subscription, WeakEntity, Window,
+    App, AppContext, Context, Entity, FocusHandle, InteractiveElement, ScrollHandle, Subscription,
+    WeakEntity, Window,
 };
 
-use crate::MainWindow;
 use crate::prose::look::ProseLook;
 use crate::prose::pin_menu::PageEvent;
 use crate::prose::view::ProseView;
+use crate::{
+    CloseTab, FocusFirstPane, FocusSecondPane, MainWindow, NextRecentTab, NextTab,
+    PreviousRecentTab, PreviousTab, SplitPane,
+};
 
 /// The tab strip's height.
 pub const STRIP: f32 = 34.0;
@@ -484,4 +488,54 @@ pub(crate) fn panes_area(panes: &[Rect]) -> Rect {
             height: bottom - y,
         }
     })
+}
+
+impl MainWindow {
+    /// The keys of tabs and panes, wherever the focus is in the window.
+    pub(crate) fn with_pane_keys(
+        &self,
+        root: gpui_kit::Div,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Div {
+        root.on_action(cx.listener(|this, _: &CloseTab, window, cx| {
+            if !this.something_floats() {
+                this.close_active_tab(window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &NextRecentTab, window, cx| {
+            if !this.something_floats() {
+                this.walk_tabs(false, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &PreviousRecentTab, window, cx| {
+            if !this.something_floats() {
+                this.walk_tabs(true, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &NextTab, window, cx| {
+            if !this.something_floats() {
+                this.step_tabs(true, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
+            if !this.something_floats() {
+                this.step_tabs(false, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &FocusFirstPane, window, cx| {
+            if !this.something_floats() {
+                this.focus_pane_number(0, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &FocusSecondPane, window, cx| {
+            if !this.something_floats() {
+                this.focus_pane_number(1, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &SplitPane, window, cx| {
+            if !this.something_floats() {
+                this.split_pane(window, cx);
+            }
+        }))
+    }
 }
