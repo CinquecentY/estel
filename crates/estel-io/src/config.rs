@@ -53,8 +53,24 @@ pub struct GlobalConfig {
     /// default value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<SettingsMap>,
+    /// The ids of the commands last run from the Command Palette, newest
+    /// first; ids a build does not know stay in the list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recent_commands: Option<Vec<String>>,
     #[serde(flatten)]
     pub extra: Extra,
+}
+
+/// How many command ids `recent_commands` keeps.
+pub const RECENT_KEPT: usize = 16;
+
+/// `list` with `id` first, its earlier place removed, and at most
+/// [`RECENT_KEPT`] ids.
+pub fn remember(list: &[String], id: &str) -> Vec<String> {
+    std::iter::once(id.to_owned())
+        .chain(list.iter().filter(|each| *each != id).cloned())
+        .take(RECENT_KEPT)
+        .collect()
 }
 
 /// Where the window was and how big, in logical pixels on the screen.
@@ -261,6 +277,68 @@ pub fn place_on(saved: Option<&WindowPlace>, displays: &[Rect], primary: Rect) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_commands_round_trip_beside_keys_estel_does_not_know() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        std::fs::write(
+            &path,
+            "future_key: 3\nrecent_commands:\n  - save-now\n  - from-a-later-build\n",
+        )
+        .unwrap();
+        let Read::Readable(mut config) = GlobalConfig::read(&path) else {
+            panic!("readable");
+        };
+        assert_eq!(
+            config.recent_commands.as_deref(),
+            Some(&["save-now".to_owned(), "from-a-later-build".to_owned()][..])
+        );
+        config.recent_commands = Some(remember(
+            config.recent_commands.as_deref().unwrap_or_default(),
+            "bold",
+        ));
+        config.write(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("future_key: 3"), "{text}");
+        let Read::Readable(again) = GlobalConfig::read(&path) else {
+            panic!("readable");
+        };
+        assert_eq!(
+            again.recent_commands.unwrap(),
+            ["bold", "save-now", "from-a-later-build"]
+        );
+    }
+
+    #[test]
+    fn recent_commands_that_are_not_a_list_of_names_damage_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        for text in [
+            "recent_commands: 5\n",
+            "recent_commands:\n  save: now\n",
+            "recent_commands:\n  - save-now\n  - [1, 2]\n",
+        ] {
+            std::fs::write(&path, text).unwrap();
+            assert!(
+                matches!(GlobalConfig::read(&path), Read::Unreadable(_)),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn remembering_a_command_puts_it_first_once_and_keeps_sixteen() {
+        let list: Vec<String> = (0..20).map(|n| format!("c{n}")).collect();
+        let kept = remember(&list, "c5");
+        assert_eq!(kept.len(), RECENT_KEPT);
+        assert_eq!(kept[0], "c5");
+        assert_eq!(kept.iter().filter(|id| *id == "c5").count(), 1);
+        assert_eq!(kept[1], "c0");
+        assert_eq!(remember(&[], "save-now"), ["save-now"]);
+        let unknown = vec!["later-build".to_owned()];
+        assert_eq!(remember(&unknown, "bold"), ["bold", "later-build"]);
+    }
 
     const SCREEN: Rect = Rect {
         x: 0.0,
