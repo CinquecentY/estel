@@ -481,6 +481,7 @@ impl MainWindow {
         self.watch_page(window, cx);
         self.hide_ring(cx);
         self.focus_page(window, cx);
+        self.settings_opened(window, cx);
         self.offer_recovery(window, cx);
         cx.notify();
     }

@@ -42,6 +42,12 @@ impl StorySettings {
             _ => None,
         }
     }
+
+    /// The story can take settings of its own: a project is open and its
+    /// file is missing or could be read.
+    pub fn is_writable(&self) -> bool {
+        matches!(self, Self::Missing | Self::Readable(_))
+    }
 }
 
 impl WorkspaceSession {

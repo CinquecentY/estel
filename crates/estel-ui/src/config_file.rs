@@ -1,0 +1,293 @@
+//! The program's `config.yaml`, as one window holds it, and the folders the
+//! program keeps its settings and logs in. Every write of the file goes
+//! through [`ConfigFile::change`]: the window's place, the folder of the last
+//! new project and the writer's Global Defaults.
+
+use std::path::{Path, PathBuf};
+
+use estel_io::config::{self, GlobalConfig, WindowPlace, keep_damaged_copy};
+use estel_io::settings::SettingsMap;
+
+/// The program's `config.yaml` as it was read when the window opened.
+pub struct ConfigFile {
+    path: PathBuf,
+    config: GlobalConfig,
+    /// The file was there but could not be read. It stays as it is until
+    /// the first write, which keeps a copy of it beside it first.
+    damaged: bool,
+}
+
+impl ConfigFile {
+    /// Reads the file at `path`. One that cannot be read is named on
+    /// standard error, and Estel starts with the defaults.
+    pub fn read(path: PathBuf) -> Self {
+        let (config, damaged) = match GlobalConfig::read(&path) {
+            config::Read::Readable(config) => (config, false),
+            config::Read::Missing => (GlobalConfig::default(), false),
+            config::Read::Unreadable(reason) => {
+                eprintln!(
+                    "estel: {reason}; Estel starts with its defaults and keeps a copy of {} before it writes a new one",
+                    path.display()
+                );
+                (GlobalConfig::default(), true)
+            }
+        };
+        Self {
+            path,
+            config,
+            damaged,
+        }
+    }
+
+    /// The window's saved size and place, when there are any.
+    pub fn window(&self) -> Option<&WindowPlace> {
+        self.config.window.as_ref()
+    }
+
+    /// The folder the last new project was made in, when one is kept.
+    pub fn last_parent_folder(&self) -> Option<&Path> {
+        self.config.last_parent_folder.as_deref()
+    }
+
+    /// The Global Defaults the writer changed.
+    pub fn settings(&self) -> Option<&SettingsMap> {
+        self.config.settings.as_ref()
+    }
+
+    /// The list of projects opened lately lives beside this file.
+    pub(crate) fn recent_file(&self) -> PathBuf {
+        self.path.with_file_name(estel_io::recent::FILE_NAME)
+    }
+
+    /// Makes `edit` to the config and writes the whole file, keeping every
+    /// key Estel does not know. The edit holds in memory whatever happens.
+    /// Over a file that could not be read, a copy of it is kept first; when
+    /// that copy cannot be made, nothing is written and the damaged file
+    /// stays where it is. The error says why nothing was written.
+    pub fn change(&mut self, edit: impl FnOnce(&mut GlobalConfig)) -> Result<(), String> {
+        edit(&mut self.config);
+        if self.damaged {
+            let copy = keep_damaged_copy(&self.path).map_err(|error| error.to_string())?;
+            eprintln!(
+                "estel: the config file that could not be read is kept as {}",
+                copy.display()
+            );
+        }
+        self.config
+            .write(&self.path)
+            .map_err(|error| error.to_string())?;
+        self.damaged = false;
+        Ok(())
+    }
+
+    /// Keeps `folder` as the place of the last new project. A failure is
+    /// named on standard error only.
+    pub(crate) fn set_last_parent_folder(&mut self, folder: &Path) {
+        let folder = folder.to_path_buf();
+        if let Err(error) = self.change(|config| config.last_parent_folder = Some(folder)) {
+            eprintln!("estel: {error}");
+        }
+    }
+
+    /// Writes `place` into the file, keeping the window's other keys. A
+    /// failure is named on standard error only.
+    pub(crate) fn save(&mut self, place: &WindowPlace) {
+        let place = place.clone();
+        let result = self.change(|config| {
+            let extra = config
+                .window
+                .take()
+                .map(|old| old.extra)
+                .unwrap_or_default();
+            config.window = Some(WindowPlace { extra, ..place });
+        });
+        if let Err(error) = result {
+            eprintln!("estel: {error}");
+        }
+    }
+
+    /// Writes the writer's Global Defaults. The caller tells the writer when
+    /// this fails.
+    pub(crate) fn save_settings(&mut self, settings: &SettingsMap) -> Result<(), String> {
+        let settings = settings.clone();
+        self.change(|config| config.settings = Some(settings))
+    }
+}
+
+/// The folder the program keeps its settings in, given the value of
+/// `ESTEL_CONFIG_DIR`: the folder it names, in every build, when it names
+/// one. Otherwise a build for the verification driver keeps none, so a test
+/// run never reads or writes the real settings, and the program people use
+/// keeps them in the system's folder.
+pub(crate) fn config_folder(variable: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    if let Some(folder) = variable.filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(folder));
+    }
+    if cfg!(feature = "driver") {
+        None
+    } else {
+        config::system_folder()
+    }
+}
+
+/// The folder the program logs into, given the value of
+/// `ESTEL_CONFIG_DIR`: `logs` in the folder it names, in every build, when
+/// it names one. Otherwise a build for the verification driver logs
+/// nothing, and the program people use logs into the system's folder.
+pub(crate) fn log_folder(variable: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    if let Some(folder) = variable.filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(folder).join("logs"));
+    }
+    if cfg!(feature = "driver") {
+        None
+    } else {
+        config::system_log_folder()
+    }
+}
+
+/// The system's Documents folder, the first place offered for a new
+/// project: known only to the program people use running with the real
+/// settings, never to a driver build or a run whose settings are elsewhere.
+pub(crate) fn documents_folder(variable: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    let redirected = variable.is_some_and(|v| !v.is_empty());
+    if cfg!(feature = "driver") || redirected {
+        return None;
+    }
+    config::documents_folder()
+}
+#[cfg(test)]
+mod tests {
+    use super::{ConfigFile, config_folder, documents_folder, log_folder};
+    use estel_io::config::{self, GlobalConfig, Read, WindowPlace};
+    use estel_io::settings::{Key, SettingsMap, Value};
+
+    #[derive(Debug, Clone, Copy)]
+    enum Writer {
+        Place,
+        LastFolder,
+        Settings,
+    }
+
+    fn write_with(file: &mut ConfigFile, writer: Writer) -> Result<(), String> {
+        match writer {
+            Writer::Place => {
+                file.save(&WindowPlace::new(1.0, 2.0, 1100.0, 700.0, false));
+                Ok(())
+            }
+            Writer::LastFolder => {
+                file.set_last_parent_folder(std::path::Path::new("stories"));
+                Ok(())
+            }
+            Writer::Settings => {
+                let mut map = file.settings().cloned().unwrap_or_default();
+                map.insert(Key::FontSize, Value::Number(20.0));
+                file.save_settings(&map)
+            }
+        }
+    }
+
+    /// The three writers of the file share one way of writing it: every
+    /// unknown key is kept, a damaged file is copied once first, and no
+    /// version key is ever written.
+    #[test]
+    fn every_writer_of_the_config_keeps_unknown_keys_and_copies_a_damaged_file_first() {
+        let readable = "sky: blue\nsettings:\n  font_size: 18\n  kept: 1\n";
+        let damaged = "sky: blue\nsettings:\n  theme: neon\n";
+        for writer in [Writer::Place, Writer::LastFolder, Writer::Settings] {
+            for start in [Some(readable), None, Some(damaged)] {
+                let folder = tempfile::tempdir().unwrap();
+                let path = folder.path().join(config::FILE_NAME);
+                if let Some(text) = start {
+                    std::fs::write(&path, text).unwrap();
+                }
+                let mut file = ConfigFile::read(path.clone());
+                write_with(&mut file, writer).unwrap();
+                write_with(&mut file, writer).unwrap();
+                let Read::Readable(read) = GlobalConfig::read(&path) else {
+                    panic!("{writer:?} {start:?}: the new file reads");
+                };
+                let text = std::fs::read_to_string(&path).unwrap();
+                assert!(!text.contains("version"), "{text}");
+                let copy = folder.path().join(config::DAMAGED_COPY);
+                let copies = std::fs::read_dir(folder.path())
+                    .unwrap()
+                    .filter(|e| {
+                        let name = e.as_ref().unwrap().file_name();
+                        name.to_string_lossy().starts_with("config.damaged")
+                    })
+                    .count();
+                match start {
+                    Some(text) if text == readable => {
+                        assert_eq!(read.extra["sky"], "blue");
+                        let settings = read.settings.expect("kept");
+                        assert_eq!(settings.extra["kept"], 1);
+                        assert_eq!(copies, 0);
+                    }
+                    Some(_) => {
+                        assert_eq!(std::fs::read_to_string(&copy).unwrap(), damaged);
+                        assert_eq!(copies, 1, "{writer:?}: one copy for two writes");
+                    }
+                    None => assert_eq!(copies, 0),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_damaged_config_that_cannot_be_copied_is_left_and_nothing_is_written() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(config::FILE_NAME);
+        std::fs::write(&path, "settings: [\n").unwrap();
+        let mut file = ConfigFile::read(path.clone());
+        // Every name a copy could take is a folder.
+        for n in 1..=1000 {
+            std::fs::create_dir(folder.path().join(config::damaged_copy_name(n))).unwrap();
+        }
+        let mut map = SettingsMap::default();
+        map.insert(Key::ColumnWidth, Value::Number(60.0));
+        assert!(file.save_settings(&map).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "settings: [\n");
+        // The change holds for this run.
+        assert_eq!(
+            file.settings().and_then(|s| s.get(Key::ColumnWidth)),
+            Some(&Value::Number(60.0))
+        );
+    }
+
+    #[test]
+    fn a_named_settings_folder_is_used_in_every_build() {
+        assert_eq!(
+            config_folder(Some("elsewhere".into())),
+            Some(std::path::PathBuf::from("elsewhere"))
+        );
+        assert_eq!(
+            log_folder(Some(std::ffi::OsStr::new("elsewhere"))),
+            Some(std::path::Path::new("elsewhere").join("logs"))
+        );
+        // Settings kept elsewhere never lead to the real Documents folder.
+        assert_eq!(
+            documents_folder(Some(std::ffi::OsStr::new("elsewhere"))),
+            None
+        );
+    }
+
+    #[cfg(feature = "driver")]
+    #[test]
+    fn a_driver_build_without_the_variable_keeps_no_settings_and_knows_no_documents() {
+        assert_eq!(config_folder(None), None);
+        assert_eq!(config_folder(Some("".into())), None);
+        assert_eq!(documents_folder(None), None);
+        assert_eq!(log_folder(None), None);
+        assert_eq!(log_folder(Some(std::ffi::OsStr::new(""))), None);
+    }
+
+    #[cfg(not(feature = "driver"))]
+    #[test]
+    fn the_program_people_use_without_the_variable_keeps_settings_in_the_system_folder() {
+        let system = estel_io::config::system_folder();
+        assert_eq!(config_folder(None), system);
+        assert_eq!(config_folder(Some("".into())), system);
+        let logs = estel_io::config::system_log_folder();
+        assert_eq!(log_folder(None), logs);
+    }
+}

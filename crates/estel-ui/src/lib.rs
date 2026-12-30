@@ -6,6 +6,7 @@ extern crate gpui_kit as gpui;
 mod actions;
 mod assets;
 mod chronology_picker;
+pub mod config_file;
 mod empty_page;
 pub mod keymap;
 mod keys;
@@ -26,6 +27,7 @@ mod project_switch;
 pub mod prose;
 pub mod recovery_window;
 pub mod save_guard;
+pub mod settings_state;
 mod shell;
 pub mod shown_text;
 mod startup;
@@ -33,13 +35,15 @@ pub mod tab_strip;
 pub mod theme;
 pub mod title_bar;
 pub mod tree;
+pub mod window_settings;
 
 use std::borrow::Cow;
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use estel_io::clipboard::{Clipboard, SystemClipboard};
-use estel_io::config::{self, GlobalConfig, WindowPlace};
+use estel_io::config::WindowPlace;
+use estel_io::settings::{Key, Value};
 use estel_workspace::shell::{ShellLayout, ShellState, solve_shell_layout};
 use estel_workspace::{Autosave, WorkspaceSession};
 use gpui_kit::{
@@ -63,9 +67,12 @@ pub use actions::{
     ToggleBold, ToggleItalic, ToggleLeftDock, ToggleMarkerNotes, ToggleStrike, Undo,
 };
 pub use actions::{InsertSceneBreak, SetBlockStyle, ToggleBulletList, ToggleNumberedList};
+pub use config_file::ConfigFile;
+use config_file::{config_folder, documents_folder, log_folder};
 pub use new_project::{Check, NewProject as NewProjectDialog, breadcrumb, check};
 pub use notice::Notice;
 pub use options::Options;
+use settings_state::{Scope, Switches};
 use theme::{ActiveTheme, Theme, ThemeName, Token};
 
 /// The title the system shows for the main window.
@@ -158,6 +165,8 @@ pub struct MainWindow {
     frames: u64,
     /// How every page of the window sets its prose.
     look: prose::look::ProseLook,
+    /// What the writer set, and what the command line named.
+    settings: window_settings::WindowSettings,
     /// What floats over the window: the menu, the toast, the dialog.
     pub overlays: overlays::Overlays,
     /// The day-label picker, while it is open.
@@ -176,86 +185,6 @@ pub struct MainWindow {
     /// Every key the window takes, also those a shortcut uses up: the
     /// focus ring of the launcher and the empty page follows the keyboard.
     _keys: gpui_kit::Subscription,
-}
-
-/// The program's `config.yaml` as it was read when the window opened.
-pub struct ConfigFile {
-    path: PathBuf,
-    config: GlobalConfig,
-    /// False when the file was there but could not be read: it is then
-    /// never written over.
-    writable: bool,
-}
-
-impl ConfigFile {
-    /// Reads the file at `path`. One that cannot be read is named on
-    /// standard error and kept from being written.
-    pub fn read(path: PathBuf) -> Self {
-        let (config, writable) = match GlobalConfig::read(&path) {
-            config::Read::Readable(config) => (config, true),
-            config::Read::Missing => (GlobalConfig::default(), true),
-            config::Read::Unreadable(reason) => {
-                eprintln!(
-                    "estel: {reason}; the window opens at its first size and {} is left as it is",
-                    path.display()
-                );
-                (GlobalConfig::default(), false)
-            }
-        };
-        Self {
-            path,
-            config,
-            writable,
-        }
-    }
-
-    /// The window's saved size and place, when there are any.
-    pub fn window(&self) -> Option<&WindowPlace> {
-        self.config.window.as_ref()
-    }
-
-    /// The folder the last new project was made in, when one is kept.
-    pub fn last_parent_folder(&self) -> Option<&std::path::Path> {
-        self.config.last_parent_folder.as_deref()
-    }
-
-    /// Keeps `folder` as the place of the last new project. Nothing is
-    /// written into a file that could not be read.
-    fn set_last_parent_folder(&mut self, folder: &std::path::Path) {
-        if !self.writable {
-            return;
-        }
-        self.config.last_parent_folder = Some(folder.to_path_buf());
-        if let Err(error) = self.config.write(&self.path) {
-            eprintln!("estel: {error}");
-        }
-    }
-
-    /// The list of projects opened lately lives beside this file.
-    fn recent_file(&self) -> PathBuf {
-        self.path.with_file_name(estel_io::recent::FILE_NAME)
-    }
-
-    /// Writes `place` into the file, keeping every other key. Nothing is
-    /// written into a file that could not be read.
-    fn save(&mut self, place: &WindowPlace) {
-        if !self.writable {
-            return;
-        }
-        let extra = self
-            .config
-            .window
-            .take()
-            .map(|old| old.extra)
-            .unwrap_or_default();
-        self.config.window = Some(WindowPlace {
-            extra,
-            ..place.clone()
-        });
-        if let Err(error) = self.config.write(&self.path) {
-            eprintln!("estel: {error}");
-        }
-    }
 }
 
 impl MainWindow {
@@ -566,15 +495,14 @@ impl Render for MainWindow {
         let mut root = div()
             .key_context(WINDOW_CONTEXT)
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, action: &SetTheme, _, cx| {
+            .on_action(cx.listener(|this, action: &SetTheme, window, cx| {
                 this.close_menu(cx);
-                cx.set_global(ActiveTheme(Theme::new(action.0)));
-                cx.notify();
+                let theme = Value::Theme(settings_state::theme_key(action.0));
+                this.change_setting(Scope::Global, Key::Theme, theme, window, cx);
             }))
-            .on_action(cx.listener(|this, action: &SetParagraphStyle, _, cx| {
-                let mut look = this.look.clone();
-                look.style = action.0;
-                this.set_look(look, cx);
+            .on_action(cx.listener(|this, action: &SetParagraphStyle, window, cx| {
+                let style = Value::Paragraph(settings_state::paragraph_key(action.0));
+                this.change_setting(Scope::Global, Key::ParagraphStyle, style, window, cx);
             }))
             .on_action(cx.listener(|this, _: &SaveAll, _, cx| {
                 this.save_in_background(cx);
@@ -785,7 +713,11 @@ pub fn open_main_window_styled(
     style: ParagraphStyle,
     session: WorkspaceSession,
 ) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<MainWindow>)>> {
-    open_window_of(cx, theme, style, session, None, None, None)
+    let switches = Switches {
+        theme: Some(theme),
+        paragraph_style: Some(style),
+    };
+    open_window_of(cx, switches, session, None, None, None)
 }
 
 /// Opens the main window holding `session`, at the size and place kept in
@@ -796,15 +728,11 @@ pub fn open_main_window_keeping_place(
     session: WorkspaceSession,
     config: ConfigFile,
 ) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<MainWindow>)>> {
-    open_window_of(
-        cx,
-        theme,
-        ParagraphStyle::default(),
-        session,
-        None,
-        Some(config),
-        None,
-    )
+    let switches = Switches {
+        theme: Some(theme),
+        paragraph_style: None,
+    };
+    open_window_of(cx, switches, session, None, Some(config), None)
 }
 
 /// Opens the main window with nothing in it but `notice`.
@@ -813,10 +741,13 @@ pub fn open_notice_window(
     theme: ThemeName,
     notice: Notice,
 ) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<MainWindow>)>> {
+    let switches = Switches {
+        theme: Some(theme),
+        paragraph_style: None,
+    };
     open_window_of(
         cx,
-        theme,
-        ParagraphStyle::default(),
+        switches,
         WorkspaceSession::empty(),
         Some(notice),
         None,
@@ -824,15 +755,31 @@ pub fn open_notice_window(
     )
 }
 
+/// Opens the main window holding `session`, with the Global Defaults of
+/// `config` and no switch of the command line.
+pub fn open_main_window_with_settings(
+    cx: &mut App,
+    session: WorkspaceSession,
+    config: ConfigFile,
+) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<MainWindow>)>> {
+    open_window_of(cx, Switches::default(), session, None, Some(config), None)
+}
+
 fn open_window_of(
     cx: &mut App,
-    theme: ThemeName,
-    style: ParagraphStyle,
+    switches: Switches,
     session: WorkspaceSession,
     notice: Option<Notice>,
     config: Option<ConfigFile>,
     documents: Option<PathBuf>,
 ) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<MainWindow>)>> {
+    let mut settings = window_settings::WindowSettings::new(
+        config.as_ref().and_then(ConfigFile::settings),
+        switches,
+    );
+    let effective = settings.effective(session.story_settings());
+    let look = settings.look(&effective, cx);
+    let theme = settings_state::theme_name(effective.theme);
     cx.set_global(ActiveTheme(Theme::new(theme)));
     let bounds = config
         .as_ref()
@@ -842,7 +789,6 @@ fn open_window_of(
         cx,
         move |window, cx| {
             let view = cx.new(|cx| {
-                let look = prose::look::ProseLook::standard(style);
                 let parts = page_parts(session, &look, window, cx);
                 let main = cx.entity().downgrade();
                 // The bar's own close button, where the window draws its own
@@ -889,6 +835,7 @@ fn open_window_of(
                     #[cfg(feature = "driver")]
                     frames: 0,
                     look,
+                    settings,
                     overlays: overlays::Overlays::new(window, cx),
                     picker: None,
                     timelines: Default::default(),
@@ -913,6 +860,7 @@ fn open_window_of(
                     Some(notice) => main.show_dialog(notice, window, cx),
                     None => {
                         main.focus_page(window, cx);
+                        main.settings_opened(window, cx);
                         main.offer_recovery(window, cx);
                     }
                 }
@@ -1056,37 +1004,6 @@ pub fn prepare_app(cx: &mut App) {
     }
 }
 
-/// The folder the program keeps its settings in, given the value of
-/// `ESTEL_CONFIG_DIR`: the folder it names, in every build, when it names
-/// one. Otherwise a build for the verification driver keeps none, so a test
-/// run never reads or writes the real settings, and the program people use
-/// keeps them in the system's folder.
-fn config_folder(variable: Option<std::ffi::OsString>) -> Option<PathBuf> {
-    if let Some(folder) = variable.filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(folder));
-    }
-    if cfg!(feature = "driver") {
-        None
-    } else {
-        config::system_folder()
-    }
-}
-
-/// The folder the program logs into, given the value of
-/// `ESTEL_CONFIG_DIR`: `logs` in the folder it names, in every build, when
-/// it names one. Otherwise a build for the verification driver logs
-/// nothing, and the program people use logs into the system's folder.
-fn log_folder(variable: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
-    if let Some(folder) = variable.filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(folder).join("logs"));
-    }
-    if cfg!(feature = "driver") {
-        None
-    } else {
-        config::system_log_folder()
-    }
-}
-
 /// How long every scene save is held back in a driver build, from
 /// `ESTEL_SLOW_WRITES_MS`: a stand-in for a slow disk. Never in the
 /// program people use.
@@ -1094,17 +1011,6 @@ fn log_folder(variable: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
 fn slow_writes() -> Option<std::time::Duration> {
     let millis: u64 = std::env::var("ESTEL_SLOW_WRITES_MS").ok()?.parse().ok()?;
     Some(std::time::Duration::from_millis(millis))
-}
-
-/// The system's Documents folder, the first place offered for a new
-/// project: known only to the program people use running with the real
-/// settings, never to a driver build or a run whose settings are elsewhere.
-fn documents_folder(variable: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
-    let redirected = variable.is_some_and(|v| !v.is_empty());
-    if cfg!(feature = "driver") || redirected {
-        return None;
-    }
-    config::documents_folder()
 }
 
 /// Opens the project in `folder`, or says why it does not open. Nothing in
@@ -1150,7 +1056,7 @@ pub fn run() {
             let variable = std::env::var_os("ESTEL_CONFIG_DIR");
             let documents = documents_folder(variable.as_deref());
             let config = config_folder(variable)
-                .map(|folder| ConfigFile::read(folder.join(config::FILE_NAME)));
+                .map(|folder| ConfigFile::read(folder.join(estel_io::config::FILE_NAME)));
             // Without a folder, or with one that does not open, the window
             // shows the launcher.
             let (session, notice) = match opening.finish() {
@@ -1158,57 +1064,7 @@ pub fn run() {
                 Some(Err(notice)) => (WorkspaceSession::empty(), Some(notice)),
                 None => (WorkspaceSession::empty(), None),
             };
-            open_window_of(
-                cx,
-                options.theme,
-                options.paragraph_style,
-                session,
-                notice,
-                config,
-                documents,
-            )
-            .detach_and_log_err(cx);
+            open_window_of(cx, options.switches(), session, notice, config, documents)
+                .detach_and_log_err(cx);
         });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{config_folder, documents_folder, log_folder};
-
-    #[test]
-    fn a_named_settings_folder_is_used_in_every_build() {
-        assert_eq!(
-            config_folder(Some("elsewhere".into())),
-            Some(std::path::PathBuf::from("elsewhere"))
-        );
-        assert_eq!(
-            log_folder(Some(std::ffi::OsStr::new("elsewhere"))),
-            Some(std::path::Path::new("elsewhere").join("logs"))
-        );
-        // Settings kept elsewhere never lead to the real Documents folder.
-        assert_eq!(
-            documents_folder(Some(std::ffi::OsStr::new("elsewhere"))),
-            None
-        );
-    }
-
-    #[cfg(feature = "driver")]
-    #[test]
-    fn a_driver_build_without_the_variable_keeps_no_settings_and_knows_no_documents() {
-        assert_eq!(config_folder(None), None);
-        assert_eq!(config_folder(Some("".into())), None);
-        assert_eq!(documents_folder(None), None);
-        assert_eq!(log_folder(None), None);
-        assert_eq!(log_folder(Some(std::ffi::OsStr::new(""))), None);
-    }
-
-    #[cfg(not(feature = "driver"))]
-    #[test]
-    fn the_program_people_use_without_the_variable_keeps_settings_in_the_system_folder() {
-        let system = estel_io::config::system_folder();
-        assert_eq!(config_folder(None), system);
-        assert_eq!(config_folder(Some("".into())), system);
-        let logs = estel_io::config::system_log_folder();
-        assert_eq!(log_folder(None), logs);
-    }
 }

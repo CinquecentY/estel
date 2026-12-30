@@ -48,6 +48,11 @@ impl Autosave {
         self.pending.is_some()
     }
 
+    /// How long the pause after a change is.
+    pub fn delay(&self) -> Duration {
+        self.delay
+    }
+
     /// The pause from now on. A pause that is running starts again with the
     /// new length; with nothing waiting, the next change starts one.
     pub fn set_delay(&mut self, delay: Duration, cx: &mut Context<Self>) {

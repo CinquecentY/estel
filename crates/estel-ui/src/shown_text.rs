@@ -202,6 +202,46 @@ pub const NOT_IN_JOURNAL: &str =
 pub const CLOSE_ANYWAY: &str = "Close Anyway";
 pub const RETRY_SAVE: &str = "Retry Save";
 
+/// The Settings window.
+pub const SETTINGS: &str = "Settings";
+pub const GLOBAL_DEFAULTS: &str = "Global Defaults";
+pub const APPEARANCE: &str = "Appearance & Typography";
+pub const EDITOR_SAFETY: &str = "Editor & Safety";
+pub const THEME: &str = "Theme";
+pub const PROSE_TYPOGRAPHY: &str = "Prose typography";
+pub const SLATE_DARK: &str = "Slate Dark";
+pub const WARM_LIGHT: &str = "Warm Light";
+pub const SEPIA_DARK: &str = "Sepia Dark";
+pub const PROSE_FONT: &str = "Prose font";
+pub const FONT_SIZE: &str = "Font size";
+pub const LINE_HEIGHT: &str = "Line height";
+pub const COLUMN_WIDTH: &str = "Column width";
+pub const PARAGRAPH_STYLE_LABEL: &str = "Paragraph style";
+pub const WEB_SERIAL_BLOCK: &str = "Web-Serial Block";
+pub const BOOK_INDENT: &str = "Book Indent";
+pub const UNIT_PX: &str = "px";
+pub const UNIT_CH: &str = "ch";
+pub const UNIT_S: &str = "s";
+pub const SMART_TYPOGRAPHY: &str = "Smart typography";
+pub const SMART_TYPOGRAPHY_NOTE: &str = "Curly quotes, dashes and ellipses as you type.";
+pub const AUTOSAVE: &str = "Autosave after a pause";
+/// A field a story changes: its dot's hover text, in two parts, and the
+/// spoken label of the dot.
+pub const CHANGED_FOR_STORY: &str = "Changed for this story";
+pub const RESET: &str = "Reset";
+pub const CHANGED_FOR_STORY_RESET: &str = "Changed for this story · Reset";
+/// In Global Defaults, a field the open story changes.
+pub const OVERRIDDEN_IN: &str = "Overridden in {story}";
+/// The story tab's pill, spoken.
+pub const CHANGES: &str = "{count} changes";
+pub const ONE_CHANGE: &str = "1 change";
+/// A story whose settings file cannot be read.
+pub const STORY_SETTINGS_UNREADABLE: &str =
+    "This story’s settings can’t be read, so Global Defaults are used.";
+pub const STORY_SETTINGS_UNREADABLE_NOTE: &str = "This story’s settings can’t be read, so Global Defaults are used. The file .story/project.yaml was left untouched.";
+pub const COULDNT_SAVE_STORY_SETTINGS: &str = "Couldn’t save this story’s settings. Check that the project folder is writable and the disk isn’t full.";
+pub const COULDNT_SAVE_SETTINGS: &str = "Couldn’t save your settings. Check that Estel’s settings folder is writable and the disk isn’t full.";
+
 /// Every constant above.
 #[cfg(test)]
 const ALL: &[&str] = &[
@@ -336,6 +376,38 @@ const ALL: &[&str] = &[
     COULDNT_CREATE_ARC,
     RECOVERY_OFF,
     RECOVERY_OFF_TIP,
+    SETTINGS,
+    GLOBAL_DEFAULTS,
+    APPEARANCE,
+    EDITOR_SAFETY,
+    THEME,
+    PROSE_TYPOGRAPHY,
+    SLATE_DARK,
+    WARM_LIGHT,
+    SEPIA_DARK,
+    PROSE_FONT,
+    FONT_SIZE,
+    LINE_HEIGHT,
+    COLUMN_WIDTH,
+    PARAGRAPH_STYLE_LABEL,
+    WEB_SERIAL_BLOCK,
+    BOOK_INDENT,
+    UNIT_PX,
+    UNIT_CH,
+    UNIT_S,
+    SMART_TYPOGRAPHY,
+    SMART_TYPOGRAPHY_NOTE,
+    AUTOSAVE,
+    CHANGED_FOR_STORY,
+    RESET,
+    CHANGED_FOR_STORY_RESET,
+    OVERRIDDEN_IN,
+    CHANGES,
+    ONE_CHANGE,
+    STORY_SETTINGS_UNREADABLE,
+    STORY_SETTINGS_UNREADABLE_NOTE,
+    COULDNT_SAVE_STORY_SETTINGS,
+    COULDNT_SAVE_SETTINGS,
 ];
 
 /// `count` with a comma between thousands, as counts are shown.
@@ -464,6 +536,20 @@ pub fn couldnt_create(kind: estel_io::creation::Kind, title: Option<&str>) -> St
 }
 
 /// The heading of the prompt about files that could not be saved.
+/// Where a hover text puts the story's title.
+pub fn overridden_in(story: &str) -> String {
+    OVERRIDDEN_IN.replace("{story}", story)
+}
+
+/// The story tab's pill, as a screen reader says it.
+pub fn changes(count: usize) -> String {
+    if count == 1 {
+        ONE_CHANGE.to_owned()
+    } else {
+        CHANGES.replace(COUNT, &count.to_string())
+    }
+}
+
 pub fn couldnt_save_files(count: usize) -> String {
     if count == 1 {
         COULDNT_SAVE_ONE_FILE.to_owned()

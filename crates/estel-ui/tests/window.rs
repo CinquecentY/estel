@@ -74,14 +74,24 @@ async fn a_window_without_a_project_shows_the_title_bar_and_nothing_else(cx: &mu
 #[gpui_kit::test]
 async fn a_start_without_an_argument_is_slate_dark(cx: &mut TestAppContext) {
     let options = Options::parse([]);
-    open(cx, options.theme, WorkspaceSession::empty()).await;
+    open(
+        cx,
+        options.theme.unwrap_or_default(),
+        WorkspaceSession::empty(),
+    )
+    .await;
     assert_eq!(running_theme(cx), ThemeName::SlateDark);
 }
 
 #[gpui_kit::test]
 async fn a_theme_argument_chooses_the_theme(cx: &mut TestAppContext) {
     let options = Options::parse(["--theme=warm-light".to_owned()]);
-    open(cx, options.theme, WorkspaceSession::empty()).await;
+    open(
+        cx,
+        options.theme.unwrap_or_default(),
+        WorkspaceSession::empty(),
+    )
+    .await;
     assert_eq!(running_theme(cx), ThemeName::WarmLight);
 }
 

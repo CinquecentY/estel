@@ -345,7 +345,9 @@ async fn the_window_opens_where_it_was_and_keeps_its_place_and_the_other_keys_on
 }
 
 #[gpui_kit::test]
-async fn a_config_file_that_cannot_be_read_is_never_written_over(cx: &mut TestAppContext) {
+async fn a_config_file_that_cannot_be_read_is_kept_as_a_copy_before_a_new_one_is_written(
+    cx: &mut TestAppContext,
+) {
     cx.update(gpui_kit::init);
     let settings = tempfile::tempdir().expect("a temporary folder");
     let garbage = "window: [this is not, a window\n";
@@ -358,7 +360,15 @@ async fn a_config_file_that_cannot_be_read_is_never_written_over(cx: &mut TestAp
         .expect("the window opens");
     resize(cx, handle, 1300.0, 820.0);
     assert!(VisualTestContext::from_window(handle, cx).simulate_close());
-    assert_eq!(std::fs::read_to_string(&path).expect("the file"), garbage);
+    let copy = path.with_file_name(estel_io::config::DAMAGED_COPY);
+    assert_eq!(std::fs::read_to_string(&copy).expect("the copy"), garbage);
+    let Read::Readable(saved) = GlobalConfig::read(&path) else {
+        panic!("the new file reads");
+    };
+    assert_eq!(
+        saved.window.map(|w| (w.width, w.height)),
+        Some((1300.0, 820.0))
+    );
 }
 
 #[gpui_kit::test]
