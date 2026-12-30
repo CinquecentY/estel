@@ -144,17 +144,15 @@ mod tests {
     /// in each of the three themes.
     #[test]
     fn the_knob_is_white_on_and_off_in_every_theme() {
-        let white = gpui_kit::Rgba {
-            r: 1.0,
-            g: 1.0,
-            b: 1.0,
-            a: 1.0,
-        };
         for name in ThemeName::ALL {
             let theme = Theme::new(name);
             for (on, track) in [(false, Token::BorderStrong), (true, Token::AccentPrimary)] {
                 let (shown_track, knob) = switch_inks(on, &theme);
-                assert_eq!(knob, white, "{name:?} on={on}");
+                assert_eq!(
+                    (knob.r, knob.g, knob.b, knob.a),
+                    (1.0, 1.0, 1.0, 1.0),
+                    "{name:?} on={on}"
+                );
                 assert_eq!(shown_track, theme.color(track).rgba(), "{name:?} on={on}");
             }
         }
