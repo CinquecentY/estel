@@ -41,8 +41,17 @@ async fn the_bubble_shows_over_a_selection_until_something_takes_it_away(cx: &mu
     assert!(shows(cx, &win, "format-bubble"), "a new selection shows it");
     press(cx, &win, "escape escape");
     assert!(!shows(cx, &win, "format-bubble"));
+    // The same selection made again after `Esc` and a caret elsewhere.
     press(cx, &win, "ctrl-home shift-ctrl-right");
     let selected = selection(cx, &win);
+    press(cx, &win, "escape end");
+    press(cx, &win, "ctrl-home shift-ctrl-right");
+    assert_eq!(selection(cx, &win), selected);
+    assert!(shows(cx, &win, "format-bubble"), "the same selection again");
+    // The selection changed once and came back.
+    press(cx, &win, "escape shift-right shift-left");
+    assert_eq!(selection(cx, &win), selected);
+    assert!(shows(cx, &win, "format-bubble"), "changed and back");
     for surface in SURFACES {
         open_surface(cx, &win, surface);
         assert!(!page_focused(cx, &win), "{surface:?} takes the focus");
@@ -170,4 +179,142 @@ async fn other_scripts_and_emoji_keep_their_text_through_the_bubble(cx: &mut Tes
     assert!(text.contains(&format!("**{line}**")), "{text}");
     press(cx, &win, "ctrl-z");
     assert!(markdown(cx, &win, "s1").contains(line));
+}
+
+/// A key that takes the bubble away while the pointer rests on one of its
+/// buttons takes the button's tooltip with it.
+#[gpui_kit::test]
+async fn the_tooltip_goes_with_the_bubble(cx: &mut TestAppContext) {
+    let win = open(cx, Toolbar::Bubble, ONE_PANE).await;
+    let page = pages(cx, &win)[0].clone();
+    focus(cx, &win, &page);
+    press(cx, &win, "ctrl-home shift-end");
+    with(cx, &win, |window, cx| window.hover(("bubble", 0usize), cx));
+    cx.executor().advance_clock(Duration::from_millis(550));
+    assert!(shows(cx, &win, "tooltip-text"), "the tooltip shows");
+    press(cx, &win, "end");
+    assert!(!shows(cx, &win, "format-bubble"));
+    assert!(!shows(cx, &win, "tooltip-text"), "the tooltip went with it");
+}
+
+/// The tooltip of a bubble button lies on the side away from the selection:
+/// above the bubble when the bubble is above the selection, below it when
+/// the bubble is below; 4 px clear of the bubble's edge, never on the
+/// selected rows, for each of the three buttons.
+#[gpui_kit::test]
+async fn the_bubble_s_tooltip_keeps_off_the_selection(cx: &mut TestAppContext) {
+    let win = open(cx, Toolbar::Bubble, ONE_PANE).await;
+    let page = pages(cx, &win)[0].clone();
+    focus(cx, &win, &page);
+    let check = |cx: &mut TestAppContext, win: &Win, above: bool| {
+        let rows = selected_rows(cx, win, &page);
+        assert!(!rows.is_empty());
+        for index in 0..3usize {
+            with(cx, win, |window, cx| window.hover("status-bar", cx));
+            cx.executor().advance_clock(Duration::from_millis(600));
+            with(cx, win, |window, cx| window.hover(("bubble", index), cx));
+            cx.executor().advance_clock(Duration::from_millis(550));
+            let (bubble, tip) = with(cx, win, |window, _| {
+                (
+                    window.find("format-bubble").bounds(),
+                    window.find("tooltip").bounds(),
+                )
+            });
+            let gap = if above {
+                f32::from(bubble.top() - tip.bottom())
+            } else {
+                f32::from(tip.top() - bubble.bottom())
+            };
+            assert!(
+                (gap - 4.0).abs() < 0.5,
+                "button {index}, above={above}: {gap} px apart"
+            );
+            assert!(
+                !tip.intersects(&bubble),
+                "button {index}: the tooltip meets the bubble"
+            );
+            for row in &rows {
+                assert!(
+                    !tip.intersects(row),
+                    "button {index}: the tooltip lies on the selection"
+                );
+            }
+        }
+    };
+    // The first line has no room above: the bubble is under it.
+    press(cx, &win, "ctrl-home shift-end");
+    check(cx, &win, false);
+    press(cx, &win, "ctrl-end");
+    for _ in 0..4 {
+        press(cx, &win, "enter");
+    }
+    type_in(cx, &win, "Lower line.");
+    press(cx, &win, "shift-home");
+    check(cx, &win, true);
+}
+
+/// The selected stretches of `page`, in the window.
+fn selected_rows(
+    cx: &mut TestAppContext,
+    win: &Win,
+    page: &Entity<estel_ui::prose::view::ProseView>,
+) -> Vec<gpui_kit::Bounds<gpui_kit::Pixels>> {
+    use estel_ui::prose::frame::PaintItem;
+    let origin = with(cx, win, |window, _| {
+        window.find("prose-editor").bounds().origin
+    });
+    page.read_with(cx, |page, _| {
+        page.paint_items()
+            .iter()
+            .filter_map(|item| match item {
+                PaintItem::Fill {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                    ..
+                } => Some(gpui_kit::Bounds::from_corners(
+                    origin + gpui_kit::point(gpui_kit::px(*left), gpui_kit::px(*top)),
+                    origin + gpui_kit::point(gpui_kit::px(*right), gpui_kit::px(*bottom)),
+                )),
+                _ => None,
+            })
+            .collect()
+    })
+}
+
+/// An input method composing while the bubble shows: the bubble hides, the
+/// composition's own `Esc` is not taken by the bubble, and the text is what
+/// the composition gives.
+#[gpui_kit::test]
+async fn a_composition_hides_the_bubble_and_keeps_its_text(cx: &mut TestAppContext) {
+    use gpui_kit::ElementInputHandler;
+    use gpui_kit::test::TestInput;
+    let win = open(cx, Toolbar::Bubble, ONE_PANE).await;
+    let page = pages(cx, &win)[0].clone();
+    focus(cx, &win, &page);
+    press(cx, &win, "ctrl-home shift-ctrl-right");
+    assert!(shows(cx, &win, "format-bubble"));
+    let compose = |cx: &mut TestAppContext, win: &Win, text: &str, done: bool| {
+        let page = page.clone();
+        let text = text.to_owned();
+        with(cx, win, move |window, cx| {
+            let bounds = window.find("prose-editor").bounds();
+            let mut input = TestInput::new(ElementInputHandler::new(bounds, page), window);
+            let end = text.encode_utf16().count();
+            input.compose_text(None, &text, Some(end..end), cx);
+            if done {
+                input.unmark_text(cx);
+            }
+        });
+    };
+    compose(cx, &win, "\u{306b}", false);
+    assert!(!shows(cx, &win, "format-bubble"), "composing hides it");
+    // The composition's `Esc` goes to the page as before: no bubble comes
+    // back, and the composed text stays.
+    press(cx, &win, "escape");
+    assert!(!shows(cx, &win, "format-bubble"));
+    compose(cx, &win, "\u{306b}\u{307b}", true);
+    let text = markdown(cx, &win, "s1");
+    assert!(text.contains("\u{306b}\u{307b} one two."), "{text}");
 }

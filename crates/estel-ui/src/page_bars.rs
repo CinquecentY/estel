@@ -83,7 +83,8 @@ pub struct Button {
     pub key: Option<Shortcut>,
 }
 
-/// The buttons, left to right, in their groups.
+/// The buttons, left to right, in their groups. The lists and the scene
+/// break are the block menu's own rows.
 pub const BUTTONS: [Button; 6] = [
     Button {
         left: 131.0,
@@ -108,23 +109,23 @@ pub const BUTTONS: [Button; 6] = [
     },
     Button {
         left: 232.0,
-        command: Command::BulletList,
-        icon: "list-bullets",
-        name: shown::BULLET_LIST,
+        command: tools::BLOCKS[4].command,
+        icon: tools::BLOCKS[4].icon,
+        name: tools::BLOCKS[4].name,
         key: None,
     },
     Button {
         left: 261.0,
-        command: Command::NumberedList,
-        icon: "list-numbers",
-        name: shown::NUMBERED_LIST,
+        command: tools::BLOCKS[5].command,
+        icon: tools::BLOCKS[5].icon,
+        name: tools::BLOCKS[5].name,
         key: None,
     },
     Button {
         left: 304.0,
-        command: Command::SceneBreak,
-        icon: "asterisk",
-        name: shown::SCENE_BREAK,
+        command: tools::BLOCKS[6].command,
+        icon: tools::BLOCKS[6].icon,
+        name: tools::BLOCKS[6].name,
         key: None,
     },
 ];
@@ -138,15 +139,12 @@ pub const STYLES: [Style; 5] = [
     Style::Quote,
 ];
 
-/// The name a style shows by.
+/// The name a style shows by: a block's name, as the block menu shows it.
 pub fn style_name(style: Style) -> &'static str {
-    match style {
-        Style::Body => shown::BODY,
-        Style::Heading(1) => shown::HEADING_1,
-        Style::Heading(2) => shown::HEADING_2,
-        Style::Heading(_) => shown::HEADING_3,
-        Style::Quote => shown::QUOTE,
-    }
+    tools::BLOCKS
+        .iter()
+        .find(|block| block.command == Command::Style(style))
+        .map_or(shown::BODY, |block| block.name)
 }
 
 /// How many of the path's parts, counted from the left, give way to an

@@ -70,8 +70,10 @@ impl ProseView {
     }
 
     /// The caret or the selection ended or moved: what typing may still join
-    /// is over, and a format toggled for the next letter is dropped.
+    /// is over, a format toggled for the next letter is dropped, and the
+    /// bubble `Esc` hid may come back.
     pub(super) fn caret_moved(&mut self, cx: &mut Context<Self>) {
+        self.forget_dismissal_if_moved();
         self.caret.pending = None;
         self.dash = None;
         self.session.update(cx, |session, _| session.close_group());

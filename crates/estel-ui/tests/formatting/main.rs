@@ -232,7 +232,6 @@ async fn each_choice_shows_its_own_tools_on_every_page(cx: &mut TestAppContext) 
             let all = pages(cx, &win);
             assert_eq!(all.len(), 2, "two panes");
             for page in &all {
-                assert_eq!(page.read_with(cx, |page, _| page.toolbar()), mode);
                 focus(cx, &win, page);
                 press(cx, &win, "ctrl-home shift-end");
                 assert_eq!(shows(cx, &win, "format-bubble"), tools, "{mode:?}");
@@ -243,13 +242,6 @@ async fn each_choice_shows_its_own_tools_on_every_page(cx: &mut TestAppContext) 
                 press(cx, &win, "a");
                 assert!(!shows(cx, &win, "format-plus"), "{mode:?}: a written line");
             }
-            win.view.read_with(cx, |main, cx| {
-                assert!(
-                    main.panes
-                        .views()
-                        .all(|(_, page)| page.read(cx).toolbar() == mode)
-                );
-            });
         }
     }
 }

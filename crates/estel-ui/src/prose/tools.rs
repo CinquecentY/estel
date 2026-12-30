@@ -35,6 +35,9 @@ pub struct PageTools {
     dismissed: Option<Selection<Place>>,
     /// Whether the last frame showed the bubble.
     shown: bool,
+    /// The pointer rests on a button of the bubble, so the tooltip that
+    /// shows is the bubble's.
+    tip: bool,
     /// The block menu of this page's `+`, with the window's watch of it
     /// for its close. A menu another one replaced is gone without a close.
     menu: Option<(WeakEntity<MenuView>, Subscription)>,
@@ -47,10 +50,6 @@ impl ProseView {
     pub fn set_toolbar(&mut self, mode: Toolbar, tooltips: Entity<TooltipOverlay>) {
         self.tools.mode = mode;
         self.tools.tooltips = Some(tooltips);
-    }
-
-    pub fn toolbar(&self) -> Toolbar {
-        self.tools.mode
     }
 
     /// The block menu of this page's `+` opened, with the window's watch of
@@ -66,6 +65,15 @@ impl ProseView {
             .is_some_and(|(menu, _)| menu.upgrade().is_some())
     }
 
+    /// The bubble comes back at the next change of the selection: once the
+    /// selection differs from the one `Esc` hid it for, that one is
+    /// forgotten.
+    pub(super) fn forget_dismissal_if_moved(&mut self) {
+        if self.tools.dismissed != self.caret.selection {
+            self.tools.dismissed = None;
+        }
+    }
+
     /// `Esc` while the bubble shows hides it and keeps the selection.
     pub(super) fn dismiss_bubble(&mut self) -> bool {
         if !self.tools.shown {
@@ -76,22 +84,49 @@ impl ProseView {
         true
     }
 
-    /// The bubble and the `+`, as the frame just made places them.
+    /// The bubble and the `+`, as the frame just made places them. A
+    /// tooltip of the bubble goes when the bubble goes.
     pub(super) fn tool_elements(
         &mut self,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let tools = rules::tools(self.tools.mode);
         let mut elements = Vec::new();
+        let was_shown = self.tools.shown;
         self.tools.shown = false;
-        if !tools.bubble && !tools.plus {
-            return elements;
+        if rules::tools(self.tools.mode).bubble {
+            self.forget_dismissal_if_moved();
+            if let Some(selection) = self.caret.selection {
+                let focused = self.focus_handle().is_focused(window);
+                if selection.is_empty() {
+                    let open = self.block_menu_open();
+                    if let Some((top, height)) = self.empty_line(&selection.head, cx)
+                        && rules::plus_shows(focused, true, open)
+                    {
+                        elements.push(self.plus(top, height, open, cx));
+                    }
+                } else if let Some(bubble) = self.bubble_if_shown(selection, focused, cx) {
+                    self.tools.shown = true;
+                    elements.push(bubble);
+                }
+            }
         }
-        let focused = self.focus_handle().is_focused(window);
-        let Some(selection) = self.caret.selection else {
-            return elements;
-        };
+        if was_shown && !self.tools.shown && self.tools.tip {
+            self.tools.tip = false;
+            if let Some(layer) = &self.tools.tooltips {
+                tooltip::dismiss(layer, cx);
+            }
+        }
+        elements
+    }
+
+    /// The bubble over the non-empty `selection`, when its facts allow it.
+    fn bubble_if_shown(
+        &self,
+        selection: Selection<Place>,
+        focused: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let fills: Vec<Fill> = self
             .paint_items()
             .iter()
@@ -107,32 +142,19 @@ impl ProseView {
             })
             .collect();
         let facts = BubbleFacts {
-            mode: self.tools.mode,
             focused,
-            selection_empty: selection.is_empty(),
+            selection_empty: false,
             one_scene: selection.anchor.doc == selection.head.doc,
             in_marker_source: self.editing(cx).is_some(),
             dragging: self.caret.dragging,
             dismissed: self.tools.dismissed == Some(selection),
             drawn: !fills.is_empty(),
         };
-        if rules::bubble_shows(&facts)
-            && let Some(at) = rules::bubble_place(&fills, self.pane)
-        {
-            self.tools.shown = true;
-            elements.push(self.bubble(at, cx));
+        if !rules::bubble_shows(&facts) {
+            return None;
         }
-        let line = selection
-            .is_empty()
-            .then(|| self.empty_line(&selection.head, cx))
-            .flatten();
-        let open = self.block_menu_open();
-        if let Some((top, height)) = line
-            && rules::plus_shows(self.tools.mode, focused, true, open)
-        {
-            elements.push(self.plus(top, height, open, cx));
-        }
-        elements
+        let (x, y, above) = rules::bubble_place(&fills, self.pane)?;
+        Some(self.bubble((x, y), above, cx))
     }
 
     /// The top and height of the line box of `head` when it is an empty
@@ -160,11 +182,18 @@ impl ProseView {
             .map_or((0.0, 0.0), |(left, top, _, _)| (left, top))
     }
 
-    fn bubble(&self, (x, y): (f32, f32), cx: &mut Context<Self>) -> AnyElement {
+    /// The bubble at `(x, y)`; its tooltips go on the side away from the
+    /// selection, which is under the bubble when it stands `above`.
+    fn bubble(&self, (x, y): (f32, f32), above: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.global::<ActiveTheme>().0;
         let colour = |token| theme.color(token).rgba();
         let state = self.format_state(cx);
         let (left, top) = self.window_origin();
+        let side = if above {
+            Placement::Top
+        } else {
+            Placement::Bottom
+        };
         let mut bubble = div()
             .id("format-bubble")
             .role(Role::Toolbar)
@@ -197,7 +226,7 @@ impl ProseView {
                 index,
                 button,
                 state.pressed(button.command),
-                spot,
+                (spot, side),
                 cx,
             ));
         }
@@ -209,7 +238,7 @@ impl ProseView {
         index: usize,
         button: &Button,
         pressed: bool,
-        spot: gpui_kit::Bounds<gpui_kit::Pixels>,
+        (spot, side): (gpui_kit::Bounds<gpui_kit::Pixels>, Placement),
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.global::<ActiveTheme>().0;
@@ -255,7 +284,8 @@ impl ProseView {
                 }
             })
             .on_click(cx.listener(move |this, _, _, cx| this.run_command(command, cx)))
-            .on_hover(move |hovered, window, cx| {
+            .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+                this.tools.tip = *hovered;
                 let Some(layer) = &layer else { return };
                 if *hovered {
                     let text = match key {
@@ -268,15 +298,15 @@ impl ProseView {
                         layer,
                         text,
                         spot,
-                        Placement::Top,
-                        rules::BUBBLE_TOOLTIP_GAP,
+                        side,
+                        rules::BUBBLE_TOOLTIP_FROM_BUTTON,
                         window,
                         cx,
                     );
                 } else {
                     tooltip::leave(layer, window, cx);
                 }
-            })
+            }))
             .test_support()
             .into_any_element()
     }

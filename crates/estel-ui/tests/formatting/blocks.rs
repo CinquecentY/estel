@@ -170,3 +170,37 @@ async fn the_block_menu_keeps_the_text_under_tab_the_palette_and_other_keys(
     assert!(page_focused(cx, &win));
     assert_eq!((markdown(cx, &win, "s1"), selection(cx, &win)), before);
 }
+
+/// The block menu open while its tab closes or while the window closes:
+/// nothing in the document changes, nothing panics, and the `+` is not left
+/// looking open.
+#[gpui_kit::test]
+async fn the_block_menu_goes_with_its_tab_and_its_window(cx: &mut TestAppContext) {
+    let win = on_empty_line(cx).await;
+    let before = markdown(cx, &win, "s1");
+    click(cx, &win, "format-plus");
+    let page = pages(cx, &win)[0].clone();
+    with(cx, &win, |window, cx| {
+        win.view
+            .update(cx, |main, cx| main.close_tab(0, 0, window, cx))
+    });
+    settle(cx, &win);
+    assert!(
+        win.view
+            .read_with(cx, |main, _| main.overlays.menu.is_none())
+    );
+    assert!(!shows(cx, &win, "format-plus"));
+    let text = win.view.read_with(cx, |main, cx| {
+        let session = main.session().read(cx);
+        let doc = session.docs_of(&estel_workspace::outline::Scope::Scene("s1".into()))[0];
+        session.store().get(doc).unwrap().doc.to_markdown().unwrap()
+    });
+    assert_eq!(text, before, "the document is as it was");
+    drop(page);
+
+    // The window closes with the menu open: it saves and goes.
+    let win = on_empty_line(cx).await;
+    click(cx, &win, "format-plus");
+    assert!(VisualTestContext::from_window(win.handle, cx).simulate_close());
+    cx.run_until_parked();
+}

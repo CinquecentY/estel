@@ -14,10 +14,8 @@ use crate::shown_text as shown;
 pub struct Tools {
     /// The 30 px bar under the breadcrumb.
     pub bar: bool,
-    /// The bubble over a selection.
+    /// The bubble over a selection and the `+` at the left of an empty line.
     pub bubble: bool,
-    /// The `+` at the left of an empty line.
-    pub plus: bool,
 }
 
 /// What each choice of the setting shows.
@@ -25,7 +23,6 @@ pub fn tools(mode: Toolbar) -> Tools {
     Tools {
         bar: mode == Toolbar::Bar,
         bubble: mode == Toolbar::Bubble,
-        plus: mode == Toolbar::Bubble,
     }
 }
 
@@ -40,10 +37,9 @@ pub fn page_top(mode: Toolbar) -> f32 {
     crate::panes::STRIP + super::BREADCRUMB + bar
 }
 
-/// What decides whether the bubble shows over a page.
+/// What decides whether the bubble shows over a page that offers it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BubbleFacts {
-    pub mode: Toolbar,
     /// The page has the keyboard focus. Everything that floats over the
     /// window takes it, except a toast.
     pub focused: bool,
@@ -62,8 +58,7 @@ pub struct BubbleFacts {
 
 /// Whether the bubble shows.
 pub fn bubble_shows(facts: &BubbleFacts) -> bool {
-    tools(facts.mode).bubble
-        && facts.focused
+    facts.focused
         && !facts.selection_empty
         && facts.one_scene
         && !facts.in_marker_source
@@ -72,10 +67,11 @@ pub fn bubble_shows(facts: &BubbleFacts) -> bool {
         && facts.drawn
 }
 
-/// Whether the `+` shows: in Bubble mode, on the empty line that holds the
-/// caret, in the page that has the focus, or while its menu is open.
-pub fn plus_shows(mode: Toolbar, focused: bool, on_empty_line: bool, menu_open: bool) -> bool {
-    tools(mode).plus && on_empty_line && (focused || menu_open)
+/// Whether the `+` shows on a page that offers it: on the empty line that
+/// holds the caret, in the page that has the focus, or while its menu is
+/// open.
+pub fn plus_shows(focused: bool, on_empty_line: bool, menu_open: bool) -> bool {
+    on_empty_line && (focused || menu_open)
 }
 
 /// One block of the block menu: what it runs, its name, its icon and the
@@ -146,8 +142,11 @@ pub const BUBBLE_BORDER: f32 = 1.0;
 pub const BUBBLE_RADIUS: f32 = 8.0;
 pub const BUBBLE_BUTTON_RADIUS: f32 = 4.0;
 pub const BUBBLE_OFFSET: f32 = 8.0;
-/// How far a bubble button's tooltip stands above it, as the bar's does.
+/// The room between the bubble's outer edge and a button's tooltip.
 pub const BUBBLE_TOOLTIP_GAP: f32 = 4.0;
+/// How far a button's tooltip stands from the button: the bubble's padding
+/// and border lie between them before the gap.
+pub const BUBBLE_TOOLTIP_FROM_BUTTON: f32 = BUBBLE_TOOLTIP_GAP + BUBBLE_PADDING + BUBBLE_BORDER;
 
 /// The bubble's outer size.
 pub const fn bubble_size() -> (f32, f32) {
@@ -179,24 +178,22 @@ pub type Fill = (f32, f32, f32, f32);
 /// of the selection on a page `page` wide and high: centred over the
 /// topmost row of the selection, its bottom edge 8 px above it; below the
 /// lowest row when there is no room above; kept inside the page sideways.
-/// None when nothing of the selection is drawn.
-pub fn bubble_place(fills: &[Fill], page: (f32, f32)) -> Option<(f32, f32)> {
+/// The third value says whether it is above. None when nothing of the
+/// selection is drawn.
+pub fn bubble_place(fills: &[Fill], page: (f32, f32)) -> Option<(f32, f32, bool)> {
     let top = fills.iter().map(|fill| fill.1).reduce(f32::min)?;
     let bottom = fills.iter().map(|fill| fill.3).reduce(f32::max)?;
     let first: Vec<&Fill> = fills.iter().filter(|fill| fill.1 <= top).collect();
     let left = first.iter().map(|fill| fill.0).reduce(f32::min)?;
     let right = first.iter().map(|fill| fill.2).reduce(f32::max)?;
     let (width, height) = bubble_size();
-    let above = top - BUBBLE_OFFSET - height;
-    let y = if above >= 0.0 {
-        above
-    } else {
-        bottom + BUBBLE_OFFSET
-    };
+    let over = top - BUBBLE_OFFSET - height;
+    let above = over >= 0.0;
+    let y = if above { over } else { bottom + BUBBLE_OFFSET };
     let x = ((left + right) / 2.0 - width / 2.0)
         .min(page.0 - width)
         .max(0.0);
-    Some((x, y))
+    Some((x, y, above))
 }
 
 /// Where the `+` of an empty line goes, from the page's left and top edges:
@@ -231,23 +228,18 @@ mod tests {
     fn each_choice_shows_its_own_tools_and_gives_the_bar_room_back() {
         let bars = super::super::BREADCRUMB + crate::panes::STRIP;
         let table = [
-            (
-                Toolbar::Bar,
-                (true, false, false),
-                bars + super::super::FORMAT_BAR,
-            ),
-            (Toolbar::Bubble, (false, true, true), bars),
-            (Toolbar::Off, (false, false, false), bars),
+            (Toolbar::Bar, (true, false), bars + super::super::FORMAT_BAR),
+            (Toolbar::Bubble, (false, true), bars),
+            (Toolbar::Off, (false, false), bars),
         ];
-        for (mode, (bar, bubble, plus), top) in table {
-            assert_eq!(tools(mode), Tools { bar, bubble, plus }, "{mode:?}");
+        for (mode, (bar, bubble), top) in table {
+            assert_eq!(tools(mode), Tools { bar, bubble }, "{mode:?}");
             assert_eq!(page_top(mode), top, "{mode:?}");
         }
     }
 
     fn showing() -> BubbleFacts {
         BubbleFacts {
-            mode: Toolbar::Bubble,
             focused: true,
             selection_empty: false,
             one_scene: true,
@@ -264,9 +256,7 @@ mod tests {
     #[test]
     fn the_bubble_shows_only_when_every_fact_allows_it() {
         assert!(bubble_shows(&showing()));
-        let off: [Hides; 9] = [
-            ("bar", |f| f.mode = Toolbar::Bar),
-            ("off", |f| f.mode = Toolbar::Off),
+        let off: [Hides; 7] = [
             ("not focused", |f| f.focused = false),
             ("empty", |f| f.selection_empty = true),
             ("two scenes", |f| f.one_scene = false),
@@ -283,18 +273,15 @@ mod tests {
     }
 
     #[test]
-    fn the_plus_shows_on_the_caret_line_of_the_focused_page_in_bubble_mode_only() {
-        for mode in Toolbar::ALL {
-            for focused in [false, true] {
-                for empty in [false, true] {
-                    for open in [false, true] {
-                        let expected = mode == Toolbar::Bubble && empty && (focused || open);
-                        assert_eq!(
-                            plus_shows(mode, focused, empty, open),
-                            expected,
-                            "{mode:?} focused={focused} empty={empty} open={open}"
-                        );
-                    }
+    fn the_plus_shows_on_the_caret_line_of_the_focused_page_or_while_its_menu_is_open() {
+        for focused in [false, true] {
+            for empty in [false, true] {
+                for open in [false, true] {
+                    assert_eq!(
+                        plus_shows(focused, empty, open),
+                        empty && (focused || open),
+                        "focused={focused} empty={empty} open={open}"
+                    );
                 }
             }
         }
@@ -308,7 +295,7 @@ mod tests {
         // One row: centred, 8 px above.
         assert_eq!(
             bubble_place(&[(300.0, 200.0, 500.0, 228.0)], page),
-            Some((400.0 - width / 2.0, 200.0 - 8.0 - height))
+            Some((400.0 - width / 2.0, 200.0 - 8.0 - height, true))
         );
         // Two rows: the first decides.
         assert_eq!(
@@ -316,7 +303,7 @@ mod tests {
                 &[(300.0, 200.0, 700.0, 228.0), (100.0, 228.0, 200.0, 256.0)],
                 page
             ),
-            Some((500.0 - width / 2.0, 200.0 - 8.0 - height))
+            Some((500.0 - width / 2.0, 200.0 - 8.0 - height, true))
         );
         // No room above: under the lowest row.
         assert_eq!(
@@ -324,16 +311,16 @@ mod tests {
                 &[(300.0, 10.0, 500.0, 38.0), (100.0, 38.0, 200.0, 66.0)],
                 page
             ),
-            Some((400.0 - width / 2.0, 66.0 + 8.0))
+            Some((400.0 - width / 2.0, 66.0 + 8.0, false))
         );
         // Kept inside the page sideways.
         assert_eq!(
             bubble_place(&[(0.0, 200.0, 20.0, 228.0)], page),
-            Some((0.0, 200.0 - 8.0 - height))
+            Some((0.0, 200.0 - 8.0 - height, true))
         );
         assert_eq!(
             bubble_place(&[(790.0, 200.0, 800.0, 228.0)], page),
-            Some((800.0 - width, 200.0 - 8.0 - height))
+            Some((800.0 - width, 200.0 - 8.0 - height, true))
         );
         assert_eq!(bubble_place(&[], page), None);
     }
@@ -344,8 +331,31 @@ mod tests {
         assert_eq!(plus_place(20.0, 300.0, 28.0), (0.0, 302.0));
     }
 
+    /// Every action a block of text can be made by: the paragraph styles
+    /// but body text, the two lists and the scene break.
+    fn block_actions() -> Vec<Box<dyn gpui_kit::Action>> {
+        use crate::actions::*;
+        use estel_core::edit::Style;
+        let mut actions: Vec<Box<dyn gpui_kit::Action>> = (1..=6)
+            .map(|level| {
+                Box::new(SetBlockStyle(Style::Heading(level))) as Box<dyn gpui_kit::Action>
+            })
+            .collect();
+        actions.push(Box::new(SetBlockStyle(Style::Quote)));
+        actions.push(Box::new(ToggleBulletList));
+        actions.push(Box::new(ToggleNumberedList));
+        actions.push(Box::new(InsertSceneBreak));
+        actions
+    }
+
+    /// The block menu, the palette and the bar offer the same blocks: each
+    /// block has one palette command that runs its action, named after it
+    /// and acting where the block can be made; each palette command that
+    /// makes a block is in the menu; the bar's style list holds body text and
+    /// exactly the menu's styles; the bar's buttons for a block show the
+    /// block's name and icon.
     #[test]
-    fn every_block_has_a_palette_command_that_runs_it_and_the_styles_match_the_bar() {
+    fn the_block_menu_the_palette_and_the_bar_offer_the_same_blocks() {
         let names: Vec<&str> = BLOCKS.iter().map(|block| block.name).collect();
         assert_eq!(
             names,
@@ -361,21 +371,34 @@ mod tests {
         );
         let hints: Vec<&str> = BLOCKS.iter().map(|block| block.hint).collect();
         assert_eq!(hints, ["#", "##", "###", ">", "-", "1.", "---"]);
+        let commands = &crate::commands::COMMANDS;
+        let runs = |command: &crate::commands::Command, action: &dyn gpui_kit::Action| {
+            command.action().is_some_and(|own| own.partial_eq(action))
+        };
+        // Menu to palette.
         for block in &BLOCKS {
             let action = action_of(block.command);
-            let command = crate::commands::COMMANDS
+            let found: Vec<_> = commands
                 .iter()
-                .find(|command| {
-                    command
-                        .action()
-                        .is_some_and(|own| own.partial_eq(action.as_ref()))
-                })
-                .unwrap_or_else(|| panic!("{} has a palette command", block.name));
-            assert!(command.when.on_page(), "{} acts on the page", command.id);
-            if let Command::Style(style) = block.command {
-                assert!(super::super::STYLES.contains(&style), "{}", block.name);
-                assert_eq!(super::super::style_name(style), block.name);
-            }
+                .filter(|command| runs(command, action.as_ref()))
+                .collect();
+            assert_eq!(found.len(), 1, "{} has one palette command", block.name);
+            let command = found[0];
+            assert!(
+                command.name.ends_with(block.name),
+                "{} is named after {}",
+                command.name,
+                block.name
+            );
+            let when = match block.command {
+                Command::Style(style) => crate::commands::When::NotStyle(style),
+                _ => crate::commands::When::Page,
+            };
+            assert_eq!(
+                command.when, when,
+                "{} acts where the block can be made",
+                command.id
+            );
             assert!(
                 estel_assets::icons::ICONS
                     .iter()
@@ -384,6 +407,47 @@ mod tests {
                 block.icon
             );
         }
+        // Palette to menu.
+        for action in block_actions() {
+            let in_palette = commands
+                .iter()
+                .any(|command| runs(command, action.as_ref()));
+            let in_menu = BLOCKS
+                .iter()
+                .any(|block| action_of(block.command).partial_eq(action.as_ref()));
+            assert_eq!(
+                in_palette,
+                in_menu,
+                "{} in the palette and the menu",
+                action.name()
+            );
+        }
+        // The bar's style list: body text and the menu's styles.
+        let mut menu_styles: Vec<estel_core::edit::Style> = vec![estel_core::edit::Style::Body];
+        menu_styles.extend(BLOCKS.iter().filter_map(|block| match block.command {
+            Command::Style(style) => Some(style),
+            _ => None,
+        }));
+        assert_eq!(super::super::STYLES.to_vec(), menu_styles);
+        for block in &BLOCKS {
+            if let Command::Style(style) = block.command {
+                assert_eq!(super::super::style_name(style), block.name);
+            }
+        }
+        // The bar's buttons that make a block.
+        for button in &super::super::BUTTONS {
+            if let Some(block) = BLOCKS.iter().find(|block| block.command == button.command) {
+                assert_eq!((button.name, button.icon), (block.name, block.icon));
+            }
+        }
+        assert_eq!(
+            super::super::BUTTONS
+                .iter()
+                .filter(|button| BLOCKS.iter().any(|block| block.command == button.command))
+                .count(),
+            3,
+            "the lists and the scene break have bar buttons"
+        );
     }
 
     #[test]
