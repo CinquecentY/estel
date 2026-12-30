@@ -84,7 +84,7 @@ impl MainWindow {
                 .justify_between()
                 .gap(px(16.0))
                 .py(px(8.0))
-                .border_t_1()
+                .border_b_1()
                 .border_color(ink.of(Token::BorderSubtle))
                 .child(
                     div()

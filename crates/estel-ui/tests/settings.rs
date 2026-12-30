@@ -802,3 +802,33 @@ async fn a_long_story_title_is_cut_short_in_the_switch(cx: &mut TestAppContext) 
     let (_, _, width, _) = bounds_of(cx, &short, "settings-story-title");
     assert!(width < estel_ui::settings_window::form::TITLE_MAX);
 }
+
+/// `Tab` stays inside Settings; a press outside the font list closes it.
+#[gpui_kit::test]
+async fn tab_stays_inside_settings_and_a_press_outside_closes_the_font_list(
+    cx: &mut TestAppContext,
+) {
+    let win = open(cx, "", None).await;
+    press(cx, &win, "ctrl-,");
+    for _ in 0..30 {
+        press(cx, &win, "tab");
+        let inside = cx
+            .update_window(win.handle, |_, window, cx| {
+                let main = win.view.read(cx);
+                let panel = main.settings_panel().unwrap();
+                panel.focused_stop(window).is_some()
+                    || panel.host.contains_focused(window, cx)
+                    || panel
+                        .fields
+                        .iter()
+                        .any(|(_, field)| gpui_kit::Focusable::focus_handle(field, cx).is_focused(window))
+            })
+            .unwrap();
+        assert!(inside, "the focus stays in Settings");
+    }
+    click(cx, &win, "settings-font");
+    assert!(shows(cx, &win, "settings-font-list"));
+    click(cx, &win, "settings-heading");
+    assert!(!shows(cx, &win, "settings-font-list"));
+    assert!(is_open(cx, &win));
+}
