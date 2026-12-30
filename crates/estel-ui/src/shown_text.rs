@@ -463,8 +463,8 @@ pub fn couldnt_save_titles(titles: &[String]) -> String {
 /// title when the writer gave it one, otherwise its kind.
 pub fn couldnt_create(kind: estel_io::creation::Kind, title: Option<&str>) -> String {
     use estel_io::creation::Kind;
-    match title.map(str::trim).filter(|title| !title.is_empty()) {
-        Some(title) => COULDNT_CREATE_TITLED.replace("{title}", title),
+    match title.and_then(estel_io::creation::settled_name) {
+        Some(title) => COULDNT_CREATE_TITLED.replace("{title}", &title),
         None => match kind {
             Kind::Scene => COULDNT_CREATE_SCENE,
             Kind::Chapter => COULDNT_CREATE_CHAPTER,
@@ -572,6 +572,11 @@ mod tests {
         for kind in [Kind::Scene, Kind::Chapter, Kind::Arc] {
             assert_eq!(
                 couldnt_create(kind, Some(" The Lantern ")),
+                format!("Couldn’t create “The Lantern”. {check}")
+            );
+            // Named as the title would be stored: one line, trimmed.
+            assert_eq!(
+                couldnt_create(kind, Some("  The\nLantern \r\n")),
                 format!("Couldn’t create “The Lantern”. {check}")
             );
         }
