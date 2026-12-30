@@ -142,19 +142,6 @@ pub fn menu_keys(id: &str, shown: &Shown, ink: Token, theme: &Theme) -> impl Int
     group
 }
 
-/// The text of a menu's shortcut, its symbols left out: what a menu row on
-/// Windows and Linux reads.
-pub fn menu_text(shown: &Shown) -> String {
-    shown
-        .menu
-        .iter()
-        .filter_map(|piece| match piece {
-            MenuPiece::Text(text) => Some(text.as_str()),
-            MenuPiece::Icon(_) => None,
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::{ARROW_INK, CAP_EDGE, CAP_FILL, CAP_LABEL};
