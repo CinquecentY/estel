@@ -212,7 +212,7 @@ impl MainWindow {
         // Peek draws its own strip where the bar stands.
         let bar = (tools::tools(self.settings.toolbar).bar && !self.peek_shows(pane))
             .then(|| self.format_bar(pane, rect, view, cx));
-        let find = self.find_strip(pane, rect, window, cx);
+        let find = self.find_strip(pane, rect.width, window, cx);
         div()
             .flex()
             .flex_col()

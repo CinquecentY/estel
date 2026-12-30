@@ -42,7 +42,7 @@ const SEGMENT_PADDING_X: f32 = 10.0;
 const SEGMENT_RADIUS: f32 = 3.0;
 /// The segments stand 2 px apart in their frame, closer than a ring
 /// outside reaches, so a focused one takes its ring inside its own edge.
-pub const SEGMENT_RING: ring::Reach = ring::Reach::Inside;
+const SEGMENT_RING: ring::Reach = ring::Reach::Inside;
 const SEGMENT_TEXT: f32 = 12.0;
 /// The longest story title the switch shows before it ends in an ellipsis.
 pub const TITLE_MAX: f32 = 200.0;
@@ -350,13 +350,10 @@ impl MainWindow {
         if let Some(focus) = focus.as_ref() {
             control = control.track_focus(focus);
         }
-        control.children((focused && self.keyboard_ring).then(|| {
-            let accent = ink.0.color(Token::AccentPrimary).rgba();
-            match reach {
-                ring::Reach::Outside => ring::outside(accent, radius),
-                ring::Reach::Inside => ring::inside(accent, radius),
-            }
-        }))
+        control.children(
+            (focused && self.keyboard_ring)
+                .then(|| ring::found_at(reach, ink.0.color(Token::AccentPrimary).rgba(), radius)),
+        )
     }
 
     /// One segment of a segmented control, the scope switch's or a

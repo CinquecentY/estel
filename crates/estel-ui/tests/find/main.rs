@@ -12,8 +12,10 @@ use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext, VisualTestContext, px, size};
 
 mod closing;
+mod escape;
 mod rows;
 mod strip;
+mod tooltips;
 
 const MANIFEST: &str = "title: Finding
 manuscript:
@@ -31,9 +33,11 @@ manuscript:
 pub const MANUSCRIPT_THEN_SCENE: &str = r#"{ "panes": [ { "tabs": [ {"kind":"manuscript"},
     {"kind":"scene","id":"s2"} ], "active": 0 } ], "active_pane": 0 }"#;
 
-/// The first scene in the first pane, the Full Manuscript in the second.
-pub const TWO_PANES: &str = r#"{ "panes": [ { "tabs": [ {"kind":"scene","id":"s1"} ] },
-    { "tabs": [ {"kind":"manuscript"} ] } ], "active_pane": 0 }"#;
+/// The first scene and the third in the first pane, the Full Manuscript
+/// and the second scene in the second.
+pub const TWO_PANES: &str = r#"{ "panes": [ { "tabs": [ {"kind":"scene","id":"s1"},
+    {"kind":"scene","id":"s3"} ], "active": 0 }, { "tabs": [ {"kind":"manuscript"},
+    {"kind":"scene","id":"s2"} ], "active": 0 } ], "active_pane": 0 }"#;
 
 pub struct Win {
     _folder: tempfile::TempDir,
@@ -50,30 +54,44 @@ fn write(root: &std::path::Path, path: &str, text: &str) {
 
 /// A story of three scenes in one chapter with `tabs` as its saved tabs.
 pub async fn open(cx: &mut TestAppContext, tabs: &str) -> Win {
+    open_with(cx, tabs, "bar").await
+}
+
+/// The three scenes of the story as [`open`] writes them.
+pub const SCENES: [&str; 3] = [
+    "---\nid: s1\n---\n\nAlpha and the harbour.\n\nShe said “alpha” twice.\n",
+    "---\nid: s2\n---\n\nBeta saw alphabet soup. [TODO: alpha here]\n",
+    "---\nid: s3\n---\n\nGamma ALPHA.\n",
+];
+
+/// [`open`] with the formatting tools as `toolbar` says.
+pub async fn open_with(cx: &mut TestAppContext, tabs: &str, toolbar: &str) -> Win {
+    open_scenes(cx, tabs, toolbar, SCENES).await
+}
+
+/// [`open_with`] with `scenes` as the files of the three scenes.
+pub async fn open_scenes(
+    cx: &mut TestAppContext,
+    tabs: &str,
+    toolbar: &str,
+    scenes: [&str; 3],
+) -> Win {
     let folder = tempfile::tempdir().unwrap();
     let root = folder.path();
     write(root, ".story/manifest.yaml", MANIFEST);
     write(root, ".story/workspace.json", tabs);
-    write(
-        root,
-        "manuscript/One/a.md",
-        "---\nid: s1\n---\n\nAlpha and the harbour.\n\nShe said “alpha” twice.\n",
-    );
-    write(
-        root,
-        "manuscript/One/b.md",
-        "---\nid: s2\n---\n\nBeta saw alphabet soup. [TODO: alpha here]\n",
-    );
-    write(
-        root,
-        "manuscript/One/c.md",
-        "---\nid: s3\n---\n\nGamma ALPHA.\n",
-    );
+    for (name, text) in ["a.md", "b.md", "c.md"].into_iter().zip(scenes) {
+        write(root, &format!("manuscript/One/{name}"), text);
+    }
     cx.update(gpui_kit::init);
     cx.update(estel_ui::prepare_app);
     let settings = tempfile::tempdir().unwrap();
     let path = settings.path().join("config.yaml");
-    std::fs::write(&path, "settings:\n  formatting_toolbar: bar\n").unwrap();
+    std::fs::write(
+        &path,
+        format!("settings:\n  formatting_toolbar: {toolbar}\n"),
+    )
+    .unwrap();
     let (session, _) = WorkspaceSession::open_project(root).expect("a project");
     let (handle, view) = cx
         .update(|cx| open_main_window_with_settings(cx, session, ConfigFile::read(path)))
@@ -315,16 +333,28 @@ async fn the_marks_and_the_count_always_equal_a_fresh_search(cx: &mut TestAppCon
         let total = count.and_then(|count| count.split('/').nth(1).map(str::to_owned));
         assert_eq!(total, Some(fresh.len().to_string()), "{name}");
     }
-    // Another tab: the strip stays and the scene's page is searched.
-    press(cx, &win, "ctrl-pagedown");
-    settle(cx, &win);
-    assert!(shows(cx, &win, "find-strip"), "the strip stays");
-    let (marks, count) = marks(cx, &win);
-    let fresh = fresh(cx, &win, &query("alp", false), None);
-    assert!(!fresh.is_empty());
-    assert_eq!(marks, fresh, "another tab");
-    assert_eq!(
-        count.and_then(|count| count.split('/').nth(1).map(str::to_owned)),
-        Some(fresh.len().to_string())
-    );
+    // Another tab, a tree row that opens a preview tab, and another row that
+    // replaces that tab: the strip stays and the page shown is searched.
+    type Change = fn(&mut TestAppContext, &Win);
+    let changes: [(&str, Change); 3] = [
+        ("another tab", |cx, win| press(cx, win, "ctrl-pagedown")),
+        ("a preview tab", |cx, win| click(cx, win, "tree-row:s1")),
+        ("the preview tab replaced", |cx, win| {
+            click(cx, win, "tree-row:s3")
+        }),
+    ];
+    for (name, change) in changes {
+        change(cx, &win);
+        settle(cx, &win);
+        assert!(shows(cx, &win, "find-strip"), "{name}: the strip stays");
+        let (marks, count) = marks(cx, &win);
+        let fresh = fresh(cx, &win, &query("alp", false), None);
+        assert!(!fresh.is_empty(), "{name}");
+        assert_eq!(marks, fresh, "{name}");
+        assert_eq!(
+            count.and_then(|count| count.split('/').nth(1).map(str::to_owned)),
+            Some(fresh.len().to_string()),
+            "{name}"
+        );
+    }
 }

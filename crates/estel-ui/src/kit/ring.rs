@@ -27,24 +27,14 @@ pub enum Reach {
 }
 
 /// How far the ring's outer edge stands out from the control's edge.
-pub fn reach(reach: Reach) -> f32 {
+fn reach(reach: Reach) -> f32 {
     match reach {
         Reach::Outside => WIDTH + GAP,
         Reach::Inside => 0.0,
     }
 }
 
-/// The outer edge of the ring of a control at `left`, `top`, `width`,
-/// `height`: what it covers.
-pub fn bounds(
-    how: Reach,
-    (left, top, width, height): (f32, f32, f32, f32),
-) -> (f32, f32, f32, f32) {
-    let out = reach(how);
-    (left - out, top - out, width + 2.0 * out, height + 2.0 * out)
-}
-
-fn ring(how: Reach, colour: Rgba, radius: f32) -> AnyElement {
+fn ring(how: Reach, colour: Rgba, radius: f32) -> gpui_kit::Div {
     let out = -reach(how);
     div()
         .absolute()
@@ -55,24 +45,18 @@ fn ring(how: Reach, colour: Rgba, radius: f32) -> AnyElement {
         .rounded(px(radius - out))
         .border(px(WIDTH))
         .border_color(colour)
-        .into_any_element()
 }
 
 /// A ring around its parent, which must be `relative()`. `radius` is the
 /// parent's own corner radius.
 pub fn outside(colour: Rgba, radius: f32) -> AnyElement {
-    ring(Reach::Outside, colour, radius)
-}
-
-/// A ring on the inner side of its parent's edge, which must be
-/// `relative()`, for a part joined to others in one frame.
-pub fn inside(colour: Rgba, radius: f32) -> AnyElement {
-    ring(Reach::Inside, colour, radius)
+    ring(Reach::Outside, colour, radius).into_any_element()
 }
 
 /// [`outside`], standing in a layer of its parent's size that a test can
-/// find as `focus-ring`; its colour goes into [`SeenRing`] when a test has
-/// set that up. Only one control has the focus, so only one shows.
+/// find as `focus-ring`, the ring itself as `focus-ring-edge`; its colour
+/// goes into [`SeenRing`] when a test has set that up. Only one control has
+/// the focus, so only one shows.
 pub fn found(colour: Rgba, radius: f32) -> AnyElement {
     found_at(Reach::Outside, colour, radius)
 }
@@ -101,7 +85,11 @@ pub fn found_at(how: Reach, colour: Rgba, radius: f32) -> AnyElement {
         .size_0(),
     );
     layer
-        .child(ring(how, colour, radius))
+        .child(
+            ring(how, colour, radius)
+                .id("focus-ring-edge")
+                .test_support(),
+        )
         .test_support()
         .into_any_element()
 }

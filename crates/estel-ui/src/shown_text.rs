@@ -298,6 +298,10 @@ pub const MATCH_CASE: &str = "Match Case";
 pub const WHOLE_WORD: &str = "Whole Word";
 pub const REGEX: &str = "Regex";
 pub const SCENE_ONLY: &str = "Scene only";
+/// The words on the three toggles.
+pub const MATCH_CASE_WORD: &str = "Aa";
+pub const WHOLE_WORD_WORD: &str = "W";
+pub const REGEX_WORD: &str = ".*";
 pub const CLOSE_FIND: &str = "Close Find";
 pub const INVALID_REGEX: &str = "Invalid regex";
 
@@ -527,6 +531,9 @@ const ALL: &[&str] = &[
     WHOLE_WORD,
     REGEX,
     SCENE_ONLY,
+    MATCH_CASE_WORD,
+    WHOLE_WORD_WORD,
+    REGEX_WORD,
     CLOSE_FIND,
     INVALID_REGEX,
     RAW_MARKDOWN,

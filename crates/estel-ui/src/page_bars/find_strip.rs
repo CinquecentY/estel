@@ -5,7 +5,6 @@
 
 use estel_assets::icons::{self, Weight};
 use estel_core::find::Query;
-use estel_workspace::shell::Rect;
 use estel_workspace::tabs::TabId;
 use gpui_kit::base::Placement;
 use gpui_kit::base::input::{InputEvent, InputState};
@@ -31,7 +30,7 @@ const PADDING: f32 = 16.0;
 const GAP: f32 = 6.0;
 const LABEL_SIZE: f32 = 12.0;
 /// The field and the count inside it.
-pub const FIELD_WIDTH: f32 = 380.0;
+const FIELD_WIDTH: f32 = 380.0;
 const FIELD_HEIGHT: f32 = 24.0;
 const FIELD_PADDING: f32 = 8.0;
 const FIELD_TEXT: f32 = 13.0;
@@ -45,7 +44,7 @@ const RADIUS: f32 = 4.0;
 const TOGGLE_HEIGHT: f32 = 22.0;
 const TOGGLE_MIN: f32 = 24.0;
 const TOGGLE_PADDING: f32 = 5.0;
-pub const TOGGLE_GAP: f32 = 2.0;
+const TOGGLE_GAP: f32 = 2.0;
 const TOGGLES_LEFT: f32 = 4.0;
 /// Scene only: the room before it, its box and the gap to its words.
 const SCENE_LEFT: f32 = 8.0;
@@ -55,8 +54,8 @@ const BOX_GAP: f32 = 8.0;
 /// The toggles stand 2 px apart in their group, closer than a ring outside
 /// reaches, so each takes its ring inside its own edge. The other stops stand
 /// on their own, at least 6 px apart, and take it outside.
-pub const TOGGLE_RING: ring::Reach = ring::Reach::Inside;
-pub const STOP_RING: ring::Reach = ring::Reach::Outside;
+const TOGGLE_RING: ring::Reach = ring::Reach::Inside;
+const STOP_RING: ring::Reach = ring::Reach::Outside;
 /// How far a tooltip stands from the strip's outer edge.
 const TIP_OFFSET: f32 = tooltip::CLEAR;
 
@@ -101,14 +100,21 @@ pub struct FindStrip {
     pub tab: Option<TabId>,
     /// The focus of each stop of [`STOPS`].
     pub stops: [FocusHandle; 7],
-    /// Where the strip was drawn last, for its tooltips.
+    /// Where the strip, the field and each stop were drawn last, for the
+    /// tooltips.
     seen: tooltip::Seen,
+    field_seen: tooltip::Seen,
+    stops_seen: [tooltip::Seen; 7],
     _watch: Subscription,
 }
 
 impl FindStrip {
     pub fn focus(&self, stop: Stop) -> &FocusHandle {
-        &self.stops[STOPS.iter().position(|s| *s == stop).unwrap_or(0)]
+        &self.stops[Self::index(stop)]
+    }
+
+    fn index(stop: Stop) -> usize {
+        STOPS.iter().position(|s| *s == stop).unwrap_or(0)
     }
 }
 
@@ -201,6 +207,8 @@ impl MainWindow {
             tab: None,
             stops: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             seen: tooltip::Seen::default(),
+            field_seen: tooltip::Seen::default(),
+            stops_seen: Default::default(),
             _watch: watch,
         }
     }
@@ -282,8 +290,9 @@ impl MainWindow {
             .is_some_and(|strip| strip.as_ref().is_some_and(|strip| strip.open))
     }
 
-    /// After the tabs changed: a strip follows its pane to the tab it shows
-    /// now and searches that page; it closes with the tab it searched.
+    /// After the tabs changed: a strip belongs to its pane and stays while
+    /// the pane shows a page, whether another tab was chosen or the tab was
+    /// replaced; it searches the page shown now.
     pub(crate) fn keep_find_with_tabs(&mut self, cx: &mut Context<Self>) {
         for pane in 0..self.panes.find.len() {
             let active = self.active_tab_of(pane);
@@ -300,22 +309,13 @@ impl MainWindow {
             if !open || searched == active {
                 continue;
             }
-            let old = searched.and_then(|tab| self.panes.view(tab).cloned());
-            let Some(strip) = self.panes.find[pane].as_mut() else {
-                continue;
-            };
-            match old {
-                Some(old) => {
-                    strip.tab = active;
-                    old.update(cx, |page, cx| page.close_find(cx));
-                    self.find_search(pane, false, cx);
-                }
-                // The tab it searched closed.
-                None => {
-                    strip.open = false;
-                    strip.tab = None;
-                }
+            if let Some(old) = searched.and_then(|tab| self.panes.view(tab).cloned()) {
+                old.update(cx, |page, cx| page.close_find(cx));
             }
+            if let Some(strip) = self.panes.find[pane].as_mut() {
+                strip.tab = active;
+            }
+            self.find_search(pane, false, cx);
         }
     }
 
@@ -340,32 +340,6 @@ impl MainWindow {
         }
     }
 
-    /// Where the strip of `pane` stands in the window.
-    fn find_strip_rect(&self, rect: Rect) -> Rect {
-        let top = crate::page_bars::tools::page_top(crate::page_bars::tools::Bars {
-            mode: self.settings.toolbar,
-            find: false,
-            peek: false,
-        });
-        Rect::new(rect.x, rect.y + top, rect.width, FIND_STRIP)
-    }
-
-    /// Where the strip of `pane` was drawn last, or `computed` before its
-    /// first frame.
-    fn drawn_strip(&self, pane: usize, computed: Rect) -> Rect {
-        self.panes.find[pane]
-            .as_ref()
-            .and_then(|strip| strip.seen.get())
-            .map_or(computed, |drawn| {
-                Rect::new(
-                    drawn.origin.x.into(),
-                    drawn.origin.y.into(),
-                    drawn.size.width.into(),
-                    drawn.size.height.into(),
-                )
-            })
-    }
-
     /// The tooltip for a pattern that does not compile, while the field has
     /// the focus.
     fn show_invalid_tip(&mut self, pane: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -373,32 +347,28 @@ impl MainWindow {
             .panes
             .shown(pane)
             .is_some_and(|page| page.read(cx).find_status() == FindStatus::Invalid);
-        let focused = self.panes.find[pane]
-            .as_ref()
-            .is_some_and(|strip| strip.field.focus_handle(cx).is_focused(window));
-        if !(invalid && focused) {
-            tooltip::leave(&self.tooltips, window, cx);
-            return;
+        let strip = self.panes.find[pane].as_ref();
+        let focused = strip.is_some_and(|strip| strip.field.focus_handle(cx).is_focused(window));
+        let place = strip.and_then(|strip| tip_place(&strip.field_seen, &strip.seen));
+        match place {
+            Some(place) if invalid && focused => tooltip::show(
+                &self.tooltips,
+                TooltipText::plain(shown::INVALID_REGEX),
+                place,
+                Placement::Top,
+                TIP_OFFSET,
+                window,
+                cx,
+            ),
+            _ => tooltip::leave(&self.tooltips, window, cx),
         }
-        let rect = self.layout.panes.get(pane).copied().unwrap_or_default();
-        let strip = self.drawn_strip(pane, self.find_strip_rect(rect));
-        let left = strip.x + PADDING + self.panes.find_label_width + GAP;
-        tooltip::show(
-            &self.tooltips,
-            TooltipText::plain(shown::INVALID_REGEX),
-            tooltip::rect(left, strip.y, self.panes.find_field_width, strip.height),
-            Placement::Top,
-            TIP_OFFSET,
-            window,
-            cx,
-        );
     }
 
     /// The strip of `pane` when it shows, under the page's bars at `rect`.
     pub(crate) fn find_strip(
         &mut self,
         pane: usize,
-        rect: Rect,
+        width: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -424,10 +394,7 @@ impl MainWindow {
             gpui_kit::FontWeight::NORMAL,
             colour(Token::TextPrimary).into(),
         );
-        self.panes.find_label_width = label_width;
-        self.panes.find_scene_width = scene_width;
-        self.panes.find_field_width = field_width(rect.width, label_width, scene_width);
-        let strip_rect = self.find_strip_rect(rect);
+        let field_wide = field_width(width, label_width, scene_width);
         let strip = self.panes.find[pane].as_ref()?;
         let field = strip.field.clone();
         let invalid = status == FindStatus::Invalid;
@@ -447,11 +414,12 @@ impl MainWindow {
             .aria_value(count.clone().unwrap_or_default())
             .when(invalid, |el| el.aria_description(shown::INVALID_REGEX))
             .relative()
+            .child(tooltip::seen_by(&strip.field_seen))
             .flex()
             .flex_none()
             .items_center()
             .gap(px(GAP))
-            .w(px(self.panes.find_field_width))
+            .w(px(field_wide))
             .h(px(FIELD_HEIGHT))
             .px(px(FIELD_PADDING))
             .border_1()
@@ -470,27 +438,20 @@ impl MainWindow {
                     .child(count)
                     .test_support()
             }))
-            .capture_key_down(cx.listener(
-                move |this, event: &gpui_kit::KeyDownEvent, window, cx| {
+            .capture_key_down(
+                cx.listener(move |this, event: &gpui_kit::KeyDownEvent, _, cx| {
                     let composing = this.panes.find[pane]
                         .as_ref()
                         .is_some_and(|strip| strip.field.read(cx).is_composing());
                     if composing {
                         return;
                     }
-                    match event.keystroke.key.as_str() {
-                        "escape" => {
-                            cx.stop_propagation();
-                            this.close_find(pane, window, cx);
-                        }
-                        "enter" => {
-                            cx.stop_propagation();
-                            this.find_step(pane, event.keystroke.modifiers.shift, cx);
-                        }
-                        _ => {}
+                    if event.keystroke.key == "enter" {
+                        cx.stop_propagation();
+                        this.find_step(pane, event.keystroke.modifiers.shift, cx);
                     }
-                },
-            ))
+                }),
+            )
             .test_support();
         let steps = can_step(status);
         let toggles = self.panes.find_toggles;
@@ -500,6 +461,18 @@ impl MainWindow {
             .aria_label(shown::FIND)
             .relative()
             .child(tooltip::seen_by(&strip.seen))
+            // Esc closes the strip from the field and from every stop.
+            .capture_key_down(cx.listener(
+                move |this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                    let composing = this.panes.find[pane]
+                        .as_ref()
+                        .is_some_and(|strip| strip.field.read(cx).is_composing());
+                    if event.keystroke.key == "escape" && !composing {
+                        cx.stop_propagation();
+                        this.close_find(pane, window, cx);
+                    }
+                },
+            ))
             .flex()
             .flex_none()
             .items_center()
@@ -522,7 +495,7 @@ impl MainWindow {
             (Stop::Previous, "arrow-up", shown::PREVIOUS_MATCH),
             (Stop::Next, "arrow-down", shown::NEXT_MATCH),
         ] {
-            row = row.child(self.icon_stop(pane, stop, icon, name, steps, strip_rect, window, cx));
+            row = row.child(self.icon_stop(pane, stop, icon, name, steps, window, cx));
         }
         let mut group = div()
             .flex()
@@ -530,26 +503,26 @@ impl MainWindow {
             .gap(px(TOGGLE_GAP))
             .ml(px(TOGGLES_LEFT));
         for (stop, word, name, on) in [
-            (Stop::MatchCase, "Aa", shown::MATCH_CASE, toggles.match_case),
-            (Stop::WholeWord, "W", shown::WHOLE_WORD, toggles.whole_word),
-            (Stop::Regex, ".*", shown::REGEX, toggles.regex),
+            (
+                Stop::MatchCase,
+                shown::MATCH_CASE_WORD,
+                shown::MATCH_CASE,
+                toggles.match_case,
+            ),
+            (
+                Stop::WholeWord,
+                shown::WHOLE_WORD_WORD,
+                shown::WHOLE_WORD,
+                toggles.whole_word,
+            ),
+            (Stop::Regex, shown::REGEX_WORD, shown::REGEX, toggles.regex),
         ] {
-            group =
-                group.child(self.toggle_stop(pane, stop, word, name, on, strip_rect, window, cx));
+            group = group.child(self.toggle_stop(pane, stop, word, name, on, window, cx));
         }
         row = row
             .child(group)
             .child(self.scene_only_stop(pane, toggles.scene_only, &theme, window, cx))
-            .child(self.icon_stop(
-                pane,
-                Stop::Close,
-                "x",
-                shown::CLOSE_FIND,
-                true,
-                strip_rect,
-                window,
-                cx,
-            ));
+            .child(self.icon_stop(pane, Stop::Close, "x", shown::CLOSE_FIND, true, window, cx));
         Some(row.test_support().into_any_element())
     }
 
@@ -572,6 +545,12 @@ impl MainWindow {
             .role(Role::Button)
             .aria_label(name)
             .relative()
+            .children(
+                strip.map(|strip| tooltip::seen_by(&strip.stops_seen[FindStrip::index(stop)])),
+            )
+            .when(stop != Stop::SceneOnly, |el| {
+                el.on_hover(self.hover_tip(name, pane, stop))
+            })
             .flex()
             .flex_none()
             .items_center()
@@ -596,58 +575,35 @@ impl MainWindow {
         (el, focused)
     }
 
-    /// A tooltip above the strip for a control at `x`, `width` wide.
+    /// The tooltip of stop `stop`, above the strip.
     fn hover_tip(
         &self,
         name: &'static str,
-        x: f32,
-        width: f32,
         pane: usize,
-        strip: Rect,
+        stop: Stop,
     ) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
         let layer = self.tooltips.clone();
-        let seen = self.panes.find[pane]
-            .as_ref()
-            .map(|strip| strip.seen.clone());
+        let seen = self.panes.find[pane].as_ref().map(|strip| {
+            (
+                strip.stops_seen[FindStrip::index(stop)].clone(),
+                strip.seen.clone(),
+            )
+        });
         move |hovered, window, cx| {
-            if *hovered {
-                // Clear of the strip as drawn, not as summed.
-                let (y, height) = seen
-                    .as_ref()
-                    .and_then(|seen| seen.get())
-                    .map_or((strip.y, FIND_STRIP), |drawn| {
-                        (drawn.origin.y.into(), drawn.size.height.into())
-                    });
-                tooltip::show(
+            let place = seen
+                .as_ref()
+                .and_then(|(control, strip)| tip_place(control, strip));
+            match place {
+                Some(place) if *hovered => tooltip::show(
                     &layer,
                     TooltipText::plain(name),
-                    tooltip::rect(x, y, width, height),
+                    place,
                     Placement::Top,
                     TIP_OFFSET,
                     window,
                     cx,
-                );
-            } else {
-                tooltip::leave(&layer, window, cx);
-            }
-        }
-    }
-
-    /// Where stop `stop` stands from the strip's left edge.
-    fn stop_left(&self, stop: Stop, strip: Rect) -> f32 {
-        let field_end =
-            strip.x + PADDING + self.panes.find_label_width + GAP + self.panes.find_field_width;
-        let toggles = field_end + GAP + 2.0 * (BUTTON + GAP) + TOGGLES_LEFT;
-        match stop {
-            Stop::Previous => field_end + GAP,
-            Stop::Next => field_end + GAP + BUTTON + GAP,
-            Stop::MatchCase => toggles,
-            Stop::WholeWord => toggles + TOGGLE_MIN + TOGGLE_GAP,
-            Stop::Regex => toggles + 2.0 * (TOGGLE_MIN + TOGGLE_GAP),
-            Stop::SceneOnly => toggles + 3.0 * TOGGLE_MIN + 2.0 * TOGGLE_GAP + GAP + SCENE_LEFT,
-            Stop::Close => {
-                let scene = toggles + 3.0 * TOGGLE_MIN + 2.0 * TOGGLE_GAP + GAP + SCENE_LEFT;
-                scene + BOX + BOX_GAP + self.panes.find_scene_width + GAP
+                ),
+                _ => tooltip::leave(&layer, window, cx),
             }
         }
     }
@@ -660,7 +616,6 @@ impl MainWindow {
         icon: &'static str,
         name: &'static str,
         enabled: bool,
-        strip: Rect,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -691,7 +646,6 @@ impl MainWindow {
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 tooltip::dismiss(&press, cx)
             })
-            .on_hover(self.hover_tip(name, self.stop_left(stop, strip), BUTTON, pane, strip))
             .test_support()
             .into_any_element()
     }
@@ -704,7 +658,6 @@ impl MainWindow {
         word: &'static str,
         name: &'static str,
         on: bool,
-        strip: Rect,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -736,7 +689,6 @@ impl MainWindow {
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 tooltip::dismiss(&press, cx)
             })
-            .on_hover(self.hover_tip(name, self.stop_left(stop, strip), TOGGLE_MIN, pane, strip))
             .test_support()
             .into_any_element()
     }
@@ -785,6 +737,19 @@ impl MainWindow {
             .test_support()
             .into_any_element()
     }
+}
+
+/// Where a tooltip of the strip belongs: over `control` as drawn, as tall
+/// as the strip as drawn, so that it stands clear of the strip's own edge.
+fn tip_place(
+    control: &tooltip::Seen,
+    strip: &tooltip::Seen,
+) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
+    let (control, strip) = (control.get()?, strip.get()?);
+    Some(gpui_kit::Bounds::new(
+        gpui_kit::point(control.origin.x, strip.origin.y),
+        gpui_kit::size(control.size.width, strip.size.height),
+    ))
 }
 
 #[cfg(test)]

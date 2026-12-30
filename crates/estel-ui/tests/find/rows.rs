@@ -1,7 +1,7 @@
 //! What the writer sees of Find and Raw Markdown Peek: the field, its keys
 //! and count, the toggles, and Peek's strip and column.
 
-use gpui_kit::{Focusable, TestAppContext};
+use gpui_kit::{Focusable, TestAppContext, VisualTestContext, px, size};
 
 use super::*;
 
@@ -215,4 +215,100 @@ async fn the_editor_menu_s_one_row_opens_peek_and_takes_the_focus_to_its_column(
     assert!(!shows(cx, &win, "menu"), "the menu closed");
     press(cx, &win, "escape");
     assert!(!shows(cx, &win, "peek"), "Esc in the column closes Peek");
+}
+
+/// When nothing matches any more and the strip closes, the page is exactly
+/// as before `Ctrl+F`: the selection and the place of the view that the
+/// search had moved.
+#[gpui_kit::test]
+async fn closing_with_no_match_gives_back_the_view_the_search_had_moved(cx: &mut TestAppContext) {
+    let win = open(cx, MANUSCRIPT_THEN_SCENE).await;
+    VisualTestContext::from_window(win.handle, cx).simulate_resize(size(px(1440.0), px(300.0)));
+    cx.run_until_parked();
+    focus_page(cx, &win);
+    press(cx, &win, "ctrl-home right");
+    // The wheel moves the view off the caret: a return to the caret is not
+    // a return to the view.
+    let mut visual = VisualTestContext::from_window(win.handle, cx);
+    visual.simulate_event(gpui_kit::ScrollEvent {
+        position: gpui_kit::point(px(720.0), px(200.0)),
+        delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.0), px(-60.0))),
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    let before = page(cx, &win).read_with(cx, |page, cx| page.page_state(cx));
+    press(cx, &win, "ctrl-f");
+    type_in(cx, &win, "gamma");
+    settle(cx, &win);
+    let moved = page(cx, &win).read_with(cx, |page, cx| page.page_state(cx));
+    assert_ne!(moved.scroll, before.scroll, "the search moved the view");
+    type_in(cx, &win, "z");
+    settle(cx, &win);
+    press(cx, &win, "escape");
+    settle(cx, &win);
+    let after = page(cx, &win).read_with(cx, |page, cx| page.page_state(cx));
+    assert_eq!(after, before);
+}
+
+/// A story whose third scene is empty.
+const EMPTY_THIRD: [&str; 3] = [SCENES[0], SCENES[1], "---\nid: s3\n---\n"];
+
+/// Find counts the matches of the other scenes on a page with an empty
+/// scene, and on a page of the empty scene alone finds nothing, steps
+/// nowhere and closes as it opened.
+#[gpui_kit::test]
+async fn find_on_an_empty_scene_and_on_an_empty_page_finds_nothing_there(cx: &mut TestAppContext) {
+    let win = open_scenes(cx, MANUSCRIPT_THEN_SCENE, "bar", EMPTY_THIRD).await;
+    focus_page(cx, &win);
+    press(cx, &win, "ctrl-f");
+    type_in(cx, &win, "a");
+    settle(cx, &win);
+    let (marks, shown) = marks(cx, &win);
+    let fresh = fresh(cx, &win, &query("a", false), None);
+    assert!(!fresh.is_empty());
+    assert!(
+        fresh.iter().all(|(slot, _, _)| *slot < 2),
+        "nothing in the empty scene"
+    );
+    assert_eq!(marks, fresh);
+    assert!(shown.is_some_and(|shown| shown.ends_with(&format!("/{}", fresh.len()))));
+    press(cx, &win, "escape");
+    let only_empty =
+        r#"{ "panes": [ { "tabs": [ {"kind":"scene","id":"s3"} ] } ], "active_pane": 0 }"#;
+    let win = open_scenes(cx, only_empty, "bar", EMPTY_THIRD).await;
+    focus_page(cx, &win);
+    let before = selection(cx, &win);
+    press(cx, &win, "ctrl-f");
+    type_in(cx, &win, "a");
+    settle(cx, &win);
+    assert_eq!(count(cx, &win).as_deref(), Some("0/0"));
+    press(cx, &win, "enter shift-enter");
+    assert_eq!(count(cx, &win).as_deref(), Some("0/0"), "no step");
+    press(cx, &win, "escape");
+    assert!(!shows(cx, &win, "find-strip"));
+    assert_eq!(selection(cx, &win), before);
+}
+
+/// Peek shows an empty scene as its path and nothing under it, and a scene
+/// whose file went away as its text, which the page keeps.
+#[gpui_kit::test]
+async fn peek_shows_an_empty_scene_and_one_whose_file_went_and_loses_no_text(
+    cx: &mut TestAppContext,
+) {
+    let win = open_scenes(cx, MANUSCRIPT_THEN_SCENE, "bar", EMPTY_THIRD).await;
+    let file = win._folder.path().join("manuscript/One/a.md");
+    std::fs::remove_file(&file).unwrap();
+    let texts = bodies(cx, &win);
+    focus_page(cx, &win);
+    peek(cx, &win);
+    for scene in 0..3usize {
+        assert!(shows(cx, &win, ("peek-scene", scene)), "scene {scene}");
+    }
+    // The first paragraph of the first scene, whose file is gone.
+    assert!(shows(cx, &win, ("peek-paragraph", 0usize)));
+    // The empty scene has no paragraph: its first would be numbered so.
+    assert!(!shows(cx, &win, ("peek-paragraph", 2usize << 32)));
+    assert_eq!(bodies(cx, &win), texts, "Peek changes no text");
+    press(cx, &win, "escape");
+    assert_eq!(bodies(cx, &win), texts, "the page keeps the text");
 }

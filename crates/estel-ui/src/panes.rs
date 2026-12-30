@@ -22,7 +22,7 @@ use gpui_kit::{
 };
 
 use crate::actions::{ClosePeek, Find, RawMarkdownPeek};
-use crate::page_bars::find_strip::{FIELD_WIDTH, FindStrip, FindToggles};
+use crate::page_bars::find_strip::{FindStrip, FindToggles};
 use crate::page_bars::tools::Bars;
 use crate::peek::Peek;
 use crate::prose::look::ProseLook;
@@ -56,13 +56,9 @@ pub struct Panes {
     /// The `Command Palette` row of the page of a project with no scene.
     pub palette_row_focus: FocusHandle,
     pub scroll: [ScrollHandle; 2],
-    /// The Find strip of each pane, the window's toggles, and how wide the
-    /// strip's label, field and Scene only words were last drawn.
+    /// The Find strip of each pane and the window's toggles.
     pub find: [Option<FindStrip>; 2],
     pub find_toggles: FindToggles,
-    pub find_label_width: f32,
-    pub find_field_width: f32,
-    pub find_scene_width: f32,
     /// Raw Markdown Peek of each pane, when it shows.
     pub peek: [Option<Peek>; 2],
     /// The active tab of each pane and the pane's width as last brought
@@ -94,9 +90,6 @@ impl Panes {
             editor_menu: None,
             find: [None, None],
             find_toggles: FindToggles::default(),
-            find_label_width: 0.0,
-            find_field_width: FIELD_WIDTH,
-            find_scene_width: 0.0,
             peek: [None, None],
             split_focus: [cx.focus_handle(), cx.focus_handle()],
             empty_focus: cx.focus_handle().tab_stop(true),
