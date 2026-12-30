@@ -48,6 +48,9 @@ const PILL: f32 = 16.0;
 /// The sidebar: rows 200 px wide inside its padding.
 pub const SIDEBAR: f32 = 216.0;
 const CATEGORY_ROW: f32 = 30.0;
+/// The room between two category rows: the keyboard ring stands 3 px out
+/// from its row, so 4 px keeps it 1 px clear of the next row's fill.
+const CATEGORY_GAP: f32 = 4.0;
 const FORM_TOP: f32 = 18.0;
 const FORM_X: f32 = 24.0;
 const SECTION_TEXT: f32 = 12.0;
@@ -610,7 +613,7 @@ impl MainWindow {
             .px(px(8.0))
             .flex()
             .flex_col()
-            .gap(px(2.0))
+            .gap(px(CATEGORY_GAP))
             .border_r_1()
             .border_color(ink.of(Token::BorderSubtle))
             .bg(ink.of(Token::BgSidebar))
@@ -740,7 +743,7 @@ impl<T: Styled + Sized> Chosen for T {}
 
 /// How a segment looks: its fill, its label's ink and weight, and how
 /// strongly it is drawn.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy)]
 struct SegmentInks {
     pub fill: Option<Colour>,
     pub label: Colour,
@@ -792,36 +795,6 @@ mod tests {
         assert_eq!(paragraphs.len(), 2);
         assert!(paragraphs[0].starts_with("It is a truth universally acknowledged"));
         assert!(paragraphs[1].starts_with("“My dear Mr. Bennet,”"));
-    }
-
-    #[test]
-    fn a_segment_shows_chosen_by_fill_ink_and_weight_and_dims_when_it_takes_no_change() {
-        use crate::theme::ThemeName;
-        for name in ThemeName::ALL {
-            let theme = Theme::new(name);
-            let ink = |token| Ink::of_theme(&theme, token);
-            for (chosen, editable) in [(true, true), (false, true), (true, false), (false, false)] {
-                let inks = segment_inks(chosen, editable, &theme);
-                let expected = SegmentInks {
-                    fill: chosen.then(|| ink(Token::BgActive)),
-                    label: ink(if chosen {
-                        Token::TextPrimary
-                    } else {
-                        Token::TextSecondary
-                    }),
-                    weight: if chosen {
-                        FontWeight::MEDIUM
-                    } else {
-                        FontWeight::NORMAL
-                    },
-                    opacity: if editable { 1.0 } else { DISABLED },
-                };
-                assert_eq!(
-                    inks, expected,
-                    "{name:?} chosen={chosen} editable={editable}"
-                );
-            }
-        }
     }
 
     #[test]

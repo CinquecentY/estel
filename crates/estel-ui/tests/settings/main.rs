@@ -131,16 +131,6 @@ fn looks(cx: &mut TestAppContext, win: &Win) -> Vec<ProseLook> {
     })
 }
 
-fn toolbars(cx: &mut TestAppContext, win: &Win) -> Vec<Toolbar> {
-    win.view.read_with(cx, |main, cx| {
-        main.panes
-            .views()
-            .map(|(_, page)| page.read(cx).toolbar())
-            .chain([main.prose().read(cx).toolbar()])
-            .collect()
-    })
-}
-
 fn theme(cx: &mut TestAppContext) -> ThemeName {
     cx.update(|cx| cx.global::<ActiveTheme>().0.name())
 }
@@ -221,10 +211,7 @@ async fn a_change_reaches_every_surface_of_the_window(cx: &mut TestAppContext) {
     assert_eq!(look.family.as_ref(), "Inter");
     assert_eq!(look.style, ParagraphStyle::BookIndent);
     assert!(!look.smart_typography);
-    assert_eq!(
-        toolbars(cx, &win),
-        vec![Toolbar::Bubble; looks(cx, &win).len()]
-    );
+    assert!(!shows(cx, &win, "format-bar"), "no page shows the bar");
     assert_eq!(look.typography.body_size, 20.0);
     assert_eq!(look.typography.body_line, 2.0);
     // The pause the story chose: nothing is saved before 12 s, all after.
@@ -256,10 +243,8 @@ async fn a_change_reaches_every_surface_of_the_window(cx: &mut TestAppContext) {
         "the scene from the tree"
     );
     assert!(
-        toolbars(cx, &win)
-            .iter()
-            .all(|mode| *mode == Toolbar::Bubble),
-        "the toolbar of the scene from the tree"
+        !shows(cx, &win, "format-bar"),
+        "the scene from the tree shows no bar"
     );
     // Where each change was written.
     let story = story_file(&win).expect("the story's file");
@@ -900,3 +885,22 @@ async fn tab_stays_inside_settings_and_a_press_outside_closes_the_font_list(
 mod presses;
 
 mod drafts;
+
+/// The keyboard ring of a category row stays clear of the row next to it,
+/// so a focused row's ring never lies on the chosen row's fill.
+#[gpui_kit::test]
+async fn a_category_s_ring_keeps_clear_of_the_next_row(cx: &mut TestAppContext) {
+    let win = open(cx, "", None).await;
+    press(cx, &win, "ctrl-,");
+    let first = bounds_of(cx, &win, "settings-category-appearance");
+    let second = bounds_of(cx, &win, "settings-category-editor");
+    assert_eq!((first.3, second.3), (30.0, 30.0), "rows of 30 px");
+    let ring = estel_ui::kit::ring::WIDTH + estel_ui::kit::ring::GAP;
+    let ring_bottom = first.1 + first.3 + ring;
+    assert!(
+        ring_bottom < second.1,
+        "the ring ends at {ring_bottom}, the next row starts at {}",
+        second.1
+    );
+    assert_eq!(second.1 - (first.1 + first.3), 4.0, "4 px between the rows");
+}
