@@ -458,3 +458,21 @@ impl MainWindow {
         }
     }
 }
+
+/// The place all panes take together.
+pub(crate) fn panes_area(panes: &[Rect]) -> Rect {
+    let Some(first) = panes.first().copied() else {
+        return Rect::default();
+    };
+    panes.iter().skip(1).fold(first, |area, rect| {
+        let (x, y) = (area.x.min(rect.x), area.y.min(rect.y));
+        let right = (area.x + area.width).max(rect.x + rect.width);
+        let bottom = (area.y + area.height).max(rect.y + rect.height);
+        Rect {
+            x,
+            y,
+            width: right - x,
+            height: bottom - y,
+        }
+    })
+}

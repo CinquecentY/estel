@@ -613,7 +613,7 @@ impl Render for MainWindow {
             let layout = self.layout.clone();
             let mut panes = Vec::new();
             if self.has_no_scene(cx) {
-                panes.push(self.empty_page(panes_area(&layout.panes), window, cx));
+                panes.push(self.empty_page(panes::panes_area(&layout.panes), window, cx));
             } else {
                 for (index, rect) in layout.panes.iter().enumerate() {
                     panes.push(self.pane(index, *rect, window, cx));
@@ -654,24 +654,6 @@ impl Render for MainWindow {
         let framed = div().size_full().child(framed).child(probe::node());
         framed
     }
-}
-
-/// The place all panes take together.
-fn panes_area(panes: &[estel_workspace::shell::Rect]) -> estel_workspace::shell::Rect {
-    let Some(first) = panes.first().copied() else {
-        return estel_workspace::shell::Rect::default();
-    };
-    panes.iter().skip(1).fold(first, |area, rect| {
-        let (x, y) = (area.x.min(rect.x), area.y.min(rect.y));
-        let right = (area.x + area.width).max(rect.x + rect.width);
-        let bottom = (area.y + area.height).max(rect.y + rect.height);
-        estel_workspace::shell::Rect {
-            x,
-            y,
-            width: right - x,
-            height: bottom - y,
-        }
-    })
 }
 
 /// A node only the driver reads: how many frames the window has drawn and
