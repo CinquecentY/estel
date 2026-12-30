@@ -591,18 +591,40 @@ mod tests {
         }
     }
 
+    /// Whether `text` writes a shortcut itself, as only the keymap may.
+    fn writes_a_shortcut(text: &str) -> bool {
+        [
+            "Ctrl+", "Shift+", "Alt+", "Cmd", "\u{2318}", "\u{2325}", "\u{21E7}", "\u{2303}",
+        ]
+        .iter()
+        .any(|written| text.contains(written))
+    }
+
     #[test]
     fn no_shown_text_writes_a_shortcut_itself() {
         for text in ALL {
-            for written in [
-                "Ctrl+", "Cmd", "\u{2318}", "\u{2325}", "\u{21E7}", "\u{2303}",
-            ] {
-                assert!(
-                    !text.contains(written),
-                    "shortcut written into shown text: {text}"
-                );
-            }
+            assert!(
+                !writes_a_shortcut(text),
+                "shortcut written into shown text: {text}"
+            );
         }
+    }
+
+    #[test]
+    fn the_shortcut_guard_catches_every_written_form() {
+        for text in [
+            "Bold  Ctrl+B",
+            "Press Shift+F10",
+            "Alt+F4 closes",
+            "Cmd W",
+            "\u{2318}W",
+            "\u{2325}F",
+            "\u{21E7}\u{2318}M",
+            "\u{2303}\u{2318}F",
+        ] {
+            assert!(writes_a_shortcut(text), "{text}");
+        }
+        assert!(!writes_a_shortcut("Esc to decide later"));
     }
 
     #[test]

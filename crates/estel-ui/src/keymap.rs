@@ -3,7 +3,7 @@
 //! in menus, and as a spoken label. The keys a window binds and the keys it
 //! shows both come from here, so no system shows a key that is not bound.
 
-use gpui_kit::{App, Global, KeyBinding};
+use gpui_kit::{App, Global, KeyBinding, SharedString};
 
 use crate::prose::nav::Step;
 use crate::tree::{NAME_CONTEXT, StayInNameField};
@@ -264,7 +264,7 @@ pub static KEYMAP: &[Entry] = &[
 /// One cap: a word, or a Phosphor icon.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Cap {
-    Word(&'static str),
+    Word(SharedString),
     Icon(&'static str),
 }
 
@@ -299,33 +299,23 @@ const MODIFIERS: [(&str, Option<&str>, &str, &str, &str); 4] = [
     ("cmd", None, "command", "", "Command"),
 ];
 
-/// The capital letters, for a letter key's cap.
-const LETTERS: [&str; 26] = [
-    "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S",
-    "T", "U", "V", "W", "X", "Y", "Z",
-];
-
 /// The cap and the spoken name of a key that is not a modifier: a letter,
-/// or Escape.
-fn key_name(key: &str, platform: Platform) -> Option<(&'static str, &'static str)> {
+/// as its capital, or Escape.
+fn key_name(key: &str, platform: Platform) -> Option<(SharedString, SharedString)> {
     match key {
         "escape" => Some((
             match platform {
                 Platform::WindowsLinux => "Esc",
                 Platform::Mac => "esc",
-            },
-            "Escape",
-        )),
-        _ => {
-            let mut chars = key.chars();
-            match (chars.next(), chars.next()) {
-                (Some(letter @ 'a'..='z'), None) => {
-                    let capital = LETTERS[(letter as u8 - b'a') as usize];
-                    Some((capital, capital))
-                }
-                _ => None,
             }
+            .into(),
+            "Escape".into(),
+        )),
+        _ if key.len() == 1 && key.bytes().all(|byte| byte.is_ascii_lowercase()) => {
+            let capital = SharedString::from(key.to_ascii_uppercase());
+            Some((capital.clone(), capital))
         }
+        _ => None,
     }
 }
 
@@ -338,10 +328,10 @@ pub fn shown_keys(keys: &str, platform: Platform) -> Result<Shown, UnknownKey> {
     for stroke in keys.split_whitespace() {
         let mut parts: Vec<&str> = stroke.split('-').collect();
         let key = parts.pop().ok_or_else(unknown)?;
-        if parts
-            .iter()
-            .any(|part| !MODIFIERS.iter().any(|m| m.0 == *part))
-        {
+        // Each part must be a modifier, and no modifier may come twice.
+        let known = |part: &&str| MODIFIERS.iter().any(|m| m.0 == *part);
+        let twice = |(index, part): (usize, &&str)| parts[..index].contains(part);
+        if !parts.iter().all(known) || parts.iter().enumerate().any(twice) {
             return Err(unknown());
         }
         let (cap, aloud) = key_name(key, platform).ok_or_else(unknown)?;
@@ -356,7 +346,7 @@ pub fn shown_keys(keys: &str, platform: Platform) -> Result<Shown, UnknownKey> {
             match platform {
                 Platform::WindowsLinux => {
                     let word = word.ok_or_else(unknown)?;
-                    caps.push(Cap::Word(word));
+                    caps.push(Cap::Word(word.into()));
                     text.push_str(word);
                     text.push('+');
                     words.push(windows);
@@ -368,10 +358,10 @@ pub fn shown_keys(keys: &str, platform: Platform) -> Result<Shown, UnknownKey> {
                 }
             }
         }
+        text.push_str(&cap);
         caps.push(Cap::Word(cap));
-        text.push_str(cap);
         menu.push(MenuPiece::Text(text));
-        words.push(aloud);
+        words.push(aloud.as_ref());
         steps.push(caps);
         menu_steps.push(menu);
         spoken_steps.push(words.join(" "));

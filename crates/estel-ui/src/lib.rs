@@ -1043,15 +1043,7 @@ fn bind_driver_chords(cx: &mut App) {
 pub fn prepare_app(cx: &mut App) {
     gpui_kit::init(cx);
     install_fonts(cx);
-    let platform = keymap::Platform::current();
-    cx.set_global(platform);
-    keymap::bind_all(cx, platform);
-    keys::bind_caret_keys(cx);
-    keys::bind_edit_keys(cx);
-    kit::menu::bind_keys(cx);
-    kit::toast::bind_keys(cx);
-    tab_strip::bind_keys(cx);
-    tree::bind_keys(cx);
+    keys::bind_all(cx);
     #[cfg(feature = "driver")]
     {
         bind_driver_chords(cx);

@@ -171,7 +171,7 @@ fn on_mac_ctrl_becomes_cmd_except_tab_switching_and_the_word_keys() {
 fn words(steps: &[&[&'static str]]) -> Vec<Vec<Cap>> {
     steps
         .iter()
-        .map(|step| step.iter().map(|word| Cap::Word(word)).collect())
+        .map(|step| step.iter().map(|word| Cap::Word((*word).into())).collect())
         .collect()
 }
 
@@ -241,21 +241,21 @@ fn every_shown_shortcut_has_its_caps_menu_text_and_spoken_label() {
         (
             Shortcut::Bold,
             Mac,
-            vec![vec![cmd(), Word("B")]],
+            vec![vec![cmd(), Word("B".into())]],
             vec![MenuPiece::Icon("command"), MenuPiece::Text("B".into())],
             "Command B",
         ),
         (
             Shortcut::Italic,
             Mac,
-            vec![vec![cmd(), Word("I")]],
+            vec![vec![cmd(), Word("I".into())]],
             vec![MenuPiece::Icon("command"), MenuPiece::Text("I".into())],
             "Command I",
         ),
         (
             Shortcut::Strikethrough,
             Mac,
-            vec![vec![shift(), cmd(), Word("X")]],
+            vec![vec![shift(), cmd(), Word("X".into())]],
             vec![
                 MenuPiece::Icon("arrow-fat-up"),
                 MenuPiece::Icon("command"),
@@ -266,21 +266,21 @@ fn every_shown_shortcut_has_its_caps_menu_text_and_spoken_label() {
         (
             Shortcut::CloseTab,
             Mac,
-            vec![vec![cmd(), Word("W")]],
+            vec![vec![cmd(), Word("W".into())]],
             vec![MenuPiece::Icon("command"), MenuPiece::Text("W".into())],
             "Command W",
         ),
         (
             Shortcut::NewProject,
             Mac,
-            vec![vec![cmd(), Word("N")]],
+            vec![vec![cmd(), Word("N".into())]],
             vec![MenuPiece::Icon("command"), MenuPiece::Text("N".into())],
             "Command N",
         ),
         (
             Shortcut::OpenProjectFolder,
             Mac,
-            vec![vec![cmd(), Word("O")]],
+            vec![vec![cmd(), Word("O".into())]],
             vec![MenuPiece::Icon("command"), MenuPiece::Text("O".into())],
             "Command O",
         ),
@@ -327,8 +327,8 @@ fn two_steps_show_an_arrow_between_them_and_read_with_then() {
     assert_eq!(
         mac.steps,
         vec![
-            vec![Cap::Icon("command"), Cap::Word("K")],
-            vec![Cap::Word("B")]
+            vec![Cap::Icon("command"), Cap::Word("K".into())],
+            vec![Cap::Word("B".into())]
         ]
     );
     assert_eq!(
@@ -352,7 +352,7 @@ fn modifiers_keep_their_order_on_each_system() {
             Cap::Icon("option"),
             Cap::Icon("arrow-fat-up"),
             Cap::Icon("command"),
-            Cap::Word("B"),
+            Cap::Word("B".into()),
         ]]
     );
     assert_eq!(mac.spoken, "Control Option Shift Command B");
@@ -380,6 +380,7 @@ fn a_key_without_a_name_is_refused_not_guessed() {
         "pageup",
         "cmd-b",
         "ctrl-",
+        "ctrl-B",
     ] {
         assert_eq!(
             shown_keys(keys, Platform::WindowsLinux).map(|_| ()),
@@ -388,4 +389,18 @@ fn a_key_without_a_name_is_refused_not_guessed() {
         );
     }
     assert!(shown_keys("win-b", Platform::Mac).is_err());
+}
+
+#[test]
+fn a_modifier_written_twice_is_refused() {
+    for keys in ["ctrl-ctrl-b", "ctrl-shift-shift-x", "ctrl-k ctrl-ctrl-b"] {
+        for platform in [Platform::WindowsLinux, Platform::Mac] {
+            assert_eq!(
+                shown_keys(keys, platform).map(|_| ()),
+                Err(UnknownKey(keys.to_owned())),
+                "{keys} on {platform:?}"
+            );
+        }
+    }
+    assert!(shown_keys("cmd-cmd-b", Platform::Mac).is_err());
 }

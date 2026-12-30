@@ -4,17 +4,33 @@
 
 use gpui_kit::{App, KeyBinding};
 
+use crate::keymap::{self, Platform};
 use crate::prose::nav::Step;
 use crate::{
     CollapseMarker, DeleteBackward, DeleteForward, FocusNextRegion, FocusPreviousRegion,
     IndentItem, InsertNewline, InsertSoftBreak, MoveCaret, OpenContextMenu, OutdentItem,
     ToggleLeftDock,
 };
-use crate::{EDITOR_CONTEXT, WINDOW_CONTEXT, shell};
+use crate::{EDITOR_CONTEXT, WINDOW_CONTEXT, kit, shell, tab_strip, tree};
+
+/// Every key the program binds, in this order: the keymap with this
+/// system's keys, then the caret's and the editing keys, the menu's, the
+/// toast's, the tab strip's and the tree's.
+pub(crate) fn bind_all(cx: &mut App) {
+    let platform = Platform::current();
+    cx.set_global(platform);
+    keymap::bind_all(cx, platform);
+    bind_caret_keys(cx);
+    bind_edit_keys(cx);
+    kit::menu::bind_keys(cx);
+    kit::toast::bind_keys(cx);
+    tab_strip::bind_keys(cx);
+    tree::bind_keys(cx);
+}
 
 /// The caret keys: each of the steps with its key, with and without Shift.
 /// Nothing is bound for Tab or kill-line.
-pub(crate) fn bind_caret_keys(cx: &mut App) {
+fn bind_caret_keys(cx: &mut App) {
     const STEPS: [(&str, &str, Step); 8] = [
         ("left", "shift-left", Step::Left),
         ("right", "shift-right", Step::Right),
@@ -61,7 +77,7 @@ pub(crate) fn bind_caret_keys(cx: &mut App) {
 
 /// The editing keys, in the context of the editor, and the shell's, in the
 /// window's.
-pub(crate) fn bind_edit_keys(cx: &mut App) {
+fn bind_edit_keys(cx: &mut App) {
     fn editor(key: &'static str, action: impl gpui_kit::Action) -> KeyBinding {
         KeyBinding::new(key, action, Some(EDITOR_CONTEXT))
     }
