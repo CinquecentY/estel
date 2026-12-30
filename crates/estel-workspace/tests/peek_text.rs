@@ -38,9 +38,21 @@ async fn the_shown_markdown_is_the_body_a_save_writes_and_showing_it_changes_not
     cx: &mut TestAppContext,
 ) {
     let header = with_header("scn_0000000a");
-    let (dir, session) = project(&[("a.md", &header), ("b.md", BODY)]);
+    let empty = "---\nid: scn_0000000c\ntitle: Empty\n---\n";
+    let scripts = "---\nid: scn_0000000d\n---\n\nShe wrote 東京 and Ελλάδα, then 🙂‍↔️ and 👩🏽‍💻.\n\nЖили-были *дед* и **баба**.\n";
+    let stars = "---\nid: scn_0000000e\n---\n\nBefore.\n\n* * *\n\nAfter.\n";
+    // With its id, a new scene that still needs one stamped, an empty
+    // scene, other scripts and emoji, and a file whose break is `* * *`.
+    let files = [
+        ("a.md", header.as_str()),
+        ("b.md", BODY),
+        ("c.md", empty),
+        ("d.md", scripts),
+        ("e.md", stars),
+    ];
+    let (dir, session) = project(&files);
     let session = cx.new(|_| session);
-    for name in ["a.md", "b.md"] {
+    for (name, _) in files {
         let doc = session.read_with(cx, |s, _| doc_named(s, name));
         let path = file_of(&dir, name);
         // Unedited: the body of the file as it is on disk.
@@ -54,6 +66,13 @@ async fn the_shown_markdown_is_the_body_a_save_writes_and_showing_it_changes_not
             body(&String::from_utf8(bytes.clone()).unwrap()),
             "{name}"
         );
+        if before.blocks.is_empty() {
+            assert_eq!(shown, "", "{name}: an empty scene shows nothing");
+            session.update(cx, |s, _| s.save(doc).unwrap());
+            let saved = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(shown, body(&saved), "{name}");
+            continue;
+        }
         // Edited: the body the next save writes.
         type_at_end(&session, doc, " More.", cx);
         let (shown, edited, version) = session.read_with(cx, |s, _| {
@@ -81,6 +100,6 @@ async fn the_shown_markdown_is_the_body_a_save_writes_and_showing_it_changes_not
         session.update(cx, |s, _| s.save(doc).unwrap());
         let saved = std::fs::read_to_string(&path).unwrap();
         assert_eq!(shown, body(&saved), "{name}");
-        assert!(shown.contains("Last line."), "{name}: {shown}");
+        assert!(shown.contains("More."), "{name}: {shown}");
     }
 }

@@ -11,7 +11,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use estel_assets::icons::{self, Weight};
-use estel_core::peek::{Ink, inks};
+use estel_core::peek::{Ink, inks, scene_divider};
 use estel_workspace::tabs::TabId;
 use estel_workspace::{DocId, WorkspaceSession};
 use gpui_kit::base::{SelectableText, TextSelectionHandle};
@@ -56,8 +56,6 @@ const SCENE_GAP: f32 = 12.0;
 const PATH_TEXT: f32 = 11.0;
 const PATH_BELOW: f32 = 6.0;
 const PATH_GAP: f32 = 10.0;
-/// The scene-break line as a save writes it.
-const SCENE_BREAK: &str = "---";
 
 /// One step of Peek's keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,6 +101,8 @@ pub fn bind_keys(cx: &mut App) {
 struct Paragraph {
     text: String,
     inks: Vec<(Range<usize>, Ink)>,
+    /// A scene divider, drawn centred.
+    divider: bool,
 }
 
 /// A scene as Peek shows it: its paragraphs, or none when it cannot be
@@ -129,6 +129,7 @@ fn paragraphs(body: &str) -> Vec<Paragraph> {
             out.push(Paragraph {
                 text: text.to_owned(),
                 inks,
+                divider: scene_divider(text),
             });
         }
         start = end + 2;
@@ -212,11 +213,6 @@ impl PeekView {
         let shown = Rc::new(store.markdown(doc).ok().map(|body| paragraphs(&body)));
         self.made.borrow_mut().insert(doc, (version, shown.clone()));
         shown
-    }
-
-    /// The top of the view: the scene there, for the page.
-    pub fn top_scene(&self) -> usize {
-        self.list.logical_scroll_top().item_ix
     }
 
     /// One of Peek's keys.
@@ -315,12 +311,12 @@ impl PeekView {
         .highlights(highlights)
         .selection_color(colour(Token::SelectionBg));
         div()
+            .id(("peek-paragraph", order as usize))
             .w_full()
             .mb(px(PARAGRAPH_BELOW))
-            .when(paragraph.text == SCENE_BREAK, |el| {
-                el.flex().justify_center()
-            })
+            .when(paragraph.divider, |el| el.flex().justify_center())
             .child(text)
+            .test_support()
             .into_any_element()
     }
 }
@@ -333,79 +329,88 @@ impl Render for PeekView {
         let column_width = COLUMN_CHARS * char_width(window);
         let close_focused = self.close_focus.is_focused(window);
         let items = list(self.list.clone(), cx.processor(Self::item)).size_full();
-        let strip = div()
-            .id("peek-strip")
-            .role(Role::Toolbar)
-            .aria_label(shown::RAW_MARKDOWN)
-            .flex()
-            .flex_none()
-            .items_center()
-            .w_full()
-            .h(px(crate::page_bars::FORMAT_BAR))
-            .pl(px(STRIP_PADDING_LEFT))
-            .pr(px(STRIP_PADDING_RIGHT))
-            .gap(px(STRIP_GAP))
-            .bg(colour(Token::BgSidebar))
-            .border_b_1()
-            .border_color(colour(Token::BorderSubtle))
-            .text_size(px(STRIP_TEXT))
-            .child(
-                svg()
-                    .path(icons::path("code", Weight::Regular))
-                    .size(px(STRIP_ICON))
-                    .flex_none()
-                    .text_color(colour(Token::TextSecondary)),
-            )
-            .child(
-                div()
-                    .text_color(colour(Token::TextPrimary))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(shown::RAW_MARKDOWN),
-            )
-            .child(div().text_color(colour(Token::TextMuted)).child("·"))
-            .child(
-                div()
-                    .text_color(colour(Token::TextSecondary))
-                    .child(shown::READ_ONLY),
-            )
-            .child(div().flex_1())
-            .child(
-                div()
-                    .id("close-peek")
-                    .role(Role::Button)
-                    .aria_label(shown::CLOSE_PEEK)
-                    .track_focus(&self.close_focus)
-                    .relative()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .h(px(CLOSE_HEIGHT))
-                    .px(px(CLOSE_PADDING))
-                    .rounded(px(RADIUS))
-                    // The primary text at a tenth of its strength.
-                    .bg(crate::theme::tinted(
-                        colour(Token::TextPrimary).into(),
-                        CLOSE_FILL,
-                    ))
-                    .text_color(colour(Token::TextPrimary))
-                    .hover(|style| style.bg(theme.color(Token::BgHover).rgba()))
-                    .active(|style| style.bg(theme.color(Token::BgActive).rgba()))
-                    .child(shown::CLOSE_PEEK)
-                    .children(
-                        close_focused.then(|| ring::found(colour(Token::AccentPrimary), RADIUS)),
-                    )
-                    .on_key_down(
-                        cx.listener(|_, event: &gpui_kit::KeyDownEvent, window, cx| {
-                            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                cx.stop_propagation();
-                                window.dispatch_action(Box::new(ClosePeek), cx);
-                            }
-                        }),
-                    )
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(ClosePeek), cx))
-                    .test_support(),
-            )
-            .test_support();
+        let strip =
+            div()
+                .id("peek-strip")
+                .role(Role::Toolbar)
+                .aria_label(shown::RAW_MARKDOWN)
+                .flex()
+                .flex_none()
+                .items_center()
+                .w_full()
+                .h(px(crate::page_bars::FORMAT_BAR))
+                .pl(px(STRIP_PADDING_LEFT))
+                .pr(px(STRIP_PADDING_RIGHT))
+                .gap(px(STRIP_GAP))
+                .bg(colour(Token::BgSidebar))
+                .border_b_1()
+                .border_color(colour(Token::BorderSubtle))
+                .text_size(px(STRIP_TEXT))
+                .child(
+                    svg()
+                        .path(icons::path("code", Weight::Regular))
+                        .size(px(STRIP_ICON))
+                        .flex_none()
+                        .text_color(colour(Token::TextSecondary)),
+                )
+                .child(
+                    div()
+                        .text_color(colour(Token::TextPrimary))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(shown::RAW_MARKDOWN),
+                )
+                .child(
+                    div()
+                        .text_color(colour(Token::TextMuted))
+                        .child(shown::COUNT_DOT),
+                )
+                .child(
+                    div()
+                        .text_color(colour(Token::TextSecondary))
+                        .child(shown::READ_ONLY),
+                )
+                .child(div().flex_1())
+                .child(
+                    div()
+                        .id("close-peek")
+                        .role(Role::Button)
+                        .aria_label(shown::CLOSE_PEEK)
+                        .track_focus(&self.close_focus)
+                        .relative()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .h(px(CLOSE_HEIGHT))
+                        .px(px(CLOSE_PADDING))
+                        .rounded(px(RADIUS))
+                        .text_color(colour(Token::TextPrimary))
+                        // Hover and press lie under the rest fill, so each is a
+                        // step stronger than rest in every theme.
+                        .hover(|style| style.bg(theme.color(Token::BgHover).rgba()))
+                        .active(|style| style.bg(theme.color(Token::BgActive).rgba()))
+                        .child(
+                            // The primary text at a tenth of its strength.
+                            div().absolute().inset_0().rounded(px(RADIUS)).bg(
+                                crate::theme::tinted(colour(Token::TextPrimary).into(), CLOSE_FILL),
+                            ),
+                        )
+                        .child(div().relative().child(shown::CLOSE_PEEK))
+                        .children(
+                            close_focused
+                                .then(|| ring::found(colour(Token::AccentPrimary), RADIUS)),
+                        )
+                        .on_key_down(cx.listener(
+                            |_, event: &gpui_kit::KeyDownEvent, window, cx| {
+                                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                    cx.stop_propagation();
+                                    window.dispatch_action(Box::new(ClosePeek), cx);
+                                }
+                            },
+                        ))
+                        .on_click(|_, window, cx| window.dispatch_action(Box::new(ClosePeek), cx))
+                        .test_support(),
+                )
+                .test_support();
         let column = div()
             .id("peek-column")
             .role(Role::Document)
@@ -576,6 +581,24 @@ mod tests {
             assert_eq!(scroll_by(step, height), by, "{step:?} {height}");
         }
         assert_eq!(LINE, 23.625);
+    }
+
+    #[test]
+    fn a_scene_divider_is_centred_whatever_characters_the_file_has() {
+        let body = "One\n\n---\n\n* * *\n\n___\n\nTwo --- three\n";
+        let got: Vec<(String, bool)> = paragraphs(body)
+            .into_iter()
+            .map(|p| (p.text, p.divider))
+            .collect();
+        let want = [
+            ("One", false),
+            ("---", true),
+            ("* * *", true),
+            ("___", true),
+            ("Two --- three", false),
+        ]
+        .map(|(text, divider)| (text.to_owned(), divider));
+        assert_eq!(got, want);
     }
 
     #[test]

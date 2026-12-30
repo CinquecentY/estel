@@ -56,6 +56,13 @@ pub fn inks(body: &str) -> Vec<(Range<usize>, Ink)> {
     runs
 }
 
+/// Whether `paragraph` is a scene divider as the loader reads one: a
+/// thematic break, whatever its characters (`---`, `* * *`, `___`).
+pub fn scene_divider(paragraph: &str) -> bool {
+    let mut events = Parser::new(paragraph);
+    matches!(events.next(), Some(Event::Rule)) && events.next().is_none()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -74,6 +81,25 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn a_scene_divider_is_any_thematic_break_and_nothing_else() {
+        let table = [
+            ("---", true),
+            ("* * *", true),
+            ("***", true),
+            ("___", true),
+            ("- - -", true),
+            ("--", false),
+            ("* *", false),
+            ("Text", false),
+            ("Text\n---", false),
+            ("", false),
+        ];
+        for (paragraph, divider) in table {
+            assert_eq!(scene_divider(paragraph), divider, "{paragraph:?}");
+        }
     }
 
     #[test]
