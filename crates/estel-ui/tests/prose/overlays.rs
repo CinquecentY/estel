@@ -707,7 +707,7 @@ fn nth_pin_point(page: &Page, nth: usize) -> (f32, f32) {
 }
 
 #[test]
-fn a_right_click_on_another_pin_opens_its_menu_at_once() {
+fn a_right_click_on_another_pin_only_closes_the_menu_and_the_next_opens_its_own() {
     let mut page = with_text("One [TODO] two [RETCON] three.\n");
     // The second pin first: its menu hangs to the right of it, clear of the
     // first pin.
@@ -715,6 +715,9 @@ fn a_right_click_on_another_pin_opens_its_menu_at_once() {
     press(&mut page, first, MouseButton::Right);
     let first_menu = menu_target_id(&page).expect("a menu");
     let second = nth_pin_point(&page, 0);
+    // While a menu is open a press outside it only closes it.
+    press(&mut page, second, MouseButton::Right);
+    assert!(!menu_open(&page), "the press only closed the menu");
     press(&mut page, second, MouseButton::Right);
     let second_menu = menu_target_id(&page).expect("the other pin's menu");
     assert_ne!(first_menu, second_menu);

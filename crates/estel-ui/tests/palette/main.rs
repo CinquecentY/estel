@@ -11,6 +11,7 @@ use gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext, VisualTestCo
 
 mod acting;
 mod limits;
+mod menus;
 mod rules;
 #[path = "../support/mod.rs"]
 mod support;

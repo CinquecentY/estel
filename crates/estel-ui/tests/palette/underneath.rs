@@ -26,21 +26,17 @@ enum Spot {
     Bubble,
     Plus,
     BlockMenu,
-    BlockMenuOutside,
 }
 
 impl Spot {
     /// The places of the tools the page draws under the Bubble choice.
     fn bubble_mode(self) -> bool {
-        matches!(
-            self,
-            Spot::Bubble | Spot::Plus | Spot::BlockMenu | Spot::BlockMenuOutside
-        )
+        matches!(self, Spot::Bubble | Spot::Plus | Spot::BlockMenu)
     }
 }
 
 /// Every place, with the block that holds it.
-const SPOTS: [(Spot, &str); 12] = [
+const SPOTS: [(Spot, &str); 11] = [
     (Spot::PaletteList, "the palette's cover (kit/cover.rs)"),
     (Spot::PaletteField, "the palette's cover (kit/cover.rs)"),
     (Spot::PaletteOutside, "the palette's cover (kit/cover.rs)"),
@@ -67,24 +63,20 @@ const SPOTS: [(Spot, &str); 12] = [
     (Spot::Bubble, "the bubble (prose/tools.rs)"),
     (Spot::Plus, "the + (prose/tools.rs)"),
     (Spot::BlockMenu, "the menu (kit/menu.rs)"),
-    (
-        Spot::BlockMenuOutside,
-        "the menu's press outside (kit/menu.rs)",
-    ),
 ];
 
 /// What lies under the surfaces: the tabs, the page and the settings.
 #[derive(Debug, PartialEq)]
-struct Under {
-    panes: Vec<(Vec<Place>, Option<usize>)>,
-    active_pane: usize,
-    selection: String,
-    format: String,
-    scroll: String,
-    settings: estel_io::settings::Settings,
+pub(super) struct Under {
+    pub(super) panes: Vec<(Vec<Place>, Option<usize>)>,
+    pub(super) active_pane: usize,
+    pub(super) selection: String,
+    pub(super) format: String,
+    pub(super) scroll: String,
+    pub(super) settings: estel_io::settings::Settings,
 }
 
-fn under(cx: &mut TestAppContext, win: &Win) -> Under {
+pub(super) fn under(cx: &mut TestAppContext, win: &Win) -> Under {
     let panes = panes(cx, win);
     win.view.read_with(cx, |main, cx| {
         let page = main.prose().read(cx);
@@ -101,15 +93,15 @@ fn under(cx: &mut TestAppContext, win: &Win) -> Under {
 
 /// What floats: the palette, Settings, its font list and a dot's card.
 #[derive(Debug, PartialEq)]
-struct Floats {
-    palette: bool,
-    settings: bool,
-    font_list: bool,
-    card: bool,
-    menu: bool,
+pub(super) struct Floats {
+    pub(super) palette: bool,
+    pub(super) settings: bool,
+    pub(super) font_list: bool,
+    pub(super) card: bool,
+    pub(super) menu: bool,
 }
 
-fn floats(cx: &mut TestAppContext, win: &Win) -> Floats {
+pub(super) fn floats(cx: &mut TestAppContext, win: &Win) -> Floats {
     let card = shows(cx, win, "settings-card-font_size");
     win.view.read_with(cx, |main, _| {
         let panel = main.settings_panel().filter(|panel| !panel.is_closing());
@@ -126,7 +118,12 @@ fn floats(cx: &mut TestAppContext, win: &Win) -> Floats {
 /// A story whose first scene is long enough to scroll, with one setting of
 /// its own, in a window low enough that Settings lies over the format bar.
 /// With `bubble` the story takes the Bubble choice instead of the bar.
-async fn long_story(cx: &mut TestAppContext, bubble: bool) -> Win {
+pub(super) async fn long_story(cx: &mut TestAppContext, bubble: bool) -> Win {
+    long_story_from(cx, bubble, "").await
+}
+
+/// The same story, its first line starting with `first`.
+pub(super) async fn long_story_from(cx: &mut TestAppContext, bubble: bool, first: &str) -> Win {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     write(root, ".story/manifest.yaml", MANIFEST);
@@ -147,7 +144,7 @@ async fn long_story(cx: &mut TestAppContext, bubble: bool) -> Win {
     write(
         root,
         "manuscript/One/a.md",
-        &format!("---\nid: s1\n---\n\n{long}"),
+        &format!("---\nid: s1\n---\n\n{first}{long}"),
     );
     write(root, "manuscript/One/b.md", "---\nid: s2\n---\n\nBeta.\n");
     write(root, "manuscript/Two/c.md", "---\nid: s3\n---\n\nGamma.\n");
@@ -158,7 +155,7 @@ async fn long_story(cx: &mut TestAppContext, bubble: bool) -> Win {
     win
 }
 
-fn bounds(cx: &mut TestAppContext, win: &Win, id: &'static str) -> Bounds<Pixels> {
+pub(super) fn bounds(cx: &mut TestAppContext, win: &Win, id: &'static str) -> Bounds<Pixels> {
     with(cx, win, |window, _| window.find(id).bounds())
 }
 
@@ -182,7 +179,7 @@ fn float(cx: &mut TestAppContext, win: &Win, spot: Spot) {
         }
         Spot::Bubble => press(cx, win, "ctrl-home shift-end"),
         Spot::Plus => press(cx, win, "ctrl-home end enter"),
-        Spot::BlockMenu | Spot::BlockMenuOutside => {
+        Spot::BlockMenu => {
             press(cx, win, "ctrl-home end enter");
             click(cx, win, "format-plus");
         }
@@ -214,7 +211,7 @@ fn close_all(cx: &mut TestAppContext, win: &Win) {
 }
 
 /// Puts the pointer where nothing reacts to it.
-fn away(cx: &mut TestAppContext, win: &Win) {
+pub(super) fn away(cx: &mut TestAppContext, win: &Win) {
     let bar = bounds(cx, win, "status-bar");
     pointer(cx, win, point(bar.right() - px(4.0), bar.center().y));
     cx.executor().advance_clock(Duration::from_millis(600));
@@ -222,7 +219,7 @@ fn away(cx: &mut TestAppContext, win: &Win) {
     draw(cx, win);
 }
 
-fn pointer(cx: &mut TestAppContext, win: &Win, at: Point<Pixels>) {
+pub(super) fn pointer(cx: &mut TestAppContext, win: &Win, at: Point<Pixels>) {
     let mut visual = VisualTestContext::from_window(win.handle, cx);
     visual.simulate_event(MouseMoveEvent {
         position: at,
@@ -233,7 +230,7 @@ fn pointer(cx: &mut TestAppContext, win: &Win, at: Point<Pixels>) {
     draw(cx, win);
 }
 
-fn wheel(cx: &mut TestAppContext, win: &Win, at: Point<Pixels>) {
+pub(super) fn wheel(cx: &mut TestAppContext, win: &Win, at: Point<Pixels>) {
     pointer(cx, win, at);
     let mut visual = VisualTestContext::from_window(win.handle, cx);
     visual.simulate_event(ScrollEvent {
@@ -246,7 +243,7 @@ fn wheel(cx: &mut TestAppContext, win: &Win, at: Point<Pixels>) {
     draw(cx, win);
 }
 
-fn press_down_up(cx: &mut TestAppContext, win: &Win, at: Point<Pixels>) {
+pub(super) fn press_down_up(cx: &mut TestAppContext, win: &Win, at: Point<Pixels>) {
     pointer(cx, win, at);
     let mut visual = VisualTestContext::from_window(win.handle, cx);
     visual.simulate_event(MouseDownEvent {
@@ -267,7 +264,7 @@ fn press_down_up(cx: &mut TestAppContext, win: &Win, at: Point<Pixels>) {
 }
 
 /// Whether a tooltip shows after the pointer rests at `at`.
-fn tooltip_after_rest(cx: &mut TestAppContext, win: &Win, at: Point<Pixels>) -> bool {
+pub(super) fn tooltip_after_rest(cx: &mut TestAppContext, win: &Win, at: Point<Pixels>) -> bool {
     pointer(cx, win, at);
     cx.executor().advance_clock(Duration::from_millis(600));
     cx.run_until_parked();
@@ -377,19 +374,6 @@ fn points(cx: &mut TestAppContext, win: &Win, spot: Spot, controls: &Controls) -
                 press: inside(page, point(menu.center().x, menu.top() + px(2.0))),
             }
         }
-        Spot::BlockMenuOutside => {
-            let menu = bounds(cx, win, "menu");
-            let at = point(page.center().x, page.bottom() - px(60.0));
-            assert!(!menu.contains(&at));
-            // Every menu lets a right press through to open another menu
-            // where it lands, so it lays no cover: the pointer outside it
-            // still reaches what is there.
-            Points {
-                wheel: None,
-                hover: None,
-                press: inside(page, at),
-            }
-        }
     };
     if let Some(at) = points.hover {
         assert!(
@@ -434,9 +418,7 @@ fn after_press(spot: Spot) -> Floats {
         Spot::FontList => (false, true, false, false),
         Spot::FontListOutside => (false, true, false, false),
         Spot::DotCard => (false, true, false, true),
-        Spot::Bubble | Spot::Plus | Spot::BlockMenu | Spot::BlockMenuOutside => {
-            (false, false, false, false)
-        }
+        Spot::Bubble | Spot::Plus | Spot::BlockMenu => (false, false, false, false),
     };
     Floats {
         palette,

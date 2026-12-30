@@ -430,10 +430,9 @@ impl MainWindow {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &gpui_kit::MouseDownEvent, window, cx| {
+                    // The focus stays where it was, so the menu gives it
+                    // back there when it closes.
                     if let Some((pane, index)) = this.panes.workspace.find(id) {
-                        if let Some(focus) = this.panes.tab_focus(id).cloned() {
-                            window.focus(&focus, cx);
-                        }
                         let anchor = Area {
                             x: f32::from(event.position.x),
                             y: f32::from(event.position.y),

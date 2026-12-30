@@ -10,8 +10,9 @@
 //! out over 80 ms; opened by a key, or with reduced motion, it appears and
 //! goes at once. It takes the keyboard focus while open (arrows, Home, End,
 //! Enter, Space, `Esc`, a row's first letter) and closes on a press outside
-//! it, when it loses the focus and on `Esc`; the press that closes it is
-//! marked as handled, so nothing under it acts on it. Whoever opened it gives
+//! it, when it loses the focus and on `Esc`. While it is open the shared
+//! cover lies under it: a press outside, left or right, only closes it, and
+//! nothing under it takes the pointer or the wheel. Whoever opened it gives
 //! the focus back.
 
 use std::rc::Rc;
@@ -22,8 +23,8 @@ use gpui_kit::base::{A11yDisabledExt, Positioner};
 use gpui_kit::{
     Anchor, App, BoxShadow, Context, EventEmitter, FocusHandle, InteractiveElement, IntoElement,
     KeyBinding, KeyDownEvent, MouseButton, ParentElement, Render, Role, SharedString,
-    StatefulInteractiveElement, Styled, TestSupportExt, Window, deferred, div, point, prelude::*,
-    px, svg,
+    StatefulInteractiveElement, Styled, TestSupportExt, Window, anchored, deferred, div, point,
+    prelude::*, px, svg,
 };
 
 use estel_workspace::overlay::Layer;
@@ -495,31 +496,17 @@ impl MenuView {
             }))
             .child(item.label.clone())
             .children(item.shortcut.map(|shortcut| {
-                div()
-                    .ml_auto()
-                    .pl(px(SHORTCUT_GAP))
-                    .font_family(MONO_FONT)
-                    .text_size(px(SHORTCUT_SIZE))
-                    .child(menu_keys(
-                        &format!("menu-keys-{index}"),
-                        &shown(shortcut, Platform::of(cx)),
-                        shortcut_token,
-                        theme,
-                    ))
+                trailing().child(menu_keys(
+                    &format!("menu-keys-{index}"),
+                    &shown(shortcut, Platform::of(cx)),
+                    shortcut_token,
+                    theme,
+                ))
             }))
-            .children(item.hint.map(|hint| {
-                div()
-                    .ml_auto()
-                    .pl(px(SHORTCUT_GAP))
-                    .font_family(MONO_FONT)
-                    .font_features(gpui_kit::FontFeatures(std::sync::Arc::new(vec![(
-                        "tnum".into(),
-                        1,
-                    )])))
-                    .text_size(px(SHORTCUT_SIZE))
-                    .text_color(colour(shortcut_token))
-                    .child(hint)
-            }))
+            .children(
+                item.hint
+                    .map(|hint| trailing().text_color(colour(shortcut_token)).child(hint)),
+            )
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 let muted =
                     matches!(this.entries.get(index), Some(MenuEntry::Item(item)) if item.muted);
@@ -536,6 +523,15 @@ impl MenuView {
             .test_support()
             .into_any_element()
     }
+}
+
+/// The mono text at a row's right end: a shortcut's caps or a typed hint.
+fn trailing() -> gpui_kit::Div {
+    div()
+        .ml_auto()
+        .pl(px(SHORTCUT_GAP))
+        .font_family(MONO_FONT)
+        .text_size(px(SHORTCUT_SIZE))
 }
 
 impl Render for MenuView {
@@ -590,18 +586,7 @@ impl Render for MenuView {
             .test_support()
             .track_focus(&self.focus)
             .when(!closing, |menu| {
-                menu.on_mouse_down_out(cx.listener(
-                    |this, event: &gpui_kit::MouseDownEvent, window, cx| {
-                        // The press that closes the menu is the menu's, except
-                        // a right press, which may open another menu where it
-                        // lands.
-                        if event.button != MouseButton::Right {
-                            window.prevent_default();
-                        }
-                        this.close(None, cx);
-                    },
-                ))
-                .on_action(cx.listener(|this, _: &MenuNext, _, cx| {
+                menu.on_action(cx.listener(|this, _: &MenuNext, _, cx| {
                     let next = step(&this.entries, this.highlighted, false);
                     this.highlight(next, cx);
                 }))
@@ -651,7 +636,20 @@ impl Render for MenuView {
         } else {
             positioner.occlude()
         };
-        deferred(positioner.child(surface))
+        let menu = positioner.child(surface);
+        // While the menu is open the cover under it takes every press, the
+        // pointer and the wheel: a press outside only closes the menu.
+        let layer = if closing {
+            menu.into_any_element()
+        } else {
+            let this = cx.entity().downgrade();
+            crate::kit::cover::outside("menu-cover", window.viewport_size(), move |_, cx| {
+                let _ = this.update(cx, |menu, cx| menu.close(None, cx));
+            })
+            .child(menu)
+            .into_any_element()
+        };
+        deferred(anchored().position(point(px(0.0), px(0.0))).child(layer))
             .with_priority(Layer::Transient.priority())
             .into_any_element()
     }
