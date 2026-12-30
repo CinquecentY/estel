@@ -208,6 +208,14 @@ impl Theme {
     }
 }
 
+/// The knob of a switch: white in every theme, on the accent and off it.
+pub const SWITCH_KNOB: Color = Color {
+    red: 0xFF,
+    green: 0xFF,
+    blue: 0xFF,
+    alpha: 1.0,
+};
+
 /// The theme the program is showing. It is a GPUI global, so every window
 /// reads the same one.
 pub struct ActiveTheme(pub Theme);

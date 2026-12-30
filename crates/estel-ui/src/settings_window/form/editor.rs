@@ -2,11 +2,22 @@
 
 use estel_io::settings::{Key, Value};
 use gpui_kit::{
-    AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Role,
+    AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Rgba, Role,
     StatefulInteractiveElement, Styled, TestSupportExt, Window, div, px,
 };
 
 use super::*;
+
+/// The track and the knob of a switch, `on` or off: the knob is white in
+/// every theme and either state.
+fn switch_inks(on: bool, theme: &Theme) -> (Rgba, Rgba) {
+    let track = if on {
+        Token::AccentPrimary
+    } else {
+        Token::BorderStrong
+    };
+    (theme.color(track).rgba(), crate::theme::SWITCH_KNOB.rgba())
+}
 
 impl MainWindow {
     pub(super) fn editor_safety(
@@ -26,11 +37,7 @@ impl MainWindow {
             .w(px(SWITCH_WIDTH))
             .h(px(SWITCH_HEIGHT))
             .rounded(px(SWITCH_HEIGHT / 2.0))
-            .bg(ink.of(if on {
-                Token::AccentPrimary
-            } else {
-                Token::BorderStrong
-            }))
+            .bg(switch_inks(on, &ink.0).0)
             .child(
                 div()
                     .absolute()
@@ -39,7 +46,7 @@ impl MainWindow {
                     .w(px(KNOB))
                     .h(px(KNOB))
                     .rounded(px(KNOB / 2.0))
-                    .bg(ink.of(Token::OnAccent)),
+                    .bg(switch_inks(on, &ink.0).1),
             );
         if editable {
             switch = switch
@@ -125,5 +132,31 @@ impl MainWindow {
                 autosave,
             ))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::ThemeName;
+
+    /// Off on the strong border, on on the accent, a white knob in both,
+    /// in each of the three themes.
+    #[test]
+    fn the_knob_is_white_on_and_off_in_every_theme() {
+        let white = gpui_kit::Rgba {
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 1.0,
+        };
+        for name in ThemeName::ALL {
+            let theme = Theme::new(name);
+            for (on, track) in [(false, Token::BorderStrong), (true, Token::AccentPrimary)] {
+                let (shown_track, knob) = switch_inks(on, &theme);
+                assert_eq!(knob, white, "{name:?} on={on}");
+                assert_eq!(shown_track, theme.color(track).rgba(), "{name:?} on={on}");
+            }
+        }
     }
 }

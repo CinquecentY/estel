@@ -535,8 +535,7 @@ pub fn couldnt_create(kind: estel_io::creation::Kind, title: Option<&str>) -> St
     }
 }
 
-/// The heading of the prompt about files that could not be saved.
-/// Where a hover text puts the story's title.
+/// The hover text of a mark in Global Defaults, with the story's title.
 pub fn overridden_in(story: &str) -> String {
     OVERRIDDEN_IN.replace("{story}", story)
 }
@@ -550,6 +549,7 @@ pub fn changes(count: usize) -> String {
     }
 }
 
+/// The heading of the prompt about files that could not be saved.
 pub fn couldnt_save_files(count: usize) -> String {
     if count == 1 {
         COULDNT_SAVE_ONE_FILE.to_owned()
