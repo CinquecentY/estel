@@ -64,6 +64,8 @@ gpui_kit::actions!(
         StartChord,
         ToggleLeftDock,
         OpenSettings,
+        QuickOpen,
+        CommandPalette,
         PressRail,
         RailUp,
         RailDown,

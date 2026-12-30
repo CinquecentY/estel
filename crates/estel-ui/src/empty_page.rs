@@ -1,6 +1,7 @@
-//! The page of a project with no scene yet: a heading, one sentence, and
-//! `+ New Scene`, which makes the first scene as the tree's `+` does. The
-//! dock says "No scenes yet." while the tree has no row.
+//! The page of a project with no scene yet: a heading, one sentence,
+//! `+ New Scene`, which makes the first scene as the tree's `+` does, and
+//! under a hairline the `Command Palette` row with its keys. The dock says
+//! "No scenes yet." while the tree has no row.
 
 use std::rc::Rc;
 
@@ -28,6 +29,11 @@ pub const NOTE_TEXT: f32 = 12.0;
 pub const NOTE_LINE: f32 = 18.0;
 pub const NOTE_TOP: f32 = 16.0;
 pub const NOTE_SIDE: f32 = 12.0;
+/// The hairline over the `Command Palette` row: 18 px above, 8 px below,
+/// 12 px in from either side.
+pub const HAIRLINE_ABOVE: f32 = 18.0;
+pub const HAIRLINE_BELOW: f32 = 8.0;
+pub const HAIRLINE_SIDE: f32 = 12.0;
 
 impl MainWindow {
     /// Whether the project's reading order lists no scene at all. A scene
@@ -52,6 +58,16 @@ impl MainWindow {
                 main.start_naming(Kind::Scene, Origin::Plus { selected: None }, window, cx);
             });
         });
+        let this = cx.entity().downgrade();
+        let palette: Press = Rc::new(move |window, cx| {
+            let _ = this.update(cx, |main, cx| {
+                main.palette_key(crate::palette::Mode::Commands, window, cx);
+            });
+        });
+        let keys = crate::keymap::shown(
+            crate::keymap::Shortcut::CommandPalette,
+            crate::keymap::Platform::of(cx),
+        );
         div()
             .id("empty-project")
             .role(Role::Group)
@@ -109,6 +125,28 @@ impl MainWindow {
                         &theme,
                         window,
                         new_scene,
+                    ))
+                    .child(
+                        div()
+                            .id("empty-project-hairline")
+                            .mt(px(HAIRLINE_ABOVE))
+                            .mb(px(HAIRLINE_BELOW))
+                            .mx(px(HAIRLINE_SIDE))
+                            .h(px(1.0))
+                            .bg(colour(Token::BorderSubtle))
+                            .test_support(),
+                    )
+                    .child(row(
+                        "empty-project-command-palette",
+                        Some("terminal-window"),
+                        shown::COMMAND_PALETTE.into(),
+                        None,
+                        Some(("empty-project-palette-keys", keys)),
+                        &self.panes.palette_row_focus,
+                        self.keyboard_ring,
+                        &theme,
+                        window,
+                        palette,
                     )),
             )
             .test_support()

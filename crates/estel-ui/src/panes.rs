@@ -39,8 +39,11 @@ pub struct Panes {
     pub strip_focus: [FocusHandle; 2],
     /// The `Split Pane` button of each pane.
     pub split_focus: [FocusHandle; 2],
-    /// Pane 1 with no tab: one stop of the focus.
+    /// Pane 1 with no tab: one stop of the focus; on the page of a project
+    /// with no scene, its `+ New Scene` row.
     pub empty_focus: FocusHandle,
+    /// The `Command Palette` row of the page of a project with no scene.
+    pub palette_row_focus: FocusHandle,
     pub scroll: [ScrollHandle; 2],
     /// The active tab of each pane and the pane's width as last brought
     /// into view, and how many frames still bring it.
@@ -69,6 +72,7 @@ impl Panes {
             strip_focus: [cx.focus_handle(), cx.focus_handle()],
             split_focus: [cx.focus_handle(), cx.focus_handle()],
             empty_focus: cx.focus_handle(),
+            palette_row_focus: cx.focus_handle().tab_stop(true),
             scroll: [ScrollHandle::new(), ScrollHandle::new()],
             in_view: [(None, 0.0, 0); 2],
             pages: Rc::default(),
@@ -285,12 +289,10 @@ impl MainWindow {
         cx.notify();
     }
 
-    /// Whether a menu or a dialog is open, or a new row is being named:
-    /// the window's own shortcuts then do nothing.
+    /// Whether a menu, a dialog, Settings or the palette is open, or a new
+    /// row is being named: the window's own shortcuts then do nothing.
     pub(crate) fn something_floats(&self) -> bool {
-        self.overlays.menu.is_some()
-            || self.overlays.controller.floating().is_some()
-            || self.naming().is_some()
+        !self.key_acts(crate::floating_keys::WindowKey::Other)
     }
 
     /// `Split Pane`.
@@ -298,15 +300,16 @@ impl MainWindow {
         self.change_tabs(Then::FocusPage, window, cx, |w| w.split());
     }
 
-    /// Closes the tab at `index` of `pane`. Its text stays in the shared
-    /// document and is saved as before.
-    pub(crate) fn close_tab(
+    /// Closes the tab at `index` of `pane`, and first whatever floats. Its
+    /// text stays in the shared document and is saved as before.
+    pub fn close_tab(
         &mut self,
         pane: usize,
         index: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.close_what_floats(window, cx);
         let focus_was_there = self.pane_has_focus(pane, window, cx);
         let then = if focus_was_there {
             Then::FocusPage
@@ -318,6 +321,7 @@ impl MainWindow {
 
     /// `Ctrl+W`: closes the active tab of the active pane.
     pub(crate) fn close_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_what_floats(window, cx);
         let pane = self.panes.workspace.active_pane();
         if let Some(index) = self.panes.workspace.panes()[pane].active() {
             self.change_tabs(Then::FocusPage, window, cx, |w| w.close(pane, index));

@@ -1,6 +1,6 @@
 //! The 36 px bar across the top of the window: the mark, the name, the
-//! story's title, an empty middle that moves the window, and the window's
-//! three buttons on the right.
+//! story's title, an empty middle that moves the window, the Quick Open
+//! icon of a project window, and the window's three buttons on the right.
 
 use std::rc::Rc;
 
@@ -12,7 +12,9 @@ use gpui_kit::{
 };
 
 use crate::kit::chrome::{Frame, Part};
+use crate::kit::tooltip::{self, TooltipText};
 use crate::mark::mark;
+use crate::shown_text as shown;
 use crate::theme::{ActiveTheme, Token};
 
 /// The height of the bar, in every state and at every size.
@@ -36,6 +38,18 @@ const BUTTON_RADIUS: f32 = 4.0;
 const ICON: f32 = 16.0;
 /// The `square` icon is drawn smaller so that it looks as heavy as the others.
 const SQUARE_ICON: f32 = 13.0;
+
+/// The Quick Open icon: 28 px square with 4 px corners, a 16 px icon, and a
+/// 1 px hairline 8 px either side of it before the window buttons.
+pub const QUICK_OPEN_BUTTON: f32 = 28.0;
+const QUICK_OPEN_RADIUS: f32 = 4.0;
+const SLOT_DIVIDER_MARGIN: f32 = 8.0;
+
+/// What the Quick Open icon opens, and where its tooltip shows.
+pub struct QuickOpenIcon {
+    pub press: crate::launcher::Press,
+    pub tooltips: gpui_kit::Entity<gpui_kit::base::TooltipOverlay>,
+}
 
 /// What a window button is called aloud.
 pub use crate::shown_text::{CLOSE, MAXIMISE, MINIMISE, RESTORE};
@@ -69,6 +83,10 @@ pub struct TitleBar {
     /// A press on the empty middle that may still become a move.
     pressed: bool,
     close: CloseWindow,
+    /// The Quick Open icon, in a window that can have one.
+    quick_open: Option<QuickOpenIcon>,
+    /// Quick Open is open: the icon shows pressed.
+    quick_open_shown: bool,
 }
 
 impl TitleBar {
@@ -77,10 +95,117 @@ impl TitleBar {
             title,
             pressed: false,
             close,
+            quick_open: None,
+            quick_open_shown: false,
         }
     }
 
     /// Shows `title` as the story's title, or none.
+    /// Gives the bar its Quick Open icon. It shows while the bar shows a
+    /// story's title, so never on the Launcher.
+    pub fn set_quick_open(&mut self, icon: QuickOpenIcon) {
+        self.quick_open = Some(icon);
+    }
+
+    /// Shows the icon pressed while Quick Open is open.
+    pub fn show_quick_open(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.quick_open_shown != open {
+            self.quick_open_shown = open;
+            cx.notify();
+        }
+    }
+
+    pub fn quick_open_shown(&self) -> bool {
+        self.quick_open_shown
+    }
+
+    /// The Quick Open icon and its hairline, `right` px from the window's
+    /// right edge, when the bar shows a story.
+    fn quick_open(
+        &self,
+        right: f32,
+        window: &Window,
+        cx: &App,
+    ) -> Option<[gpui_kit::AnyElement; 2]> {
+        let icon = self.quick_open.as_ref().filter(|_| self.title.is_some())?;
+        let theme = cx.global::<ActiveTheme>().0;
+        let colour = |token| theme.color(token).rgba();
+        let keys = crate::keymap::shown(
+            crate::keymap::Shortcut::QuickOpen,
+            crate::keymap::Platform::of(cx),
+        );
+        let width = f32::from(window.viewport_size().width);
+        let left = width - right - QUICK_OPEN_BUTTON;
+        let top = (HEIGHT - QUICK_OPEN_BUTTON) / 2.0;
+        let (layer, leave_layer, press_layer) = (
+            icon.tooltips.clone(),
+            icon.tooltips.clone(),
+            icon.tooltips.clone(),
+        );
+        let press = icon.press.clone();
+        let open = self.quick_open_shown;
+        let button = div()
+            .id("title-bar-quick-open")
+            .group("title-bar-quick-open")
+            .role(Role::Button)
+            .aria_label(shown::QUICK_OPEN)
+            .aria_toggled(open.into())
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(QUICK_OPEN_BUTTON))
+            .rounded(px(QUICK_OPEN_RADIUS))
+            .when(open, |button| button.bg(colour(Token::AccentSubtle)))
+            .when(!open, |button| {
+                button
+                    .hover(|style| style.bg(colour(Token::BgHover)))
+                    .active(|style| style.bg(colour(Token::BgActive)))
+            })
+            .child(
+                svg()
+                    .path(icons::path("magnifying-glass", Weight::Regular))
+                    .size(px(ICON))
+                    .text_color(colour(Token::TextSecondary)),
+            )
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+                tooltip::dismiss(&press_layer, cx);
+            })
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                press(window, cx);
+            })
+            .on_hover(move |hovered, window, cx| {
+                if *hovered {
+                    tooltip::show(
+                        &layer,
+                        TooltipText::plain(shown::QUICK_OPEN).with_keys(keys.clone()),
+                        tooltip::rect(left, top, QUICK_OPEN_BUTTON, QUICK_OPEN_BUTTON),
+                        gpui_kit::base::Placement::Bottom,
+                        top,
+                        window,
+                        cx,
+                    );
+                } else {
+                    tooltip::leave(&leave_layer, window, cx);
+                }
+            })
+            .test_support()
+            .into_any_element();
+        let hairline = div()
+            .id("title-bar-slot-divider")
+            .flex_none()
+            .mx(px(SLOT_DIVIDER_MARGIN))
+            .w(px(1.0))
+            .h(px(DIVIDER_HEIGHT))
+            .bg(colour(Token::BorderStrong))
+            .test_support()
+            .into_any_element();
+        Some([button, hairline])
+    }
+
     pub fn set_title(&mut self, title: Option<SharedString>, cx: &mut Context<Self>) {
         self.title = title;
         cx.notify();
@@ -242,6 +367,8 @@ impl Render for TitleBar {
         } else {
             Vec::new()
         };
+        let right = buttons.len() as f32 * BUTTON + 2.0 * SLOT_DIVIDER_MARGIN + 1.0;
+        let quick_open = self.quick_open(right, window, cx);
         div()
             .id("title-bar")
             .flex()
@@ -265,9 +392,17 @@ impl Render for TitleBar {
                     .flex_none()
                     .h_full()
                     .items_center()
-                    // Where the Quick Open icon and the dock toggles go once
-                    // they work. Empty until then.
-                    .child(div().id("title-bar-slot").flex_none().test_support())
+                    // The Quick Open icon; the dock toggles join it once
+                    // they work.
+                    .child(
+                        div()
+                            .id("title-bar-slot")
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .children(quick_open.into_iter().flatten())
+                            .test_support(),
+                    )
                     .children(buttons)
                     .test_support(),
             )

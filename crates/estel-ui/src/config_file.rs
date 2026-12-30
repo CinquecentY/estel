@@ -54,6 +54,19 @@ impl ConfigFile {
         self.config.settings.as_ref()
     }
 
+    /// The ids of the commands last run from the Command Palette.
+    pub fn recent_commands(&self) -> Option<&[String]> {
+        self.config.recent_commands.as_deref()
+    }
+
+    /// Writes `list` as the commands last run from the palette. A failure
+    /// is named on standard error only; the list holds for the session.
+    pub(crate) fn remember_commands(&mut self, list: Vec<String>) {
+        if let Err(error) = self.change(|config| config.recent_commands = Some(list)) {
+            eprintln!("estel: {error}");
+        }
+    }
+
     /// The list of projects opened lately lives beside this file.
     pub(crate) fn recent_file(&self) -> PathBuf {
         self.path.with_file_name(estel_io::recent::FILE_NAME)

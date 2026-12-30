@@ -194,7 +194,7 @@ impl MainWindow {
                 .is_some_and(|p| !p.is_closing())
             {
                 this.close_settings(window, cx);
-            } else if this.overlays.menu.is_none() && this.naming().is_none() {
+            } else if this.key_acts(crate::floating_keys::WindowKey::Other) {
                 this.open_settings(window, cx);
             }
         }))

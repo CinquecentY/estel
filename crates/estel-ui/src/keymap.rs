@@ -8,11 +8,11 @@ use gpui_kit::{App, Global, KeyBinding, SharedString};
 use crate::prose::nav::Step;
 use crate::tree::{NAME_CONTEXT, StayInNameField};
 use crate::{
-    CloseTab, CopySelection, CutSelection, DeleteWordBackward, DeleteWordForward, EDITOR_CONTEXT,
-    FocusFirstPane, FocusSecondPane, MoveCaret, NewProject, NextRecentTab, NextTab,
-    OpenProjectFolder, OpenSettings, Paste, PasteAsPlainText, PreviousRecentTab, PreviousTab, Redo,
-    SaveAll, SelectAll, StartChord, ToggleBold, ToggleItalic, ToggleLeftDock, ToggleMarkerNotes,
-    ToggleStrike, Undo, WINDOW_CONTEXT,
+    CloseTab, CommandPalette, CopySelection, CutSelection, DeleteWordBackward, DeleteWordForward,
+    EDITOR_CONTEXT, FocusFirstPane, FocusSecondPane, MoveCaret, NewProject, NextRecentTab, NextTab,
+    OpenProjectFolder, OpenSettings, Paste, PasteAsPlainText, PreviousRecentTab, PreviousTab,
+    QuickOpen, Redo, SaveAll, SelectAll, StartChord, ToggleBold, ToggleItalic, ToggleLeftDock,
+    ToggleMarkerNotes, ToggleStrike, Undo, WINDOW_CONTEXT,
 };
 
 /// The system whose keys are bound and shown, chosen once at launch.
@@ -32,6 +32,8 @@ pub enum Shortcut {
     NewProject,
     OpenProjectFolder,
     OpenSettings,
+    QuickOpen,
+    CommandPalette,
 }
 
 /// One binding: its keys on Windows and Linux and on macOS, its key
@@ -244,6 +246,20 @@ pub static KEYMAP: &[Entry] = &[
         OpenSettings,
         Shortcut::OpenSettings
     ),
+    entry!(
+        "ctrl-p",
+        "cmd-p",
+        WINDOW_CONTEXT,
+        QuickOpen,
+        Shortcut::QuickOpen
+    ),
+    entry!(
+        "ctrl-shift-p",
+        "cmd-shift-p",
+        WINDOW_CONTEXT,
+        CommandPalette,
+        Shortcut::CommandPalette
+    ),
     entry!("ctrl-k", "cmd-k", WINDOW_CONTEXT, StartChord),
     entry!("ctrl-k b", "cmd-k b", WINDOW_CONTEXT, ToggleLeftDock),
     entry!(
@@ -292,6 +308,24 @@ pub struct Shown {
     pub spoken: String,
 }
 
+impl Shown {
+    /// The menu's text as plain words, for a sentence: on macOS each
+    /// modifier icon becomes its sign.
+    pub fn plain(&self) -> String {
+        self.menu
+            .iter()
+            .map(|piece| match piece {
+                MenuPiece::Text(text) => text.as_str(),
+                MenuPiece::Icon("control") => "\u{2303}",
+                MenuPiece::Icon("option") => "\u{2325}",
+                MenuPiece::Icon("arrow-fat-up") => "\u{21e7}",
+                MenuPiece::Icon("command") => "\u{2318}",
+                MenuPiece::Icon(_) => "",
+            })
+            .collect()
+    }
+}
+
 /// A key the program has no name for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnknownKey(pub String);
@@ -308,7 +342,7 @@ const MODIFIERS: [(&str, Option<&str>, &str, &str, &str); 4] = [
 ];
 
 /// The cap and the spoken name of a key that is not a modifier: a letter,
-/// as its capital, the comma, or Escape.
+/// as its capital, a digit, the comma, Escape, or a page key.
 fn key_name(key: &str, platform: Platform) -> Option<(SharedString, SharedString)> {
     match key {
         "escape" => Some((
@@ -320,6 +354,12 @@ fn key_name(key: &str, platform: Platform) -> Option<(SharedString, SharedString
             "Escape".into(),
         )),
         "," => Some((",".into(), "Comma".into())),
+        "pageup" => Some(("PgUp".into(), "Page Up".into())),
+        "pagedown" => Some(("PgDn".into(), "Page Down".into())),
+        _ if key.len() == 1 && key.bytes().all(|byte| (b'1'..=b'9').contains(&byte)) => {
+            let digit = SharedString::from(key.to_owned());
+            Some((digit.clone(), digit))
+        }
         _ if key.len() == 1 && key.bytes().all(|byte| byte.is_ascii_lowercase()) => {
             let capital = SharedString::from(key.to_ascii_uppercase());
             Some((capital.clone(), capital))
@@ -415,6 +455,23 @@ pub fn shown(shortcut: Shortcut, platform: Platform) -> Shown {
         Platform::Mac => entry.mac,
     };
     shown_keys(keys, platform).expect("every shown shortcut has names for its keys")
+}
+
+/// The keys of `action` as they show on `platform`: the first binding the
+/// keymap has for it, when it has one with names for its keys.
+pub fn shown_for(action: &dyn gpui_kit::Action, platform: Platform) -> Option<Shown> {
+    KEYMAP.iter().find_map(|entry| {
+        let keys = match platform {
+            Platform::WindowsLinux => entry.keys,
+            Platform::Mac => entry.mac,
+        };
+        let binding = (entry.bind)(keys, Some(entry.context));
+        binding
+            .action()
+            .partial_eq(action)
+            .then(|| shown_keys(keys, platform).ok())
+            .flatten()
+    })
 }
 
 /// Binds every entry with its keys on `platform`.

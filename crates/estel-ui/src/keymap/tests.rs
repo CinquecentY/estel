@@ -4,11 +4,11 @@ use super::{Cap, KEYMAP, MenuPiece, Platform, Shortcut, UnknownKey, shown, shown
 use crate::prose::nav::Step;
 use crate::tree::NAME_CONTEXT;
 use crate::{
-    CloseTab, CopySelection, CutSelection, DeleteWordBackward, DeleteWordForward, EDITOR_CONTEXT,
-    FocusFirstPane, FocusSecondPane, MoveCaret, NewProject, NextRecentTab, NextTab,
-    OpenProjectFolder, OpenSettings, Paste, PasteAsPlainText, PreviousRecentTab, PreviousTab, Redo,
-    SaveAll, SelectAll, StartChord, ToggleBold, ToggleItalic, ToggleLeftDock, ToggleMarkerNotes,
-    ToggleStrike, Undo, WINDOW_CONTEXT,
+    CloseTab, CommandPalette, CopySelection, CutSelection, DeleteWordBackward, DeleteWordForward,
+    EDITOR_CONTEXT, FocusFirstPane, FocusSecondPane, MoveCaret, NewProject, NextRecentTab, NextTab,
+    OpenProjectFolder, OpenSettings, Paste, PasteAsPlainText, PreviousRecentTab, PreviousTab,
+    QuickOpen, Redo, SaveAll, SelectAll, StartChord, ToggleBold, ToggleItalic, ToggleLeftDock,
+    ToggleMarkerNotes, ToggleStrike, Undo, WINDOW_CONTEXT,
 };
 
 fn caret(step: Step, extend: bool) -> Box<dyn Action> {
@@ -107,6 +107,8 @@ fn expected() -> Vec<(&'static str, &'static str, Box<dyn Action>, &'static str)
         ("ctrl-n", "cmd-n", Box::new(NewProject), win),
         ("ctrl-o", "cmd-o", Box::new(OpenProjectFolder), win),
         ("ctrl-,", "cmd-,", Box::new(OpenSettings), win),
+        ("ctrl-p", "cmd-p", Box::new(QuickOpen), win),
+        ("ctrl-shift-p", "cmd-shift-p", Box::new(CommandPalette), win),
         ("ctrl-k", "cmd-k", Box::new(StartChord), win),
         ("ctrl-k b", "cmd-k b", Box::new(ToggleLeftDock), win),
         ("ctrl-w", "cmd-w", Box::new(CloseTab), win),
@@ -247,6 +249,38 @@ fn every_shown_shortcut_has_its_caps_menu_text_and_spoken_label() {
             "Control Comma",
         ),
         (
+            Shortcut::QuickOpen,
+            WindowsLinux,
+            words(&[&["Ctrl", "P"]]),
+            text("Ctrl+P"),
+            "Control P",
+        ),
+        (
+            Shortcut::CommandPalette,
+            WindowsLinux,
+            words(&[&["Ctrl", "Shift", "P"]]),
+            text("Ctrl+Shift+P"),
+            "Control Shift P",
+        ),
+        (
+            Shortcut::QuickOpen,
+            Mac,
+            vec![vec![cmd(), Word("P".into())]],
+            vec![MenuPiece::Icon("command"), MenuPiece::Text("P".into())],
+            "Command P",
+        ),
+        (
+            Shortcut::CommandPalette,
+            Mac,
+            vec![vec![shift(), cmd(), Word("P".into())]],
+            vec![
+                MenuPiece::Icon("arrow-fat-up"),
+                MenuPiece::Icon("command"),
+                MenuPiece::Text("P".into()),
+            ],
+            "Shift Command P",
+        ),
+        (
             Shortcut::Bold,
             Mac,
             vec![vec![cmd(), Word("B".into())]],
@@ -318,6 +352,8 @@ fn every_shown_shortcut_is_bound_on_both_systems_as_it_shows() {
         Shortcut::NewProject,
         Shortcut::OpenProjectFolder,
         Shortcut::OpenSettings,
+        Shortcut::QuickOpen,
+        Shortcut::CommandPalette,
     ] {
         let entries: Vec<_> = KEYMAP
             .iter()
@@ -392,8 +428,8 @@ fn a_key_without_a_name_is_refused_not_guessed() {
         "ctrl-left",
         "f2",
         "ctrl-;",
-        "ctrl-1",
-        "pageup",
+        "ctrl-0",
+        "home",
         "cmd-b",
         "ctrl-",
         "ctrl-B",
@@ -419,4 +455,40 @@ fn a_modifier_written_twice_is_refused() {
         }
     }
     assert!(shown_keys("cmd-cmd-b", Platform::Mac).is_err());
+}
+
+#[test]
+fn digits_and_the_page_keys_have_names() {
+    let one = shown_keys("ctrl-1", Platform::WindowsLinux).unwrap();
+    assert_eq!(one.steps, words(&[&["Ctrl", "1"]]));
+    assert_eq!(one.menu, text("Ctrl+1"));
+    assert_eq!(one.spoken, "Control 1");
+    let down = shown_keys("ctrl-pagedown", Platform::WindowsLinux).unwrap();
+    assert_eq!(down.steps, words(&[&["Ctrl", "PgDn"]]));
+    assert_eq!(down.menu, text("Ctrl+PgDn"));
+    assert_eq!(down.spoken, "Control Page Down");
+    let up = shown_keys("cmd-pageup", Platform::Mac).unwrap();
+    assert_eq!(
+        up.steps,
+        vec![vec![Cap::Icon("command"), Cap::Word("PgUp".into())]]
+    );
+    assert_eq!(up.spoken, "Command Page Up");
+    assert_eq!(
+        shown_keys("ctrl-2", Platform::WindowsLinux).unwrap().spoken,
+        "Control 2"
+    );
+}
+
+#[test]
+fn the_keys_of_an_action_are_its_first_binding() {
+    use super::shown_for;
+    let redo = shown_for(&Redo, Platform::WindowsLinux).unwrap();
+    assert_eq!(redo.menu, text("Ctrl+Y"));
+    let save = shown_for(&SaveAll, Platform::Mac).unwrap();
+    assert_eq!(save.spoken, "Command S");
+    assert_eq!(
+        shown_for(&QuickOpen, Platform::WindowsLinux),
+        Some(shown(Shortcut::QuickOpen, Platform::WindowsLinux))
+    );
+    assert_eq!(shown_for(&crate::SplitPane, Platform::WindowsLinux), None);
 }

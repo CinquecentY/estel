@@ -128,10 +128,14 @@ impl MainWindow {
             Some(_) => div().size_full().into_any_element(),
             None => {
                 let focused = self.panes.empty_focus.is_focused(window);
+                let hint = shown::no_tab_hint(
+                    &crate::keymap::shown(Shortcut::QuickOpen, crate::keymap::Platform::of(cx))
+                        .plain(),
+                );
                 div()
                     .id("empty-pane")
                     .role(Role::Group)
-                    .aria_label(shown::NO_TAB_OPEN)
+                    .aria_label(hint.clone())
                     .track_focus(&self.panes.empty_focus)
                     .relative()
                     .size_full()
@@ -141,7 +145,7 @@ impl MainWindow {
                     .bg(colour(Token::BgCanvas))
                     .text_size(px(EMPTY_TEXT))
                     .text_color(colour(Token::TextMuted))
-                    .child(shown::NO_TAB_OPEN)
+                    .child(hint)
                     .children(focused.then(|| {
                         div()
                             .absolute()

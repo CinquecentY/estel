@@ -6,8 +6,10 @@ extern crate gpui_kit as gpui;
 mod actions;
 mod assets;
 mod chronology_picker;
+pub mod commands;
 pub mod config_file;
 mod empty_page;
+pub mod floating_keys;
 pub mod keymap;
 mod keys;
 pub mod kit;
@@ -20,6 +22,7 @@ mod options;
 pub mod overlays;
 pub mod page_bars;
 mod page_rail;
+pub mod palette;
 pub mod panes;
 #[cfg(feature = "driver")]
 mod probe;
@@ -67,8 +70,8 @@ pub use actions::{
     PasteAsPlainText, Redo, SaveAll, SelectAll, SetParagraphStyle, SetTheme, StartChord,
     ToggleBold, ToggleItalic, ToggleLeftDock, ToggleMarkerNotes, ToggleStrike, Undo,
 };
+pub use actions::{CommandPalette, OpenSettings, PressRail, QuickOpen, RailDown, RailUp};
 pub use actions::{InsertSceneBreak, SetBlockStyle, ToggleBulletList, ToggleNumberedList};
-pub use actions::{OpenSettings, PressRail, RailDown, RailUp};
 pub use config_file::ConfigFile;
 use config_file::{config_folder, documents_folder, log_folder};
 pub use new_project::{Check, NewProject as NewProjectDialog, breadcrumb, check};
@@ -93,7 +96,7 @@ impl Global for ClipboardGlobal {}
 
 /// The key context of the page, in which the caret keys are bound.
 pub(crate) const EDITOR_CONTEXT: &str = "ProseEditor";
-pub(crate) const WINDOW_CONTEXT: &str = "EstelWindow";
+pub const WINDOW_CONTEXT: &str = "EstelWindow";
 
 /// The main window: the scenes of the folder as one page of prose. A folder
 /// without scenes shows the theme's background and nothing else.
@@ -215,7 +218,7 @@ impl MainWindow {
     /// Closing writes the changed scenes, then where the page was, and
     /// only when the window really closes lets go of the project's lock.
     fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.close_settings_now(window, cx);
+        self.close_what_floats(window, cx);
         if !self.save_or_ask(save_guard::AfterSave::Close, window, cx) {
             return false;
         }
@@ -510,7 +513,9 @@ impl Render for MainWindow {
                 this.change_setting(Scope::Global, Key::ParagraphStyle, style, window, cx);
             }))
             .on_action(cx.listener(|this, _: &SaveAll, _, cx| {
-                this.save_in_background(cx);
+                if this.key_acts(floating_keys::WindowKey::Save) {
+                    this.save_in_background(cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &NewProject, window, cx| {
                 if this.may_switch() {
@@ -643,7 +648,7 @@ impl Render for MainWindow {
         } else {
             root = root.child(self.launcher(window, cx));
         }
-        root = self.with_settings_keys(root, cx);
+        root = self.with_palette_keys(self.with_settings_keys(root, cx), cx);
         root = self.with_overlays(root, window, cx);
         root = root.children(self.chronology_panel(window, cx));
         root = root.children(frame_counter(self, cx));

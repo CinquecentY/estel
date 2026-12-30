@@ -242,6 +242,45 @@ pub const STORY_SETTINGS_UNREADABLE_NOTE: &str = "This story’s settings can’
 pub const COULDNT_SAVE_STORY_SETTINGS: &str = "Couldn’t save this story’s settings. Check that the project folder is writable and the disk isn’t full.";
 pub const COULDNT_SAVE_SETTINGS: &str = "Couldn’t save your settings. Check that Estel’s settings folder is writable and the disk isn’t full.";
 
+/// Quick Open and the Command Palette: the surface, its groups, its
+/// footer in two parts around the `>`, the empty pane's hint in two parts
+/// around the key, and the names of the commands.
+pub const QUICK_OPEN: &str = "Quick Open";
+pub const COMMAND_PALETTE: &str = "Command Palette";
+pub const RECENTLY_USED: &str = "Recently used";
+pub const ALL_COMMANDS: &str = "All commands";
+pub const TYPE_BEFORE: &str = "Type";
+pub const FOR_COMMANDS: &str = "for commands";
+pub const PRESS_BEFORE: &str = "Press";
+pub const TO_JUMP_TO_A_SCENE: &str = "to jump to a scene";
+pub const OPEN_PROJECT_MORE: &str = "Open Project Folder…";
+pub const SETTINGS_MORE: &str = "Settings…";
+pub const SAVE_NOW: &str = "Save Now";
+pub const OPEN_FULL_MANUSCRIPT: &str = "Open Full Manuscript";
+pub const TOGGLE_LEFT_DOCK: &str = "Toggle Left Dock";
+pub const FILTER_MANUSCRIPT_COMMAND: &str = "Filter Manuscript";
+pub const CLOSE_TAB: &str = "Close Tab";
+pub const CLOSE_OTHER_TABS: &str = "Close Other Tabs";
+pub const CLOSE_TABS_TO_THE_RIGHT: &str = "Close Tabs to the Right";
+pub const KEEP_TAB_OPEN: &str = "Keep Tab Open";
+pub const NEXT_TAB: &str = "Next Tab";
+pub const PREVIOUS_TAB: &str = "Previous Tab";
+pub const FOCUS_FIRST_PANE: &str = "Focus First Pane";
+pub const FOCUS_SECOND_PANE: &str = "Focus Second Pane";
+pub const STYLE_BODY: &str = "Paragraph Style: Body";
+pub const STYLE_HEADING_1: &str = "Paragraph Style: Heading 1";
+pub const STYLE_HEADING_2: &str = "Paragraph Style: Heading 2";
+pub const STYLE_HEADING_3: &str = "Paragraph Style: Heading 3";
+pub const STYLE_QUOTE: &str = "Paragraph Style: Quote";
+pub const INSERT_SCENE_BREAK: &str = "Insert Scene Break";
+pub const REDO: &str = "Redo";
+pub const CUT: &str = "Cut";
+pub const COPY: &str = "Copy";
+pub const PASTE: &str = "Paste";
+pub const PASTE_AS_PLAIN_TEXT: &str = "Paste as Plain Text";
+pub const SELECT_ALL: &str = "Select All";
+pub const TOGGLE_MARKER_NOTES: &str = "Toggle Marker Notes";
+
 /// Every constant above.
 #[cfg(test)]
 const ALL: &[&str] = &[
@@ -408,7 +447,48 @@ const ALL: &[&str] = &[
     STORY_SETTINGS_UNREADABLE_NOTE,
     COULDNT_SAVE_STORY_SETTINGS,
     COULDNT_SAVE_SETTINGS,
+    QUICK_OPEN,
+    COMMAND_PALETTE,
+    RECENTLY_USED,
+    ALL_COMMANDS,
+    TYPE_BEFORE,
+    FOR_COMMANDS,
+    PRESS_BEFORE,
+    TO_JUMP_TO_A_SCENE,
+    OPEN_PROJECT_MORE,
+    SETTINGS_MORE,
+    SAVE_NOW,
+    OPEN_FULL_MANUSCRIPT,
+    TOGGLE_LEFT_DOCK,
+    FILTER_MANUSCRIPT_COMMAND,
+    CLOSE_TAB,
+    CLOSE_OTHER_TABS,
+    CLOSE_TABS_TO_THE_RIGHT,
+    KEEP_TAB_OPEN,
+    NEXT_TAB,
+    PREVIOUS_TAB,
+    FOCUS_FIRST_PANE,
+    FOCUS_SECOND_PANE,
+    STYLE_BODY,
+    STYLE_HEADING_1,
+    STYLE_HEADING_2,
+    STYLE_HEADING_3,
+    STYLE_QUOTE,
+    INSERT_SCENE_BREAK,
+    REDO,
+    CUT,
+    COPY,
+    PASTE,
+    PASTE_AS_PLAIN_TEXT,
+    SELECT_ALL,
+    TOGGLE_MARKER_NOTES,
 ];
+
+/// The empty pane's hint, with `keys` written as the keymap shows the key
+/// of Quick Open in plain text.
+pub fn no_tab_hint(keys: &str) -> String {
+    format!("{NO_TAB_OPEN} · {PRESS_BEFORE} {keys} {TO_JUMP_TO_A_SCENE}")
+}
 
 /// `count` with a comma between thousands, as counts are shown.
 pub fn thousands(count: usize) -> String {

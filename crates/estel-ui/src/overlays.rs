@@ -47,6 +47,11 @@ pub struct Overlays {
     /// What had the focus before the dialog of a folder that did not open.
     pub(crate) notice_return: Option<FocusHandle>,
     pub dialog: DialogFocus,
+    /// Quick Open or the Command Palette, while it is open.
+    pub palette: Option<crate::palette::Palette>,
+    /// The commands run from the palette in this window, newest first,
+    /// once one ran; before that `config.yaml` holds them.
+    pub(crate) recent: Option<Vec<String>>,
     dialog_opened: Instant,
     reduced: bool,
     _toast_events: Subscription,
@@ -90,6 +95,8 @@ impl Overlays {
             choosing: false,
             notice_return: None,
             dialog: DialogFocus::new(cx),
+            palette: None,
+            recent: None,
             dialog_opened: Instant::now(),
             reduced: cx.reduce_motion(),
             _toast_events: toast_events,
@@ -110,6 +117,7 @@ impl MainWindow {
             },
         );
         self._page_watch = vec![session];
+        self.hook_quick_open(cx);
         let views: Vec<_> = self
             .panes
             .views()
@@ -347,7 +355,7 @@ impl MainWindow {
     }
 
     /// `root` with what floats over it, from the bottom up: the menu (and
-    /// one that still fades), the toast, the dialog.
+    /// one that still fades), the toast, the dialogs, the palette.
     pub(crate) fn with_overlays(
         &mut self,
         root: gpui_kit::Div,
@@ -364,6 +372,7 @@ impl MainWindow {
             .children(self.recovery_surface(top, window, cx))
             .children(self.settings_surface(top, window, cx))
             .children(self.save_prompt_surface(top, cx))
+            .children(self.palette_surface(window, cx))
     }
 
     /// The toast's first link, while a toast is up: one more stop of `F6`.
@@ -469,7 +478,7 @@ impl MainWindow {
         // A picker open over the old project writes its label first; the
         // Settings window closes before the project does.
         self.commit_chronology(cx);
-        self.close_settings_now(window, cx);
+        self.close_what_floats(window, cx);
         let parts = crate::page_parts(session, &self.look.clone(), window, cx);
         // A new project gets a tree of its own, as a new window does.
         let folds = parts.session.read(cx).folds().to_vec();
