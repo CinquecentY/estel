@@ -11,9 +11,21 @@ use estel_ui::floating_keys::Over;
 use estel_ui::keymap::{KEYMAP, Platform, Shortcut, shown, shown_keys};
 use gpui_kit::FocusHandle;
 
-/// Every action the program registers is a command of the palette or is
-/// listed as none with its reason, never both; and every listed name is
-/// an action that exists.
+/// The namespaces GPUI (`zed::`) and gpui-base declare their own actions
+/// in. Any other action is the program's: a namespace of the program's own
+/// outside `estel` fails below, so it cannot escape the check.
+const TOOLKIT: &[&str] = &[
+    "zed::",
+    "grid_layout::",
+    "input::",
+    "number_input::",
+    "root::",
+    "ui::",
+];
+
+/// Every action registered is the toolkit's or the program's; every action
+/// of the program is a command of the palette or is listed by its name as
+/// none, never both; and every listed name is an action that exists.
 #[gpui_kit::test]
 async fn every_action_is_a_command_or_listed_as_none(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
@@ -24,10 +36,17 @@ async fn every_action_is_a_command_or_listed_as_none(cx: &mut TestAppContext) {
         .filter_map(|command| command.action())
         .map(|action| action.name())
         .collect();
-    let ours = names
+    let ours: Vec<&str> = names
         .iter()
-        .filter(|name| name.starts_with("estel::") || name.starts_with("estel_"));
-    for name in ours {
+        .copied()
+        .filter(|name| !TOOLKIT.iter().any(|toolkit| name.starts_with(toolkit)))
+        .collect();
+    for name in &ours {
+        let namespace = name.split("::").next().unwrap_or_default();
+        assert!(
+            ["estel", "estel_menu", "estel_toast"].contains(&namespace),
+            "{name}: an action in no known namespace"
+        );
         let command = commands.contains(name);
         let none = is_not_command(name);
         assert!(
@@ -36,10 +55,7 @@ async fn every_action_is_a_command_or_listed_as_none(cx: &mut TestAppContext) {
         );
     }
     for (listed, why) in NOT_COMMANDS {
-        let exists = names
-            .iter()
-            .any(|name| name == listed || (listed.ends_with("::") && name.starts_with(listed)));
-        assert!(exists, "{listed} ({why}) is no action");
+        assert!(ours.contains(listed), "{listed} ({why}) is no action");
     }
     let mut ids: Vec<&str> = COMMANDS.iter().map(|command| command.id).collect();
     ids.sort_unstable();
@@ -56,13 +72,20 @@ struct State {
     dock: bool,
     new_project: bool,
     folder_asked: bool,
+    focus: Option<String>,
+    active_pane: usize,
 }
 
 fn state(cx: &mut TestAppContext, win: &Win) -> State {
     let dock = shows(cx, win, "left-dock");
     let folder_asked = cx.did_prompt_for_paths();
     let panes = panes(cx, win);
+    let focus = with(cx, win, |window, cx| {
+        window.focused(cx).map(|focus| format!("{focus:?}"))
+    });
     win.view.read_with(cx, |main, _| State {
+        focus,
+        active_pane: main.panes.workspace.active_pane(),
         over: main.over(),
         palette: main.palette().map(|palette| palette.mode),
         panes,
@@ -75,7 +98,7 @@ fn state(cx: &mut TestAppContext, win: &Win) -> State {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Surface {
     Settings,
-    Palette,
+    Palette(Mode),
     Answer,
     Menu,
 }
@@ -84,7 +107,8 @@ enum Surface {
 fn float(cx: &mut TestAppContext, win: &Win, surface: Surface) {
     match surface {
         Surface::Settings => press(cx, win, "ctrl-,"),
-        Surface::Palette => press(cx, win, "ctrl-p"),
+        Surface::Palette(Mode::Scenes) => press(cx, win, "ctrl-p"),
+        Surface::Palette(Mode::Commands) => press(cx, win, "ctrl-shift-p"),
         Surface::Answer => {}
         Surface::Menu => {
             let tab = win
@@ -127,23 +151,29 @@ async fn under_a_surface_only_saving_and_the_palette_keys_act(cx: &mut TestAppCo
     assert!(keys.len() >= 14, "{keys:?}");
     for surface in [
         Surface::Settings,
-        Surface::Palette,
+        Surface::Palette(Mode::Scenes),
+        Surface::Palette(Mode::Commands),
         Surface::Answer,
         Surface::Menu,
     ] {
         let left = (surface == Surface::Answer).then_some("Left behind.");
         let win = open_story(cx, "", MANIFEST, left).await;
-        // A second tab, so that the tab keys would have work to do.
-        with(cx, &win, |window, cx| {
-            window.double_click(estel_ui::tree::row_id(&scene("s3")), cx)
-        });
+        if surface != Surface::Answer {
+            // A second tab and a second pane, so that the tab and pane
+            // keys would have work to do.
+            with(cx, &win, |window, cx| {
+                window.double_click(estel_ui::tree::row_id(&scene("s3")), cx)
+            });
+            click(cx, &win, "split-pane");
+            assert_eq!(panes(cx, &win).len(), 2);
+        }
         for keys in &keys {
             settle(cx, &win);
             float(cx, &win, surface);
             let before = state(cx, &win);
             let floating = match surface {
                 Surface::Settings => Over::Settings,
-                Surface::Palette => Over::Palette,
+                Surface::Palette(_) => Over::Palette,
                 Surface::Answer => Over::Answer,
                 Surface::Menu => Over::Menu,
             };
@@ -163,7 +193,7 @@ async fn under_a_surface_only_saving_and_the_palette_keys_act(cx: &mut TestAppCo
                     assert_eq!(after.panes, before.panes, "{case}");
                 }
                 (Surface::Answer, _) | (_, None) => assert_eq!(after, before, "{case}"),
-                (Surface::Palette, Some(Mode::Scenes)) => {
+                (Surface::Palette(shown), Some(mode)) if shown == mode => {
                     assert_eq!(after.over, Over::Nothing, "{case}");
                     assert_eq!(after.panes, before.panes, "{case}");
                 }
@@ -242,7 +272,10 @@ async fn every_key_shown_is_the_key_bound(cx: &mut TestAppContext) {
     // The empty pane's sentence, then its key.
     press(cx, &win, "ctrl-w");
     let menu = shown(Shortcut::QuickOpen, platform).plain();
-    assert!(label(cx, &win, "empty-pane").contains(&format!(" {menu} ")));
+    assert_eq!(
+        label(cx, &win, "empty-pane"),
+        format!("No tab open · Press {menu} to jump to a scene")
+    );
     press(cx, &win, "ctrl-p");
     assert_eq!(mode(cx, &win), Some(Mode::Scenes));
     // The row of a project with no scene, then its key.
@@ -343,6 +376,9 @@ enum Event {
     TabCloses,
     ProjectChanges,
     WindowCloses,
+    /// The window is asked to close while a scene cannot be written: the
+    /// save prompt stays, and nothing else floats.
+    WindowCloseRefused,
     CategorySwitches,
 }
 
@@ -352,11 +388,16 @@ enum Event {
 #[gpui_kit::test]
 async fn what_floats_closes_first_and_keeps_a_typed_number(cx: &mut TestAppContext) {
     let mut keep = Vec::new();
-    for surface in [Surface::Settings, Surface::Palette, Surface::Menu] {
+    for surface in [
+        Surface::Settings,
+        Surface::Palette(Mode::Scenes),
+        Surface::Menu,
+    ] {
         for event in [
             Event::TabCloses,
             Event::ProjectChanges,
             Event::WindowCloses,
+            Event::WindowCloseRefused,
             Event::CategorySwitches,
         ] {
             if matches!(event, Event::CategorySwitches) && surface != Surface::Settings {
@@ -364,6 +405,24 @@ async fn what_floats_closes_first_and_keeps_a_typed_number(cx: &mut TestAppConte
             }
             let case = format!("{surface:?} {event:?}");
             let win = open(cx, "").await;
+            let mut _refusing = None;
+            if matches!(event, Event::WindowCloseRefused) {
+                with(cx, &win, |window, cx| {
+                    let page = win.view.read(cx).prose().read(cx).focus_handle().clone();
+                    window.focus(&page, cx);
+                    window.input("Kept ", cx);
+                });
+                let scene = win
+                    ._folder
+                    .as_ref()
+                    .unwrap()
+                    .path()
+                    .join("manuscript/One/a.md");
+                _refusing = super::support::refuse_writes(&scene);
+                if _refusing.is_none() {
+                    continue;
+                }
+            }
             float(cx, &win, surface);
             if surface == Surface::Settings {
                 type_font_size(cx, &win);
@@ -389,10 +448,26 @@ async fn what_floats_closes_first_and_keeps_a_typed_number(cx: &mut TestAppConte
                     let closes = VisualTestContext::from_window(win.handle, cx).simulate_close();
                     assert!(closes, "{case}");
                 }
+                Event::WindowCloseRefused => {
+                    let closes = VisualTestContext::from_window(win.handle, cx).simulate_close();
+                    assert!(!closes, "{case}");
+                    cx.run_until_parked();
+                    draw(cx, &win);
+                    let left = win.view.read_with(cx, |main, _| {
+                        (
+                            main.over(),
+                            main.palette().is_some(),
+                            main.overlays.menu.is_some(),
+                            main.settings_panel()
+                                .is_some_and(|panel| !panel.is_closing()),
+                        )
+                    });
+                    assert_eq!(left, (Over::Answer, false, false, false), "{case}");
+                }
                 Event::CategorySwitches => click(cx, &win, "settings-category-editor"),
             }
             cx.run_until_parked();
-            if !matches!(event, Event::WindowCloses | Event::CategorySwitches) {
+            if matches!(event, Event::TabCloses | Event::ProjectChanges) {
                 let over = win.view.read_with(cx, |main, _| main.over());
                 assert_eq!(over, Over::Nothing, "{case}");
             }
@@ -426,47 +501,110 @@ fn handle_of(cx: &mut TestAppContext, win: &Win, place: Place0) -> FocusHandle {
     })
 }
 
-/// Closing Settings or the palette gives the focus back where it stood,
-/// and the page its caret.
+/// How a surface is closed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Closing {
+    Escape,
+    PressOutside,
+    OwnKey,
+    /// A command that does not move the focus itself: the system's folder
+    /// dialog is asked for, and the focus stays in the window.
+    Command,
+}
+
+/// Closes `surface` by `closing`.
+fn close_by(cx: &mut TestAppContext, win: &Win, surface: Surface, closing: Closing) {
+    match closing {
+        Closing::Escape => press(cx, win, "escape"),
+        Closing::PressOutside => {
+            let mut visual = VisualTestContext::from_window(win.handle, cx);
+            visual.simulate_click(gpui_kit::point(px(20.0), px(880.0)), Default::default());
+        }
+        Closing::OwnKey => match surface {
+            Surface::Settings => press(cx, win, "ctrl-,"),
+            _ => float(cx, win, surface),
+        },
+        Closing::Command => {
+            if win
+                .view
+                .read_with(cx, |main, _| main.palette().unwrap().mode)
+                == Mode::Scenes
+            {
+                press(cx, win, "ctrl-shift-p");
+            }
+            super::acting::run_command(cx, win, "open-project-folder");
+            cx.simulate_path_prompt_response(|_| None);
+        }
+    }
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(300));
+    cx.run_until_parked();
+    draw(cx, win);
+}
+
+/// Closing Settings or the palette, however it closes, gives the focus back
+/// where it stood, and the page its caret; a palette opened over Settings
+/// gives it back where it stood before Settings opened.
 #[gpui_kit::test]
 async fn closing_a_surface_gives_the_focus_back(cx: &mut TestAppContext) {
-    for surface in [Surface::Settings, Surface::Palette] {
-        for place in [
-            Place0::Page,
-            Place0::Tree,
-            Place0::TabStrip,
-            Place0::Rail,
-            Place0::EmptyPage,
-            Place0::Launcher,
+    for surface in [
+        Surface::Settings,
+        Surface::Palette(Mode::Scenes),
+        Surface::Palette(Mode::Commands),
+    ] {
+        for closing in [
+            Closing::Escape,
+            Closing::PressOutside,
+            Closing::OwnKey,
+            Closing::Command,
         ] {
-            let case = format!("{surface:?} {place:?}");
-            let win = match place {
-                Place0::Launcher => open_launcher(cx).await,
-                Place0::EmptyPage => open_story(cx, "", NO_SCENES, None).await,
-                _ => open(cx, "").await,
-            };
-            let focus = handle_of(cx, &win, place);
-            with(cx, &win, |window, cx| window.focus(&focus, cx));
-            if matches!(place, Place0::Page) {
-                press(cx, &win, "ctrl-end left left");
+            if surface == Surface::Settings && closing == Closing::Command {
+                continue;
             }
-            let caret = win.view.read_with(cx, |main, cx| {
-                format!("{:?}", main.prose().read(cx).selection())
-            });
-            float(cx, &win, surface);
-            let over = win.view.read_with(cx, |main, _| main.over());
-            assert_ne!(over, Over::Nothing, "{case} opens");
-            press(cx, &win, "escape");
-            cx.executor()
-                .advance_clock(std::time::Duration::from_millis(300));
-            cx.run_until_parked();
-            draw(cx, &win);
-            let back = with(cx, &win, |window, _| focus.is_focused(window));
-            assert!(back, "{case}: the focus is back");
-            let after = win.view.read_with(cx, |main, cx| {
-                format!("{:?}", main.prose().read(cx).selection())
-            });
-            assert_eq!(after, caret, "{case}: the caret is back");
+            for over_settings in [false, true] {
+                if over_settings && surface == Surface::Settings {
+                    continue;
+                }
+                for place in [
+                    Place0::Page,
+                    Place0::Tree,
+                    Place0::TabStrip,
+                    Place0::Rail,
+                    Place0::EmptyPage,
+                    Place0::Launcher,
+                ] {
+                    let case =
+                        format!("{surface:?} {closing:?} over Settings {over_settings} {place:?}");
+                    let win = match place {
+                        Place0::Launcher => open_launcher(cx).await,
+                        Place0::EmptyPage => open_story(cx, "", NO_SCENES, None).await,
+                        _ => open(cx, "").await,
+                    };
+                    let focus = handle_of(cx, &win, place);
+                    with(cx, &win, |window, cx| window.focus(&focus, cx));
+                    if matches!(place, Place0::Page) {
+                        press(cx, &win, "ctrl-end left left");
+                    }
+                    let caret = win.view.read_with(cx, |main, cx| {
+                        format!("{:?}", main.prose().read(cx).selection())
+                    });
+                    if over_settings {
+                        press(cx, &win, "ctrl-,");
+                    }
+                    float(cx, &win, surface);
+                    let over = win.view.read_with(cx, |main, _| main.over());
+                    assert_ne!(over, Over::Nothing, "{case} opens");
+                    close_by(cx, &win, surface, closing);
+                    let over = win.view.read_with(cx, |main, _| main.over());
+                    assert_eq!(over, Over::Nothing, "{case} closes");
+                    let back = with(cx, &win, |window, _| focus.is_focused(window));
+                    assert!(back, "{case}: the focus is back");
+                    let after = win.view.read_with(cx, |main, cx| {
+                        format!("{:?}", main.prose().read(cx).selection())
+                    });
+                    assert_eq!(after, caret, "{case}: the caret is back");
+                }
+            }
         }
     }
 }
@@ -474,7 +612,7 @@ async fn closing_a_surface_gives_the_focus_back(cx: &mut TestAppContext) {
 /// `Ctrl+S` saves with Settings or the palette open, which stay open.
 #[gpui_kit::test]
 async fn saving_acts_under_settings_and_the_palette(cx: &mut TestAppContext) {
-    for surface in [Surface::Settings, Surface::Palette] {
+    for surface in [Surface::Settings, Surface::Palette(Mode::Scenes)] {
         let win = open(cx, "").await;
         with(cx, &win, |window, cx| {
             let main = win.view.read(cx);

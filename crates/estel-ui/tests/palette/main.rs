@@ -9,7 +9,12 @@ use estel_workspace::outline::Scope as Place;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext, VisualTestContext, px, size};
 
+mod acting;
+mod limits;
 mod rules;
+#[path = "../support/mod.rs"]
+mod support;
+mod underneath;
 
 const MANIFEST: &str = "title: Palette
 manuscript:
@@ -43,7 +48,7 @@ pub struct Win {
     pub view: Entity<MainWindow>,
 }
 
-fn write(root: &std::path::Path, path: &str, text: &str) {
+pub fn write(root: &std::path::Path, path: &str, text: &str) {
     let path = root.join(path);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, text).unwrap();
@@ -60,6 +65,18 @@ pub async fn open_story(
     manifest: &str,
     left: Option<&str>,
 ) -> Win {
+    let tabs = (manifest == MANIFEST).then_some(ONE_TAB);
+    open_with_tabs(cx, config, manifest, tabs, left).await
+}
+
+/// A story with `tabs` as its saved tabs.
+pub async fn open_with_tabs(
+    cx: &mut TestAppContext,
+    config: &str,
+    manifest: &str,
+    tabs: Option<&str>,
+    left: Option<&str>,
+) -> Win {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     write(root, ".story/manifest.yaml", manifest);
@@ -67,8 +84,8 @@ pub async fn open_story(
     if scenes {
         write_scenes(root);
     }
-    if manifest == MANIFEST {
-        write(root, ".story/workspace.json", ONE_TAB);
+    if let Some(tabs) = tabs {
+        write(root, ".story/workspace.json", tabs);
     }
     // Text a stopped program left for the first scene: the recovery
     // dialog waits for an answer.
@@ -102,7 +119,7 @@ pub async fn open_launcher(cx: &mut TestAppContext) -> Win {
     open_session(cx, "", WorkspaceSession::empty(), None).await
 }
 
-async fn open_session(
+pub async fn open_session(
     cx: &mut TestAppContext,
     config: &str,
     session: WorkspaceSession,
@@ -398,22 +415,24 @@ async fn a_command_run_from_the_palette_is_used_recently_and_kept(cx: &mut TestA
     let mut sorted = names.to_vec();
     sorted.sort_by_key(|name| name.to_lowercase());
     assert_eq!(names, sorted.as_slice());
-    assert!(names.iter().any(|name| name == shown::SAVE_NOW));
-    // One pane, so no pane to focus; one tab, so no other tab.
+    assert!(names.iter().any(|name| name == shown::CLOSE_TAB));
+    // One pane, so no pane to focus; one tab, so no other tab; nothing
+    // to save.
     for hidden in [
+        shown::SAVE_NOW,
         shown::FOCUS_SECOND_PANE,
         shown::NEXT_TAB,
         shown::CLOSE_OTHER_TABS,
     ] {
         assert!(!names.iter().any(|name| name == hidden), "{hidden}");
     }
-    type_in(cx, &win, "save now");
-    assert_eq!(rows(cx, &win)[1], shown::SAVE_NOW);
+    type_in(cx, &win, "toggle left dock");
+    assert_eq!(rows(cx, &win)[1], shown::TOGGLE_LEFT_DOCK);
     press(cx, &win, "enter");
     assert_eq!(mode(cx, &win), None);
     let config = config_file(&win);
     assert!(config.contains("recent_commands:"), "{config}");
-    assert!(config.contains("- save-now"), "{config}");
+    assert!(config.contains("- toggle-left-dock"), "{config}");
     assert!(
         config.contains("title_bar: true"),
         "unknown keys stay: {config}"
@@ -422,16 +441,21 @@ async fn a_command_run_from_the_palette_is_used_recently_and_kept(cx: &mut TestA
     let all = rows(cx, &win);
     assert_eq!(
         all[..3],
-        [shown::RECENTLY_USED, shown::SAVE_NOW, shown::ALL_COMMANDS]
+        [
+            shown::RECENTLY_USED,
+            shown::TOGGLE_LEFT_DOCK,
+            shown::ALL_COMMANDS
+        ]
     );
-    assert!(!all[3..].iter().any(|name| name == shown::SAVE_NOW));
+    assert!(!all[3..].iter().any(|name| name == shown::TOGGLE_LEFT_DOCK));
 }
 
 /// The recent ids the file holds show first, newest first; an unknown id
-/// is not shown and stays in the file.
+/// and a command that cannot act now are not shown and stay in the file.
 #[gpui_kit::test]
 async fn recent_commands_from_the_file_show_first(cx: &mut TestAppContext) {
-    let config = "recent_commands:\n  - toggle-left-dock\n  - gone-away\n  - save-now\n";
+    let config =
+        "recent_commands:\n  - toggle-left-dock\n  - gone-away\n  - save-now\n  - close-tab\n";
     let win = open(cx, config).await;
     open_mode(cx, &win, Mode::Commands);
     let all = rows(cx, &win);
@@ -440,7 +464,7 @@ async fn recent_commands_from_the_file_show_first(cx: &mut TestAppContext) {
         [
             shown::RECENTLY_USED,
             shown::TOGGLE_LEFT_DOCK,
-            shown::SAVE_NOW,
+            shown::CLOSE_TAB,
             shown::ALL_COMMANDS
         ]
     );
@@ -448,6 +472,7 @@ async fn recent_commands_from_the_file_show_first(cx: &mut TestAppContext) {
     press(cx, &win, "enter");
     let config = config_file(&win);
     assert!(config.contains("gone-away"), "{config}");
+    assert!(config.contains("save-now"), "{config}");
 }
 
 /// `Save Now` saves the typed text.
@@ -558,18 +583,21 @@ async fn on_the_launcher_the_palette_has_three_commands(cx: &mut TestAppContext)
 /// `Tab` and `Shift+Tab` stay in the palette's field.
 #[gpui_kit::test]
 async fn tab_stays_in_the_palette(cx: &mut TestAppContext) {
-    let win = open(cx, "").await;
-    open_mode(cx, &win, Mode::Scenes);
-    type_in(cx, &win, "ar");
-    for key in ["tab", "shift-tab", "tab"] {
-        press(cx, &win, key);
-        let inside = with(cx, &win, |window, cx| {
-            let main = win.view.read(cx);
-            let input = main.palette().unwrap().input.clone();
-            gpui_kit::Focusable::focus_handle(&input, cx).is_focused(window)
-        });
-        assert!(inside, "{key}");
-        assert_eq!(query(cx, &win), "ar", "{key} types nothing");
+    for shown in [Mode::Scenes, Mode::Commands] {
+        let win = open(cx, "").await;
+        open_mode(cx, &win, shown);
+        type_in(cx, &win, "ar");
+        for key in ["tab", "shift-tab", "tab", "shift-tab"] {
+            press(cx, &win, key);
+            let inside = with(cx, &win, |window, cx| {
+                let main = win.view.read(cx);
+                let input = main.palette().unwrap().input.clone();
+                gpui_kit::Focusable::focus_handle(&input, cx).is_focused(window)
+            });
+            assert!(inside, "{shown:?} {key}");
+            assert_eq!(query(cx, &win), "ar", "{shown:?} {key} types nothing");
+            assert_eq!(mode(cx, &win), Some(shown));
+        }
     }
 }
 

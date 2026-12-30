@@ -506,10 +506,10 @@ async fn ctrl_w_a_middle_click_and_the_close_mark_each_close_a_tab_and_keep_its_
         window.click(("tab-close", last.0 as usize), cx)
     });
     assert_eq!(panes(cx, &win), [(vec![], None)]);
-    // Pane 1 without tabs says so, and has no `Split Pane`.
+    const SAYS: &str = "No tab open · Press Ctrl+P to jump to a scene";
     with(cx, &win, |window, _| {
         let empty = window.find("empty-pane");
-        assert!(matches!(empty.label(), Some(s) if s.ends_with("P to jump to a scene")));
+        assert_eq!(empty.label(), Some(SAYS));
         assert!(window.try_find("split-pane").is_none());
     });
     // The keys do nothing there.
