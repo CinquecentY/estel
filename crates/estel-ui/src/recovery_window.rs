@@ -79,6 +79,12 @@ impl RecoveryFocus {
 }
 
 impl MainWindow {
+    /// The family the window sets the text it offers back in: the pages'
+    /// own. Its size and line height are its own and never change.
+    pub fn recovered_family(&self) -> SharedString {
+        self.look.family.clone()
+    }
+
     /// What a project that just opened left behind: the toast for journal
     /// files set aside, and the window when there is text to offer back.
     pub(crate) fn offer_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -581,7 +587,7 @@ impl MainWindow {
                                 .test_support(),
                         ),
                 )
-                .child(diff_box(&changes, self.look.family.clone(), &theme));
+                .child(diff_box(&changes, self.recovered_family(), &theme));
         }
         let restore = press(Self::restore_selected);
         let discard = press(Self::discard_selected);

@@ -210,6 +210,14 @@ impl MainWindow {
             window.request_animation_frame();
         }
         let closing = panel.is_closing();
+        // The list belongs to the font field: it goes when the focus does.
+        if panel.font_list.is_some()
+            && panel.focused_stop(window) != Some(Stop::Font)
+            && let Some(panel) = self.settings.panel.as_mut()
+        {
+            panel.font_list = None;
+        }
+        let panel = self.settings.panel.as_ref()?;
         let host = panel.host.clone();
         let ink = Ink(cx.global::<ActiveTheme>().0);
         let shown_now = self.settings_shown(cx);
@@ -237,6 +245,9 @@ impl MainWindow {
             .text_size(px(13.0))
             .text_color(ink.of(Token::TextPrimary))
             .opacity(opacity)
+            // A press on the window reaches neither the backdrop nor what
+            // lies under it.
+            .occlude()
             .on_key_down(
                 cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
                     let key = event.keystroke.key.as_str();
@@ -271,7 +282,6 @@ impl MainWindow {
         let mut dialog = Dialog::new(cx)
             .focus_handle(host)
             .accessibility_label(SharedString::from(shown::SETTINGS))
-            .close_on_backdrop_press(false)
             .backdrop(div().size_full().bg(ink.of(Token::BackdropDim)))
             .on_cancel(move |_, window, cx| {
                 let _ = this.update(cx, |main, cx| main.close_settings(window, cx));
@@ -557,7 +567,9 @@ impl MainWindow {
                     )
                     .child(label)
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .on_click(cx.listener(move |this, _, _, cx| this.choose_category(category, cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.choose_category(category, window, cx)
+                    }))
                     .test_support()
                     .into_any_element()
             })

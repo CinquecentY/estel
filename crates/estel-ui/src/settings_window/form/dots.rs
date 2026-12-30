@@ -160,7 +160,8 @@ impl MainWindow {
                 .test_support()
         });
         // The button and its card stand in one box, so the pointer can go
-        // from the dot to Reset without the card going.
+        // from the dot to Reset without the card going; the card lies over
+        // the row above, and a press on the box reaches nothing under it.
         let half = (DOT + 4.0) / 2.0;
         let gutter = div()
             .id(SharedString::from(format!(
@@ -173,6 +174,7 @@ impl MainWindow {
             .flex()
             .flex_col()
             .items_start()
+            .occlude()
             .children(card)
             .child(button)
             .on_hover(move |entered, _, cx| {

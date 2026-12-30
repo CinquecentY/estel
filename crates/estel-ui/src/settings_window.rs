@@ -371,17 +371,28 @@ impl MainWindow {
         cx.notify();
     }
 
-    fn end_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let focused = self.settings.panel.as_ref().and_then(|panel| {
-            panel
-                .fields
-                .iter()
-                .find(|(_, field)| field.focus_handle(cx).is_focused(window))
-                .map(|(key, _)| *key)
-        });
-        if let Some(key) = focused {
+    /// Ends the number being typed before the scope, the category or the
+    /// window changes: it is committed to the scope and the field it was
+    /// typed in, and the focus goes to `to`, so no later blur can write it
+    /// anywhere else.
+    fn end_draft(&mut self, to: Option<FocusHandle>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(panel) = self.settings.panel.as_ref() else {
+            return;
+        };
+        let typing = panel
+            .fields
+            .iter()
+            .find(|(_, field)| field.focus_handle(cx).is_focused(window))
+            .map(|(key, _)| *key);
+        let to = to.unwrap_or_else(|| panel.host.clone());
+        if let Some(key) = typing {
             self.commit_field(key, window, cx);
+            window.focus(&to, cx);
         }
+    }
+
+    fn end_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_draft(None, window, cx);
         let Some(panel) = self.settings.panel.as_mut() else {
             return;
         };
@@ -523,6 +534,12 @@ impl MainWindow {
         if !self.has_project(cx) {
             return;
         }
+        let tab = self
+            .settings
+            .panel
+            .as_ref()
+            .and_then(|panel| panel.stop(Stop::Scope(scope)).cloned());
+        self.end_draft(tab, window, cx);
         self.settings.scope = scope;
         if let Some(panel) = self.settings.panel.as_mut() {
             panel.font_list = None;
@@ -532,7 +549,18 @@ impl MainWindow {
         cx.notify();
     }
 
-    pub(crate) fn choose_category(&mut self, category: Category, cx: &mut Context<Self>) {
+    pub(crate) fn choose_category(
+        &mut self,
+        category: Category,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let row = self
+            .settings
+            .panel
+            .as_ref()
+            .and_then(|panel| panel.stop(Stop::Category(category)).cloned());
+        self.end_draft(row, window, cx);
         self.settings.category = category;
         if let Some(panel) = self.settings.panel.as_mut() {
             panel.font_list = None;
@@ -608,19 +636,19 @@ impl MainWindow {
         let Some(panel) = self.settings.panel.as_ref() else {
             return;
         };
-        if let Some(list) = panel.font_list.as_ref() {
+        let Some(stop) = panel.focused_stop(window) else {
+            return;
+        };
+        if let (Some(list), Stop::Font) = (panel.font_list.as_ref(), stop) {
             let index = list.highlighted;
             self.choose_font(index, window, cx);
             return;
         }
-        let Some(stop) = panel.focused_stop(window) else {
-            return;
-        };
         let values = self.settings_shown(cx).values;
         match stop {
             Stop::Close => self.close_settings(window, cx),
             Stop::Scope(scope) => self.choose_scope(scope, window, cx),
-            Stop::Category(category) => self.choose_category(category, cx),
+            Stop::Category(category) => self.choose_category(category, window, cx),
             Stop::Theme(theme) => self.set_from_form(Key::Theme, Value::Theme(theme), window, cx),
             Stop::Font => self.toggle_font_list(cx),
             Stop::Paragraph(style) => {

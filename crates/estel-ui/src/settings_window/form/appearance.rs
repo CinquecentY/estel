@@ -4,7 +4,7 @@
 use estel_assets::icons::{self, Weight};
 use estel_io::settings::{Key, ParagraphKey, ThemeKey, Value};
 use gpui_kit::{
-    AnyElement, App, Context, Div, Hsla, InteractiveElement, IntoElement, MouseButton,
+    AnyElement, App, ClickEvent, Context, Div, Hsla, InteractiveElement, IntoElement, MouseButton,
     ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, TestSupportExt, Window,
     anchored, deferred, div, px, svg,
 };
@@ -418,7 +418,12 @@ impl MainWindow {
             button = button
                 .cursor_pointer()
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(cx.listener(|this, _, window, cx| {
+                .on_click(cx.listener(|this, event: &ClickEvent, window, cx| {
+                    // Space on the open list chooses, as Enter does.
+                    if event.is_keyboard() {
+                        this.press_settings_stop(window, cx);
+                        return;
+                    }
                     if let Some(focus) = this
                         .settings
                         .panel
@@ -432,9 +437,11 @@ impl MainWindow {
         } else {
             button = button.opacity(DISABLED);
         }
+        let cover = self.font_list_cover(window, cx);
         let list = open.then(|| self.font_list(ink, &chosen, cx));
         let control = div()
             .child(button.test_support())
+            .children(cover)
             .children(list)
             .into_any_element();
         self.labelled(
@@ -526,18 +533,46 @@ impl MainWindow {
             .font_family(crate::UI_FONT)
             .text_size(px(13.0))
             .text_color(ink.of(Token::TextPrimary))
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                if let Some(panel) = this.settings.panel.as_mut()
-                    && panel.font_list.take().is_some()
-                {
-                    cx.notify();
-                }
-            }))
+            .occlude()
             .children(rows)
             .test_support();
         deferred(anchored().snap_to_window().child(surface))
             .with_priority(LIST_PRIORITY)
             .into_any_element()
+    }
+
+    /// While the font list is open it lies over the whole window: a press
+    /// anywhere outside it closes it and reaches nothing under it.
+    pub(super) fn font_list_cover(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.settings.panel.as_ref()?.font_list.as_ref()?;
+        let viewport = window.viewport_size();
+        let cover = div()
+            .id("settings-font-list-cover")
+            .w(viewport.width)
+            .h(viewport.height)
+            .occlude()
+            .on_any_mouse_down(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                window.prevent_default();
+                if let Some(panel) = this.settings.panel.as_mut()
+                    && panel.font_list.take().is_some()
+                {
+                    cx.notify();
+                }
+            }));
+        Some(
+            deferred(
+                anchored()
+                    .position(gpui_kit::point(px(0.0), px(0.0)))
+                    .child(cover),
+            )
+            .with_priority(LIST_PRIORITY - 1)
+            .into_any_element(),
+        )
     }
 
     /// The text of the first start in the font, line height and paragraph

@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use estel_io::journal::{Entry, PENDING, recovery_dir};
 use estel_io::settings::{Key, ParagraphKey, ThemeKey, Value};
 use estel_ui::prose::look::ProseLook;
 use estel_ui::prose::typography::ParagraphStyle;
@@ -47,7 +48,7 @@ struct Win {
 }
 
 async fn open(cx: &mut TestAppContext, config: &str, story: Option<&str>) -> Win {
-    open_titled(cx, config, story, "Settings").await
+    open_titled(cx, config, story, "Settings", None).await
 }
 
 async fn open_titled(
@@ -55,6 +56,7 @@ async fn open_titled(
     config: &str,
     story: Option<&str>,
     title: &str,
+    copy: Option<&str>,
 ) -> Win {
     cx.update(gpui_kit::init);
     cx.update(estel_ui::prepare_app);
@@ -68,6 +70,14 @@ async fn open_titled(
     write(root, ".story/workspace.json", TABS);
     if let Some(story) = story {
         write(root, ".story/project.yaml", story);
+    }
+    // Text a stopped program left for the first scene.
+    if let Some(copy) = copy {
+        let text = format!("---\nid: s1\n---\n\n{copy}\n");
+        let entry = Entry::new("s1", "manuscript/One/a.md", text, String::new());
+        let folder = recovery_dir(root).join(PENDING);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(entry.pending_name(1)), entry.to_json()).unwrap();
     }
     let settings = tempfile::tempdir().unwrap();
     let path = settings.path().join("config.yaml");
@@ -156,7 +166,10 @@ fn config_file(win: &Win) -> Option<String> {
 /// the pause before an autosave.
 #[gpui_kit::test]
 async fn a_change_reaches_every_surface_of_the_window(cx: &mut TestAppContext) {
-    let win = open(cx, "", None).await;
+    let win = open_titled(cx, "", None, "Settings", Some("Alpha, and more.")).await;
+    // The recovery window, open on the text a stopped program left.
+    assert!(win.view.read_with(cx, |main, _| main.recovery.is_some()));
+    press(cx, &win, "escape");
     // Two panes before the changes.
     cx.update_window(win.handle, |_, window, cx| window.click("split-pane", cx))
         .unwrap();
@@ -238,9 +251,21 @@ async fn a_change_reaches_every_surface_of_the_window(cx: &mut TestAppContext) {
         assert!(config.contains(key), "{key} in config.yaml:\n{config}");
     }
     assert!(!config.contains("prose_font"));
+    // The recovery window sets its text in the pages' family, at its own
+    // size and line height.
+    click(cx, &win, "status-review");
+    let family = win.view.read_with(cx, |main, _| main.recovered_family());
+    assert_eq!(family, look.family);
+    assert_eq!(
+        (
+            estel_ui::recovery_window::DIFF_SIZE,
+            estel_ui::recovery_window::DIFF_LINE
+        ),
+        (14.0, 1.7)
+    );
 }
 
-#[path = "support/mod.rs"]
+#[path = "../support/mod.rs"]
 mod support;
 
 fn toast(cx: &mut TestAppContext, win: &Win) -> Option<String> {
@@ -793,11 +818,11 @@ async fn nothing_else_opens_over_settings_and_closing_the_window_closes_it(
 #[gpui_kit::test]
 async fn a_long_story_title_is_cut_short_in_the_switch(cx: &mut TestAppContext) {
     let title = "The Very Long Chronicle of the Iron Vanguard and the Sunblade Beneath";
-    let win = open_titled(cx, "", None, title).await;
+    let win = open_titled(cx, "", None, title, None).await;
     press(cx, &win, "ctrl-,");
     let (_, _, width, _) = bounds_of(cx, &win, "settings-story-title");
     assert_eq!(width, estel_ui::settings_window::form::TITLE_MAX);
-    let short = open_titled(cx, "", None, "Salt").await;
+    let short = open_titled(cx, "", None, "Salt", None).await;
     press(cx, &short, "ctrl-,");
     let (_, _, width, _) = bounds_of(cx, &short, "settings-story-title");
     assert!(width < estel_ui::settings_window::form::TITLE_MAX);
@@ -831,3 +856,7 @@ async fn tab_stays_inside_settings_and_a_press_outside_closes_the_font_list(
     assert!(!shows(cx, &win, "settings-font-list"));
     assert!(is_open(cx, &win));
 }
+
+mod presses;
+
+mod drafts;
