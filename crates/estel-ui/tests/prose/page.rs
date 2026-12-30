@@ -127,6 +127,26 @@ impl Page {
         page
     }
 
+    /// Presses `Ctrl+S` and waits until the save has settled: written, and
+    /// its answer taken in.
+    pub fn save(&mut self) {
+        self.with_window(|window, cx| window.press("ctrl-s", cx));
+        self.settle_saves();
+    }
+
+    /// Waits until every write asked for is made and the window has taken
+    /// the answers to its saves.
+    pub fn settle_saves(&mut self) {
+        self.view.read_with(&self.cx, |main, cx| {
+            main.session().read(cx).wait_for_writes();
+        });
+        self.cx
+            .executor()
+            .advance_clock(estel_workspace::SAVE_LOOK_EVERY);
+        self.cx.run_until_parked();
+        self.frame();
+    }
+
     /// Draws one frame.
     pub fn frame(&mut self) {
         self.cx

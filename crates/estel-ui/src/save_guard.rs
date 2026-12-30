@@ -3,12 +3,15 @@
 //!
 //! The right of the status bar says `Saving…` while a write has taken more
 //! than a second, `Couldn’t save · Retry` while any scene's last save
-//! failed, and `Recovery pending · Review` while recovered text waits.
+//! failed, `Crash recovery is off` while the journal cannot be written or
+//! is far behind, and `Recovery pending · Review` while recovered text
+//! waits.
 //!
 //! Closing the window, opening another project and making a new one first
 //! save every changed scene. When a scene cannot be saved, a prompt asks:
 //! `Retry Save` tries again and goes on once all is saved, `Close Anyway`
-//! goes on with the unsaved text kept in the journal, `Cancel` stays.
+//! goes on with the unsaved text kept in the journal, `Cancel` stays. The
+//! prompt says the text is in the journal only when all of it is.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -54,6 +57,8 @@ pub enum AfterSave {
 /// The prompt while it shows.
 pub struct SavePrompt {
     pub failed: usize,
+    /// The journal holds the current text of every unsaved scene.
+    pub kept: bool,
     pub then: AfterSave,
     give_back: Option<FocusHandle>,
     opened: Instant,
@@ -97,16 +102,14 @@ impl MainWindow {
         if self.recovery.is_some() {
             self.decide_later(window, cx);
         }
-        // What the prompt says is true at once: the unsaved text is in the
-        // journal.
-        self.session
-            .update(cx, |session, _| session.mirror_unsaved());
+        let kept = self.journal_takes_unsaved(cx);
         let failed = self.session.read(cx).save_state().failed.len().max(1);
         self.close_menu(cx);
         self.overlays.controller.open_floating(Floating::Dialog);
         gpui_kit::base::apply_system_reduce_motion(cx);
         self.save_prompt = Some(SavePrompt {
             failed,
+            kept,
             then,
             give_back: window.focused(cx),
             opened: Instant::now(),
@@ -114,6 +117,16 @@ impl MainWindow {
         });
         window.focus(&self.overlays.dialog.primary, cx);
         cx.notify();
+    }
+
+    /// Sends the text of every unsaved scene to the journal and waits for
+    /// it: whether the journal now holds all of it.
+    fn journal_takes_unsaved(&mut self, cx: &mut Context<Self>) -> bool {
+        self.session.update(cx, |session, _| {
+            session.mirror_unsaved();
+            session.wait_for_writes();
+            session.journal_holds_unsaved()
+        })
     }
 
     /// `Cancel`: the project stays open as it was.
@@ -140,8 +153,13 @@ impl MainWindow {
                 self.overlays.controller.close_floating();
                 self.go_on(prompt.then, window, cx);
             }
-        } else if let Some(prompt) = self.save_prompt.as_mut() {
-            prompt.failed = self.session.read(cx).save_state().failed.len().max(1);
+        } else {
+            let kept = self.journal_takes_unsaved(cx);
+            let failed = self.session.read(cx).save_state().failed.len().max(1);
+            if let Some(prompt) = self.save_prompt.as_mut() {
+                prompt.failed = failed;
+                prompt.kept = kept;
+            }
             cx.notify();
         }
     }
@@ -186,7 +204,12 @@ impl MainWindow {
         };
         Some(AlertDialog {
             title: shown::couldnt_save_files(prompt.failed).into(),
-            body: shown::KEPT_IN_JOURNAL.into(),
+            body: if prompt.kept {
+                shown::KEPT_IN_JOURNAL
+            } else {
+                shown::NOT_IN_JOURNAL
+            }
+            .into(),
             cancel_label: shown::CANCEL.into(),
             middle: Some((shown::CLOSE_ANYWAY.into(), act(Self::save_prompt_anyway))),
             primary_label: shown::RETRY_SAVE.into(),
@@ -200,8 +223,9 @@ impl MainWindow {
         })
     }
 
-    /// Saves every changed scene without waiting for the writes: `Retry`.
-    /// (`Ctrl+S` waits for its writes, as the close does.)
+    /// Saves every changed scene without waiting for the writes: `Ctrl+S`
+    /// and `Retry`. The writes go in order with autosave; only a close
+    /// waits for them.
     pub(crate) fn save_in_background(&mut self, cx: &mut Context<Self>) {
         let pages: Vec<_> = self.panes.views().map(|(_, page)| page.clone()).collect();
         for page in pages {
@@ -308,6 +332,12 @@ impl MainWindow {
                     .into_any_element(),
             );
         }
+        if session.recovery_off(Instant::now()) {
+            if !parts.is_empty() {
+                parts.push(dot(colour(Token::TextMuted)));
+            }
+            parts.push(self.recovery_off_item(colour(Token::DiagWarn)));
+        }
         if !session.recovery().is_empty() && self.recovery.is_none() {
             if !parts.is_empty() {
                 parts.push(dot(colour(Token::TextMuted)));
@@ -348,6 +378,51 @@ impl MainWindow {
                 .test_support()
                 .into_any_element(),
         )
+    }
+}
+
+impl MainWindow {
+    /// `Crash recovery is off`, with the reason as its tooltip.
+    fn recovery_off_item(&self, ink: gpui_kit::Rgba) -> AnyElement {
+        let (layer, leave) = (self.tooltips.clone(), self.tooltips.clone());
+        let bar = self.layout.status_bar;
+        div()
+            .id("status-recovery-off")
+            .role(Role::Label)
+            .aria_label(SharedString::from(format!(
+                "{}. {}",
+                shown::RECOVERY_OFF,
+                shown::RECOVERY_OFF_TIP
+            )))
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .text_color(ink)
+            .child(
+                svg()
+                    .flex_none()
+                    .path(icons::path("warning-circle", Weight::Regular))
+                    .size(px(ICON))
+                    .text_color(ink),
+            )
+            .child(shown::RECOVERY_OFF)
+            .on_hover(move |hovered, window, cx| {
+                if *hovered {
+                    tooltip::show(
+                        &layer,
+                        TooltipText::plain(shown::RECOVERY_OFF_TIP),
+                        tooltip::rect(bar.x + bar.width - 300.0, bar.y, 160.0, bar.height),
+                        Placement::Top,
+                        4.0,
+                        window,
+                        cx,
+                    );
+                } else {
+                    tooltip::leave(&leave, window, cx);
+                }
+            })
+            .test_support()
+            .into_any_element()
     }
 }
 

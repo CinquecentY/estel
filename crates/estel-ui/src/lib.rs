@@ -574,7 +574,7 @@ impl Render for MainWindow {
                 this.set_style(action.0, cx);
             }))
             .on_action(cx.listener(|this, _: &SaveAll, _, cx| {
-                this.save_changes(cx);
+                this.save_in_background(cx);
             }))
             .on_action(cx.listener(|this, _: &NewProject, window, cx| {
                 if this.may_switch() {

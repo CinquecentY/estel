@@ -185,11 +185,17 @@ pub const RETRY: &str = "Retry";
 pub const COULDNT_SAVE_TITLES: &str = "Couldn’t save: {titles}";
 pub const AND_MORE: &str = "and {count} more";
 pub const RECOVERY_PENDING: &str = "Recovery pending";
+/// While the recovery journal cannot be written or is far behind the text.
+pub const RECOVERY_OFF: &str = "Crash recovery is off";
+pub const RECOVERY_OFF_TIP: &str =
+    "Estel can’t write to this project’s recovery folder. Unsaved text would be lost in a crash.";
 pub const REVIEW: &str = "Review";
 /// The prompt when a close, a switch or a new project finds unsaved files.
 pub const COULDNT_SAVE_FILES: &str = "Estel couldn’t save {count} files.";
 pub const COULDNT_SAVE_ONE_FILE: &str = "Estel couldn’t save 1 file.";
 pub const KEPT_IN_JOURNAL: &str = "Your unsaved text is kept in the recovery journal.";
+pub const NOT_IN_JOURNAL: &str =
+    "Some unsaved text is not in the recovery journal. If you close now, it will be lost.";
 pub const CLOSE_ANYWAY: &str = "Close Anyway";
 pub const RETRY_SAVE: &str = "Retry Save";
 
@@ -325,6 +331,9 @@ const ALL: &[&str] = &[
     KEPT_IN_JOURNAL,
     CLOSE_ANYWAY,
     RETRY_SAVE,
+    NOT_IN_JOURNAL,
+    RECOVERY_OFF,
+    RECOVERY_OFF_TIP,
 ];
 
 /// `count` with a comma between thousands, as counts are shown.

@@ -198,7 +198,7 @@ fn keep_as_text_writes_the_escape_as_one_step_that_undo_takes_back() {
     assert!(!menu_open(&page));
     assert_eq!(text(&page), "Some words \\[TODO: check the seal] here.\n");
     assert_eq!(steps(&page), steps_before + 1);
-    key(&mut page, "ctrl-s");
+    page.save();
     let saved = page.saved("a.md").expect("saved");
     assert!(saved.ends_with("Some words \\[TODO: check the seal] here.\n"));
     key(&mut page, "ctrl-z");

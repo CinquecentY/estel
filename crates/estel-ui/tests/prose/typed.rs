@@ -64,7 +64,7 @@ fn smart(page: &mut Page, on: bool) {
 }
 
 fn saved(page: &mut Page) -> String {
-    key(page, "ctrl-s");
+    page.save();
     page.saved("a.md").expect("the file")
 }
 
@@ -189,7 +189,7 @@ fn a_late_result_after_a_finished_composition_is_not_converted() {
     with_input(&mut page, |input, cx| {
         input.compose_text(None, "\"", Some(1..1), cx);
     });
-    key(&mut page, "ctrl-s");
+    page.save();
     with_input(&mut page, |input, cx| input.commit_text("\"", cx));
     assert_eq!(blocks(&page, 0), ["p:\""]);
     // The first character after that is ordinary again.
@@ -295,7 +295,7 @@ fn the_dash_fact_ends_with_a_change_of_its_block_from_another_page_not_with_a_sa
     // A save does not end it.
     let mut page = blank();
     typed(&mut page, "wait--");
-    key(&mut page, "ctrl-s");
+    page.save();
     typed(&mut page, "-");
     assert_eq!(blocks(&page, 0), ["p:wait---"]);
     // Another page of the session edits the same block.

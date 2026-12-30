@@ -4,28 +4,19 @@
 
 mod support;
 
-use support::refuse_writes;
+use support::{
+    Win, click, draw, first_text, focused, label, open, press, project, refuse_writes, shows, with,
+};
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use estel_io::journal::{CORRUPT, Entry, PENDING, recovery_dir};
 use estel_ui::theme::ThemeName;
-use estel_ui::{MainWindow, open_main_window};
+use estel_ui::MainWindow;
 use estel_workspace::WorkspaceSession;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext, VisualTestContext, px, size};
-
-struct Win {
-    handle: AnyWindowHandle,
-    view: Entity<MainWindow>,
-}
-
-fn project(files: &[(&str, &str)]) -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
-    estel_io::project::write_plain_project(dir.path(), "Test", files).unwrap();
-    dir
-}
+use gpui_kit::{AppContext, TestAppContext, VisualTestContext};
 
 const ONE: (&str, &str) = (
     "a.md",
@@ -51,90 +42,6 @@ fn leave_pending(root: &Path, id: &str, file: &str, text: &str, at: &str) -> Pat
     let path = folder.join(entry.pending_name(1));
     std::fs::write(&path, entry.to_json()).unwrap();
     path
-}
-
-async fn open(cx: &mut TestAppContext, session: WorkspaceSession, theme: ThemeName) -> Win {
-    cx.update(gpui_kit::init);
-    cx.update(estel_ui::prepare_app);
-    let (handle, view) = cx
-        .update(|cx| open_main_window(cx, theme, session))
-        .await
-        .expect("the main window opens");
-    let win = Win { handle, view };
-    VisualTestContext::from_window(win.handle, cx).simulate_resize(size(px(1440.0), px(900.0)));
-    cx.update_window(win.handle, |_, window, _| window.activate_window())
-        .unwrap();
-    cx.run_until_parked();
-    draw(cx, &win);
-    win
-}
-
-fn draw(cx: &mut TestAppContext, win: &Win) {
-    cx.update_window(win.handle, |_, window, cx| window.render_frame(cx))
-        .unwrap();
-}
-
-fn with<R>(
-    cx: &mut TestAppContext,
-    win: &Win,
-    body: impl FnOnce(&mut gpui_kit::Window, &mut gpui_kit::App) -> R,
-) -> R {
-    let result = cx
-        .update_window(win.handle, |_, window, cx| {
-            window.render_frame(cx);
-            let result = body(window, cx);
-            window.render_frame(cx);
-            result
-        })
-        .unwrap();
-    cx.run_until_parked();
-    draw(cx, win);
-    result
-}
-
-fn press(cx: &mut TestAppContext, win: &Win, keys: &str) {
-    with(cx, win, |window, cx| {
-        for key in keys.split(' ') {
-            window.press(key, cx);
-        }
-    });
-}
-
-fn click(cx: &mut TestAppContext, win: &Win, id: impl Into<gpui_kit::ElementId>) {
-    let id = id.into();
-    with(cx, win, |window, cx| window.click(id, cx));
-}
-
-fn shows(cx: &mut TestAppContext, win: &Win, id: impl Into<gpui_kit::ElementId>) -> bool {
-    let id = id.into();
-    with(cx, win, |window, _| window.try_find(id).is_some())
-}
-
-fn label(cx: &mut TestAppContext, win: &Win, id: impl Into<gpui_kit::ElementId>) -> Option<String> {
-    let id = id.into();
-    with(cx, win, |window, _| {
-        window
-            .try_find(id)
-            .and_then(|found| found.label().map(|l| l.to_string()))
-    })
-}
-
-fn focused(
-    cx: &mut TestAppContext,
-    win: &Win,
-    focus: impl Fn(&MainWindow) -> gpui_kit::FocusHandle,
-) -> bool {
-    with(cx, win, |window, cx| {
-        focus(win.view.read(cx)).is_focused(window)
-    })
-}
-
-fn first_text(cx: &mut TestAppContext, win: &Win) -> String {
-    win.view.read_with(cx, |main, cx| {
-        let session = main.session().read(cx);
-        let doc = session.store().ids()[0];
-        session.body_now(doc).unwrap()
-    })
 }
 
 fn pending(root: &Path) -> Vec<String> {
@@ -310,6 +217,7 @@ async fn a_failed_save_says_so_until_a_save_works_and_the_tab_stays_as_it_was(
         .read_with(cx, |main, _| main.panes.workspace.clone());
     cx.executor().advance_clock(Duration::from_secs(3));
     cx.run_until_parked();
+    support::settle_saves(cx, &win.view);
     draw(cx, &win);
     assert_eq!(
         label(cx, &win, "status-save-failed").as_deref(),
@@ -323,11 +231,11 @@ async fn a_failed_save_says_so_until_a_save_works_and_the_tab_stays_as_it_was(
     assert_eq!(after, tabs, "the tabs are as they were");
     // Retry, with the way still blocked: still said.
     click(cx, &win, "status-retry");
-    cx.run_until_parked();
+    support::settle_saves(cx, &win.view);
     assert!(shows(cx, &win, "status-save-failed"));
     drop(refusing);
     click(cx, &win, "status-retry");
-    cx.run_until_parked();
+    support::settle_saves(cx, &win.view);
     draw(cx, &win);
     assert!(!shows(cx, &win, "status-save-failed"));
     assert!(
@@ -359,7 +267,7 @@ async fn saving_is_said_only_once_a_write_has_run_for_a_second(cx: &mut TestAppC
     assert!(!found(cx), "not before a second");
     std::thread::sleep(Duration::from_millis(1100));
     assert!(found(cx), "a write running for over a second is said");
-    cx.run_until_parked();
+    support::settle_saves(cx, &win.view);
     draw(cx, &win);
     assert!(!found(cx), "gone once written");
 }
@@ -442,6 +350,7 @@ async fn two_views_of_a_scene_share_one_undo_and_one_save_state(cx: &mut TestApp
     };
     cx.executor().advance_clock(Duration::from_secs(3));
     cx.run_until_parked();
+    support::settle_saves(cx, &win.view);
     let failed = win.view.read_with(cx, |main, cx| {
         main.session().read(cx).save_state().failed.len()
     });
@@ -555,7 +464,7 @@ async fn a_saved_project_shows_nothing_at_the_right_of_the_status_bar(cx: &mut T
     let win = open(cx, session, ThemeName::SlateDark).await;
     with(cx, &win, |window, cx| window.input("Typed ", cx));
     press(cx, &win, "ctrl-s");
-    cx.run_until_parked();
+    support::settle_saves(cx, &win.view);
     assert!(
         std::fs::read_to_string(dir.path().join("manuscript/Chapter/a.md"))
             .unwrap()
