@@ -17,6 +17,8 @@ pub enum Transient {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Floating {
     Dialog,
+    /// The Settings window.
+    Settings,
 }
 
 /// The layers of a window, from the bottom up, with their stacking value: a
@@ -169,14 +171,21 @@ mod tests {
     }
 
     #[test]
-    fn a_dialog_closes_the_transient_surface_first() {
-        let mut overlays = OverlayController::new();
-        let (menu, _) = overlays
-            .open_transient(Transient::Menu, false, None)
-            .unwrap();
-        assert_eq!(overlays.open_floating(Floating::Dialog), Some(menu));
-        assert_eq!(overlays.transient(), None);
-        assert_eq!(overlays.floating(), Some(Floating::Dialog));
+    fn a_floating_surface_closes_the_transient_surface_first() {
+        for kind in [Floating::Dialog, Floating::Settings] {
+            let mut overlays = OverlayController::new();
+            let (menu, _) = overlays
+                .open_transient(Transient::Menu, false, None)
+                .unwrap();
+            assert_eq!(overlays.open_floating(kind), Some(menu), "{kind:?}");
+            assert_eq!(overlays.transient(), None, "{kind:?}");
+            assert_eq!(overlays.floating(), Some(kind), "{kind:?}");
+            assert_eq!(
+                overlays.open_transient(Transient::Popover, true, None),
+                Err(Nested),
+                "nothing opens from {kind:?}"
+            );
+        }
     }
 
     #[test]

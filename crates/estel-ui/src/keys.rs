@@ -8,8 +8,8 @@ use crate::keymap::{self, Platform};
 use crate::prose::nav::Step;
 use crate::{
     CollapseMarker, DeleteBackward, DeleteForward, FocusNextRegion, FocusPreviousRegion,
-    IndentItem, InsertNewline, InsertSoftBreak, MoveCaret, OpenContextMenu, OutdentItem,
-    ToggleLeftDock,
+    IndentItem, InsertNewline, InsertSoftBreak, MoveCaret, OpenContextMenu, OutdentItem, PressRail,
+    RailDown, RailUp,
 };
 use crate::{EDITOR_CONTEXT, WINDOW_CONTEXT, kit, shell, tab_strip, tree};
 
@@ -91,7 +91,9 @@ fn bind_edit_keys(cx: &mut App) {
         // The shell's keys work wherever the focus is in the window.
         KeyBinding::new("f6", FocusNextRegion, Some(WINDOW_CONTEXT)),
         KeyBinding::new("shift-f6", FocusPreviousRegion, Some(WINDOW_CONTEXT)),
-        KeyBinding::new("enter", ToggleLeftDock, Some(shell::RAIL_CONTEXT)),
-        KeyBinding::new("space", ToggleLeftDock, Some(shell::RAIL_CONTEXT)),
+        KeyBinding::new("enter", PressRail, Some(shell::RAIL_CONTEXT)),
+        KeyBinding::new("space", PressRail, Some(shell::RAIL_CONTEXT)),
+        KeyBinding::new("up", RailUp, Some(shell::RAIL_CONTEXT)),
+        KeyBinding::new("down", RailDown, Some(shell::RAIL_CONTEXT)),
     ]);
 }

@@ -145,7 +145,13 @@ pub struct ToastSlot {
     ticker: Option<Task<()>>,
     /// Where its bottom right corner stands in the window.
     corner: (f32, f32),
+    /// Drawn above the floating window that is open.
+    raised: bool,
 }
+
+/// The paint order of a raised toast: above the toolkit's dialogs, whose
+/// first layer starts at a thousand.
+const RAISED: usize = 5_000;
 
 impl EventEmitter<ToastEvent> for ToastSlot {}
 
@@ -293,7 +299,14 @@ impl ToastSlot {
             links: [cx.focus_handle(), cx.focus_handle()],
             ticker: None,
             corner: (0.0, 0.0),
+            raised: false,
         }
+    }
+
+    /// The toast draws above a floating window while one is open that a
+    /// toast must not hide behind.
+    pub fn set_raised(&mut self, raised: bool) {
+        self.raised = raised;
     }
 
     pub fn state(&self) -> &ToastState {
@@ -495,7 +508,11 @@ impl Render for ToastSlot {
             )
             .child(surface),
         )
-        .with_priority(Layer::Toast.priority())
+        .with_priority(if self.raised {
+            RAISED
+        } else {
+            Layer::Toast.priority()
+        })
         .into_any_element()
     }
 }

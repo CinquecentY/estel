@@ -26,6 +26,11 @@ pub struct WindowSettings {
     pub(crate) switches: Switches,
     /// The fonts the Prose font list offers, read from the system once.
     fonts: Option<Rc<Vec<SharedString>>>,
+    /// The Settings window, while it is open.
+    pub(crate) panel: Option<crate::settings_window::SettingsPanel>,
+    /// Where the Settings window was last, while this window stays open.
+    pub(crate) category: crate::settings_window::Category,
+    pub(crate) scope: Scope,
 }
 
 impl WindowSettings {
@@ -61,6 +66,11 @@ impl WindowSettings {
         self.fonts
             .get_or_insert_with(|| Rc::new(font_choices(cx.text_system().all_font_names())))
             .clone()
+    }
+
+    /// The fonts of the list, when they were read already.
+    pub(crate) fn cached_fonts(&self) -> Option<&Rc<Vec<SharedString>>> {
+        self.fonts.as_ref()
     }
 
     /// How pages set their prose for `settings`. The system's fonts are

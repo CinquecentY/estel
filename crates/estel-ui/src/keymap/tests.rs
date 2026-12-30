@@ -6,8 +6,8 @@ use crate::tree::NAME_CONTEXT;
 use crate::{
     CloseTab, CopySelection, CutSelection, DeleteWordBackward, DeleteWordForward, EDITOR_CONTEXT,
     FocusFirstPane, FocusSecondPane, MoveCaret, NewProject, NextRecentTab, NextTab,
-    OpenProjectFolder, Paste, PasteAsPlainText, PreviousRecentTab, PreviousTab, Redo, SaveAll,
-    SelectAll, StartChord, ToggleBold, ToggleItalic, ToggleLeftDock, ToggleMarkerNotes,
+    OpenProjectFolder, OpenSettings, Paste, PasteAsPlainText, PreviousRecentTab, PreviousTab, Redo,
+    SaveAll, SelectAll, StartChord, ToggleBold, ToggleItalic, ToggleLeftDock, ToggleMarkerNotes,
     ToggleStrike, Undo, WINDOW_CONTEXT,
 };
 
@@ -106,6 +106,7 @@ fn expected() -> Vec<(&'static str, &'static str, Box<dyn Action>, &'static str)
         ("ctrl-s", "cmd-s", Box::new(SaveAll), win),
         ("ctrl-n", "cmd-n", Box::new(NewProject), win),
         ("ctrl-o", "cmd-o", Box::new(OpenProjectFolder), win),
+        ("ctrl-,", "cmd-,", Box::new(OpenSettings), win),
         ("ctrl-k", "cmd-k", Box::new(StartChord), win),
         ("ctrl-k b", "cmd-k b", Box::new(ToggleLeftDock), win),
         ("ctrl-w", "cmd-w", Box::new(CloseTab), win),
@@ -239,6 +240,13 @@ fn every_shown_shortcut_has_its_caps_menu_text_and_spoken_label() {
             "Control O",
         ),
         (
+            Shortcut::OpenSettings,
+            WindowsLinux,
+            words(&[&["Ctrl", ","]]),
+            text("Ctrl+,"),
+            "Control Comma",
+        ),
+        (
             Shortcut::Bold,
             Mac,
             vec![vec![cmd(), Word("B".into())]],
@@ -284,6 +292,13 @@ fn every_shown_shortcut_has_its_caps_menu_text_and_spoken_label() {
             vec![MenuPiece::Icon("command"), MenuPiece::Text("O".into())],
             "Command O",
         ),
+        (
+            Shortcut::OpenSettings,
+            Mac,
+            vec![vec![cmd(), Word(",".into())]],
+            vec![MenuPiece::Icon("command"), MenuPiece::Text(",".into())],
+            "Command Comma",
+        ),
     ];
     for (shortcut, platform, steps, menu, spoken) in cases {
         let shown = shown(shortcut, platform);
@@ -302,6 +317,7 @@ fn every_shown_shortcut_is_bound_on_both_systems_as_it_shows() {
         Shortcut::CloseTab,
         Shortcut::NewProject,
         Shortcut::OpenProjectFolder,
+        Shortcut::OpenSettings,
     ] {
         let entries: Vec<_> = KEYMAP
             .iter()
@@ -375,7 +391,7 @@ fn a_key_without_a_name_is_refused_not_guessed() {
     for keys in [
         "ctrl-left",
         "f2",
-        "ctrl-,",
+        "ctrl-;",
         "ctrl-1",
         "pageup",
         "cmd-b",

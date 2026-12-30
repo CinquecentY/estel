@@ -28,6 +28,7 @@ pub mod prose;
 pub mod recovery_window;
 pub mod save_guard;
 pub mod settings_state;
+pub mod settings_window;
 mod shell;
 pub mod shown_text;
 mod startup;
@@ -67,6 +68,7 @@ pub use actions::{
     ToggleBold, ToggleItalic, ToggleLeftDock, ToggleMarkerNotes, ToggleStrike, Undo,
 };
 pub use actions::{InsertSceneBreak, SetBlockStyle, ToggleBulletList, ToggleNumberedList};
+pub use actions::{OpenSettings, PressRail, RailDown, RailUp};
 pub use config_file::ConfigFile;
 use config_file::{config_folder, documents_folder, log_folder};
 pub use new_project::{Check, NewProject as NewProjectDialog, breadcrumb, check};
@@ -126,6 +128,8 @@ pub struct MainWindow {
     /// Where every region was put in the last frame.
     layout: ShellLayout,
     rail_focus: FocusHandle,
+    /// The icon of the rail the keyboard is on.
+    rail_stop: shell::RailStop,
     /// The Manuscript tree's keyboard focus, and the whole dock's.
     dock_focus: FocusHandle,
     dock_area: FocusHandle,
@@ -211,6 +215,7 @@ impl MainWindow {
     /// Closing writes the changed scenes, then where the page was, and
     /// only when the window really closes lets go of the project's lock.
     fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.close_settings_now(window, cx);
         if !self.save_or_ask(save_guard::AfterSave::Close, window, cx) {
             return false;
         }
@@ -638,6 +643,7 @@ impl Render for MainWindow {
         } else {
             root = root.child(self.launcher(window, cx));
         }
+        root = self.with_settings_keys(root, cx);
         root = self.with_overlays(root, window, cx);
         root = root.children(self.chronology_panel(window, cx));
         root = root.children(frame_counter(self, cx));
@@ -817,6 +823,7 @@ fn open_window_of(
                     shell,
                     layout: solve_shell_layout(0.0, 0.0, &shell),
                     rail_focus: cx.focus_handle(),
+                    rail_stop: shell::RailStop::default(),
                     dock_focus: cx.focus_handle(),
                     dock_area: cx.focus_handle(),
                     tree: tree::TreeView::new(folds),

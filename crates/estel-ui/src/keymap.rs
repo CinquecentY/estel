@@ -10,8 +10,8 @@ use crate::tree::{NAME_CONTEXT, StayInNameField};
 use crate::{
     CloseTab, CopySelection, CutSelection, DeleteWordBackward, DeleteWordForward, EDITOR_CONTEXT,
     FocusFirstPane, FocusSecondPane, MoveCaret, NewProject, NextRecentTab, NextTab,
-    OpenProjectFolder, Paste, PasteAsPlainText, PreviousRecentTab, PreviousTab, Redo, SaveAll,
-    SelectAll, StartChord, ToggleBold, ToggleItalic, ToggleLeftDock, ToggleMarkerNotes,
+    OpenProjectFolder, OpenSettings, Paste, PasteAsPlainText, PreviousRecentTab, PreviousTab, Redo,
+    SaveAll, SelectAll, StartChord, ToggleBold, ToggleItalic, ToggleLeftDock, ToggleMarkerNotes,
     ToggleStrike, Undo, WINDOW_CONTEXT,
 };
 
@@ -31,6 +31,7 @@ pub enum Shortcut {
     CloseTab,
     NewProject,
     OpenProjectFolder,
+    OpenSettings,
 }
 
 /// One binding: its keys on Windows and Linux and on macOS, its key
@@ -236,6 +237,13 @@ pub static KEYMAP: &[Entry] = &[
         OpenProjectFolder,
         Shortcut::OpenProjectFolder
     ),
+    entry!(
+        "ctrl-,",
+        "cmd-,",
+        WINDOW_CONTEXT,
+        OpenSettings,
+        Shortcut::OpenSettings
+    ),
     entry!("ctrl-k", "cmd-k", WINDOW_CONTEXT, StartChord),
     entry!("ctrl-k b", "cmd-k b", WINDOW_CONTEXT, ToggleLeftDock),
     entry!(
@@ -300,7 +308,7 @@ const MODIFIERS: [(&str, Option<&str>, &str, &str, &str); 4] = [
 ];
 
 /// The cap and the spoken name of a key that is not a modifier: a letter,
-/// as its capital, or Escape.
+/// as its capital, the comma, or Escape.
 fn key_name(key: &str, platform: Platform) -> Option<(SharedString, SharedString)> {
     match key {
         "escape" => Some((
@@ -311,6 +319,7 @@ fn key_name(key: &str, platform: Platform) -> Option<(SharedString, SharedString
             .into(),
             "Escape".into(),
         )),
+        "," => Some((",".into(), "Comma".into())),
         _ if key.len() == 1 && key.bytes().all(|byte| byte.is_ascii_lowercase()) => {
             let capital = SharedString::from(key.to_ascii_uppercase());
             Some((capital.clone(), capital))

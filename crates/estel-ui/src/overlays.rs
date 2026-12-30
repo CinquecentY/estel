@@ -362,6 +362,7 @@ impl MainWindow {
             .children(self.dialog(top, cx))
             .children(self.new_project_surface(top, window, cx))
             .children(self.recovery_surface(top, window, cx))
+            .children(self.settings_surface(top, window, cx))
             .children(self.save_prompt_surface(top, cx))
     }
 
@@ -465,8 +466,10 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A picker open over the old project writes its label first.
+        // A picker open over the old project writes its label first; the
+        // Settings window closes before the project does.
         self.commit_chronology(cx);
+        self.close_settings_now(window, cx);
         let parts = crate::page_parts(session, &self.look.clone(), window, cx);
         // A new project gets a tree of its own, as a new window does.
         let folds = parts.session.read(cx).folds().to_vec();
