@@ -515,6 +515,14 @@ impl Work {
         } = snapshot;
         #[cfg(feature = "driver")]
         wait_while(&self.hold, |holds| holds.journal);
+        // An older text never replaces a newer one in the journal.
+        let older = report_of(&self.report)
+            .written
+            .get(&scene)
+            .is_some_and(|written| *written > revision);
+        if older {
+            return;
+        }
         let written = text_of(&mut doc, stamp.as_deref(), &file)
             .map_err(|error| error.to_string())
             .and_then(|text| {

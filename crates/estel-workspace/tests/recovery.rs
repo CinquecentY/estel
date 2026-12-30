@@ -518,6 +518,53 @@ fn a_clear_never_removes_a_newer_live_entry() {
     assert!(text.contains("second"), "{text}");
 }
 
+#[test]
+fn a_clear_removes_only_the_revision_it_names_and_the_highest_written_counts() {
+    let (dir, session) = project(&[ONE]);
+    let gate = session.store().gate().clone();
+    let snapshot = |revision: u64, text: &str| Snapshot {
+        scene: "scn_0000000a".into(),
+        path: "manuscript/Chapter/a.md".into(),
+        file: dir.path().join("manuscript/Chapter/a.md"),
+        revision,
+        base_hash: "0".into(),
+        doc: SceneDoc::parse(&format!(
+            "---\nid: scn_0000000a\ntitle: One\n---\n\n{text}\n"
+        ))
+        .unwrap(),
+        stamp: None,
+    };
+    let live = recovery_dir(dir.path())
+        .join(LIVE)
+        .join("scn_0000000a.json");
+    let written = |writer: &Writer| writer.with_report(|r| r.written.get("scn_0000000a").copied());
+    let writer = Writer::start(dir.path(), gate);
+    writer.mirror(snapshot(3, "three"));
+    writer.wait();
+    // An older text written late does not lower what the journal holds.
+    writer.mirror(snapshot(2, "two"));
+    writer.wait();
+    assert_eq!(written(&writer), Some(3));
+    let text = std::fs::read_to_string(&live).unwrap();
+    assert!(text.contains("three"), "{text}");
+    // A save of an older revision leaves the entry; one of its own removes it.
+    writer.clear("scn_0000000a".into(), 2);
+    writer.wait();
+    assert!(live.exists(), "an older save keeps the entry");
+    writer.mirror(snapshot(4, "four"));
+    writer.wait();
+    writer.clear("scn_0000000a".into(), 3);
+    writer.wait();
+    assert!(
+        live.exists(),
+        "the entry holds a newer revision than was saved"
+    );
+    writer.clear("scn_0000000a".into(), 4);
+    writer.wait();
+    assert!(!live.exists(), "the save of its own revision removes it");
+    writer.finish();
+}
+
 #[gpui_kit::test]
 async fn a_restore_the_journal_cannot_take_keeps_the_entry_after_an_earlier_mirror(
     cx: &mut TestAppContext,
