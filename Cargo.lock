@@ -1755,6 +1755,7 @@ dependencies = [
  "markup5ever_rcdom",
  "nucleo-matcher",
  "pulldown-cmark",
+ "regex",
  "similar",
  "unicode-linebreak",
  "unicode-segmentation",
