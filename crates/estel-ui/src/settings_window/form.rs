@@ -41,6 +41,9 @@ const CLOSE_ICON: f32 = 14.0;
 const SEGMENT: f32 = 22.0;
 const SEGMENT_PADDING_X: f32 = 10.0;
 const SEGMENT_RADIUS: f32 = 3.0;
+/// The segments stand 2 px apart in their frame, closer than a ring
+/// outside reaches, so a focused one takes its ring inside its own edge.
+pub const SEGMENT_RING: ring::Reach = ring::Reach::Inside;
 const SEGMENT_TEXT: f32 = 12.0;
 /// The longest story title the switch shows before it ends in an ellipsis.
 pub const TITLE_MAX: f32 = 200.0;
@@ -342,6 +345,18 @@ impl MainWindow {
         ink: Ink,
         window: &Window,
     ) -> gpui_kit::Stateful<Div> {
+        self.settings_control_at(stop, radius, ring::Reach::Outside, ink, window)
+    }
+
+    /// [`Self::settings_control`] with its ring standing as `reach` says.
+    fn settings_control_at(
+        &self,
+        stop: Stop,
+        radius: f32,
+        reach: ring::Reach,
+        ink: Ink,
+        window: &Window,
+    ) -> gpui_kit::Stateful<Div> {
         let panel = self.settings.panel.as_ref();
         let focus = panel.and_then(|panel| panel.stop(stop)).cloned();
         let focused = focus.as_ref().is_some_and(|focus| focus.is_focused(window));
@@ -349,10 +364,13 @@ impl MainWindow {
         if let Some(focus) = focus.as_ref() {
             control = control.track_focus(focus);
         }
-        control.children(
-            (focused && self.keyboard_ring)
-                .then(|| ring::outside(ink.0.color(Token::AccentPrimary).rgba(), radius)),
-        )
+        control.children((focused && self.keyboard_ring).then(|| {
+            let accent = ink.0.color(Token::AccentPrimary).rgba();
+            match reach {
+                ring::Reach::Outside => ring::outside(accent, radius),
+                ring::Reach::Inside => ring::inside(accent, radius),
+            }
+        }))
     }
 
     /// One segment of a segmented control, the scope switch's or a
@@ -367,7 +385,7 @@ impl MainWindow {
     ) -> gpui_kit::Stateful<Div> {
         let inks = segment_inks(chosen, editable, &ink.0);
         let segment = self
-            .settings_control(stop, SEGMENT_RADIUS, ink, window)
+            .settings_control_at(stop, SEGMENT_RADIUS, SEGMENT_RING, ink, window)
             .aria_selected(chosen)
             .h(px(SEGMENT))
             .px(px(SEGMENT_PADDING_X))
