@@ -457,13 +457,13 @@ impl ProseView {
         let focus = self.focus.clone();
         self._subscriptions
             .push(cx.on_focus_in(&focus, window, |this, window, cx| {
-                // Focus that arrives while the last input was the keyboard,
-                // after it left while the window was active, came by
-                // traversal. The window's own focus at opening, the focus
-                // that comes back with the window, and a click are not that.
+                // Focus that arrives by Tab, after it left while the window
+                // was active. The focus at opening, the focus that comes back
+                // with the window or from a closed surface, and a click are
+                // not that.
                 if this.left_while_active
                     && window.is_window_active()
-                    && window.last_input_was_keyboard()
+                    && crate::keys::by_traversal(window)
                 {
                     this.show_ring();
                 }

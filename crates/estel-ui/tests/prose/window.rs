@@ -418,7 +418,7 @@ fn the_focus_ring_follows_keyboard_traversal_and_goes_with_a_click() {
     // The page is the only stop, so traversal arrives at it from nowhere.
     page.with_window(|window, cx| window.press("escape", cx));
     page.with_window(|window, cx| window.blur(cx));
-    page.with_window(|window, cx| window.focus_next(cx));
+    page.with_window(|window, cx| window.press("tab", cx));
     assert!(ring(&page), "arriving by traversal asks for the ring");
     assert_eq!(focused(&mut page), Some(true), "and the page has the focus");
 
@@ -447,7 +447,7 @@ fn typing_keeps_the_ring_and_a_return_to_the_window_brings_none() {
     activate(&mut page);
     page.with_window(|window, cx| window.press("escape", cx));
     page.with_window(|window, cx| window.blur(cx));
-    page.with_window(|window, cx| window.focus_next(cx));
+    page.with_window(|window, cx| window.press("tab", cx));
     assert!(ring(&page));
     page.with_window(|window, cx| window.press("a", cx));
     assert!(ring(&page), "typing does not hide it");

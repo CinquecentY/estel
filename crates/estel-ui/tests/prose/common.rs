@@ -588,6 +588,6 @@ pub fn traverse(page: &mut super::page::Page) {
     activate(page);
     page.with_window(|window, cx| window.press("escape", cx));
     page.with_window(|window, cx| window.blur(cx));
-    page.with_window(|window, cx| window.focus_next(cx));
+    page.with_window(|window, cx| window.press("tab", cx));
     page.frame();
 }

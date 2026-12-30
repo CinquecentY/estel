@@ -2,7 +2,9 @@
 //! caret's, the editing keys and the shell's. Those with `Ctrl` are in the
 //! keymap.
 
-use gpui_kit::{App, KeyBinding};
+use std::cell::Cell;
+
+use gpui_kit::{App, KeyBinding, Window};
 
 use crate::keymap::{self, Platform};
 use crate::prose::nav::Step;
@@ -27,6 +29,20 @@ pub(crate) fn bind_all(cx: &mut App) {
     tab_strip::bind_keys(cx);
     tree::bind_keys(cx);
     crate::peek::bind_keys(cx);
+    cx.intercept_keystrokes(|event, _, _| LAST_WAS_TAB.set(event.keystroke.key == "tab"))
+        .detach();
+}
+
+thread_local! {
+    /// The last key the windows received was Tab, with or without Shift.
+    static LAST_WAS_TAB: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether focus that moves now came by traversal: the last input was the
+/// keyboard and its key was Tab. `Esc` or a command that gives the focus
+/// back is not traversal.
+pub(crate) fn by_traversal(window: &Window) -> bool {
+    window.last_input_was_keyboard() && LAST_WAS_TAB.get()
 }
 
 /// The caret keys: each of the steps with its key, with and without Shift.

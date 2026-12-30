@@ -323,7 +323,7 @@ fn a_focus_loss_ends_the_dash_fact_and_so_does_a_composition() {
     typed(&mut page, "wait--");
     page.with_window(|window, cx| window.blur(cx));
     page.frame();
-    page.with_window(|window, cx| window.focus_next(cx));
+    page.with_window(|window, cx| window.press("tab", cx));
     page.frame();
     typed(&mut page, "-");
     assert_eq!(blocks(&page, 0), ["p:wait\u{2014}-"]);

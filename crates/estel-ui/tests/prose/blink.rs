@@ -141,7 +141,7 @@ fn losing_the_focus_hides_the_caret_and_keeps_the_selection_and_getting_it_back_
     assert_eq!(selection(&page), before, "the selection stays for the fill");
     wait(&mut page, phase());
     // Traversal brings the focus back to the page from nowhere.
-    page.with_window(|window, cx| window.focus_next(cx));
+    page.with_window(|window, cx| gpui_kit::test::TestWindowExt::press(window, "tab", cx));
     assert!(shown(&page), "the caret is solid when the focus comes back");
     assert_eq!(selection(&page), before);
 }
