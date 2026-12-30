@@ -40,6 +40,8 @@ const CLOSE: f32 = 28.0;
 const CLOSE_ICON: f32 = 14.0;
 const SEGMENT: f32 = 22.0;
 const SEGMENT_PADDING_X: f32 = 10.0;
+const SEGMENT_RADIUS: f32 = 3.0;
+const SEGMENT_TEXT: f32 = 12.0;
 /// The longest story title the switch shows before it ends in an ellipsis.
 pub const TITLE_MAX: f32 = 200.0;
 const PILL: f32 = 16.0;
@@ -113,6 +115,7 @@ pub fn stop_id(stop: Stop) -> SharedString {
         Stop::Theme(theme) => format!("settings-theme-{}", theme.slug()).into(),
         Stop::Font => "settings-font".into(),
         Stop::Paragraph(style) => format!("settings-paragraph-{}", style.slug()).into(),
+        Stop::Toolbar(toolbar) => format!("settings-toolbar-{}", toolbar.slug()).into(),
         Stop::Smart => "settings-smart".into(),
         Stop::Dot(key) => format!("settings-dot-{}", key.name()).into(),
     }
@@ -188,7 +191,11 @@ type Colour = Hsla;
 
 impl Ink {
     fn of(&self, token: Token) -> Colour {
-        self.0.color(token).rgba().into()
+        Self::of_theme(&self.0, token)
+    }
+
+    fn of_theme(theme: &Theme, token: Token) -> Colour {
+        theme.color(token).rgba().into()
     }
 }
 
@@ -345,6 +352,36 @@ impl MainWindow {
         )
     }
 
+    /// One segment of a segmented control, the scope switch's or a
+    /// setting's: its stop, its size and its inks in each state.
+    fn segment(
+        &self,
+        stop: Stop,
+        chosen: bool,
+        editable: bool,
+        ink: Ink,
+        window: &Window,
+    ) -> gpui_kit::Stateful<Div> {
+        let inks = segment_inks(chosen, editable, &ink.0);
+        let segment = self
+            .settings_control(stop, SEGMENT_RADIUS, ink, window)
+            .aria_selected(chosen)
+            .h(px(SEGMENT))
+            .px(px(SEGMENT_PADDING_X))
+            .flex()
+            .items_center()
+            .rounded(px(SEGMENT_RADIUS))
+            .text_size(px(SEGMENT_TEXT))
+            .text_color(inks.label)
+            .font_weight(inks.weight)
+            .opacity(inks.opacity)
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
+        match inks.fill {
+            Some(fill) => segment.bg(fill),
+            None => segment,
+        }
+    }
+
     fn settings_header(
         &self,
         ink: Ink,
@@ -354,23 +391,9 @@ impl MainWindow {
     ) -> AnyElement {
         let scope = self.settings_scope(cx);
         let segment = |label: AnyElement, chosen: bool, stop: Stop, cx: &mut Context<Self>| {
-            self.settings_control(stop, 3.0, ink, window)
+            self.segment(stop, chosen, true, ink, window)
                 .role(Role::Tab)
-                .aria_selected(chosen)
-                .h(px(SEGMENT))
-                .px(px(SEGMENT_PADDING_X))
-                .flex()
-                .items_center()
                 .gap(px(6.0))
-                .rounded(px(3.0))
-                .text_size(px(12.0))
-                .text_color(ink.of(if chosen {
-                    Token::TextPrimary
-                } else {
-                    Token::TextSecondary
-                }))
-                .when_chosen(chosen, ink.of(Token::BgActive))
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if let Stop::Scope(scope) = stop {
                         this.choose_scope(scope, window, cx);
@@ -470,16 +493,8 @@ impl MainWindow {
             .items_center()
             .justify_center()
             .child(
-                div()
-                    .id("settings-scope")
+                segments_frame("settings-scope", ink)
                     .role(Role::TabList)
-                    .flex()
-                    .p(px(2.0))
-                    .gap(px(2.0))
-                    .rounded(px(4.0))
-                    .border_1()
-                    .border_color(ink.of(Token::BorderSubtle))
-                    .bg(ink.of(Token::BgApp))
                     .children(segments)
                     .test_support(),
             );
@@ -723,6 +738,50 @@ trait Chosen: Styled + Sized {
 
 impl<T: Styled + Sized> Chosen for T {}
 
+/// How a segment looks: its fill, its label's ink and weight, and how
+/// strongly it is drawn.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct SegmentInks {
+    pub fill: Option<Colour>,
+    pub label: Colour,
+    pub weight: FontWeight,
+    pub opacity: f32,
+}
+
+/// The one rule for a segment: the chosen one on the active fill in the
+/// primary ink and medium weight, the others plain in the secondary ink,
+/// all of them dimmed where the field takes no change. No hover fill.
+fn segment_inks(chosen: bool, editable: bool, theme: &Theme) -> SegmentInks {
+    let ink = |token| Ink::of_theme(theme, token);
+    SegmentInks {
+        fill: chosen.then(|| ink(Token::BgActive)),
+        label: ink(if chosen {
+            Token::TextPrimary
+        } else {
+            Token::TextSecondary
+        }),
+        weight: if chosen {
+            FontWeight::MEDIUM
+        } else {
+            FontWeight::NORMAL
+        },
+        opacity: if editable { 1.0 } else { DISABLED },
+    }
+}
+
+/// The frame round the segments of a control.
+fn segments_frame(id: &'static str, ink: Ink) -> gpui_kit::Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .p(px(2.0))
+        .gap(px(2.0))
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(ink.of(Token::BorderSubtle))
+        .bg(ink.of(Token::BgApp))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -733,6 +792,36 @@ mod tests {
         assert_eq!(paragraphs.len(), 2);
         assert!(paragraphs[0].starts_with("It is a truth universally acknowledged"));
         assert!(paragraphs[1].starts_with("“My dear Mr. Bennet,”"));
+    }
+
+    #[test]
+    fn a_segment_shows_chosen_by_fill_ink_and_weight_and_dims_when_it_takes_no_change() {
+        use crate::theme::ThemeName;
+        for name in ThemeName::ALL {
+            let theme = Theme::new(name);
+            let ink = |token| Ink::of_theme(&theme, token);
+            for (chosen, editable) in [(true, true), (false, true), (true, false), (false, false)] {
+                let inks = segment_inks(chosen, editable, &theme);
+                let expected = SegmentInks {
+                    fill: chosen.then(|| ink(Token::BgActive)),
+                    label: ink(if chosen {
+                        Token::TextPrimary
+                    } else {
+                        Token::TextSecondary
+                    }),
+                    weight: if chosen {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    },
+                    opacity: if editable { 1.0 } else { DISABLED },
+                };
+                assert_eq!(
+                    inks, expected,
+                    "{name:?} chosen={chosen} editable={editable}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -747,6 +836,7 @@ mod tests {
         stops.extend(Category::ALL.map(Stop::Category));
         stops.extend(ThemeKey::ALL.map(Stop::Theme));
         stops.extend(ParagraphKey::ALL.map(Stop::Paragraph));
+        stops.extend(estel_io::settings::Toolbar::ALL.map(Stop::Toolbar));
         stops.extend(Key::SHOWN.map(Stop::Dot));
         let ids: std::collections::HashSet<_> = stops.iter().map(|stop| stop_id(*stop)).collect();
         assert_eq!(ids.len(), stops.len());

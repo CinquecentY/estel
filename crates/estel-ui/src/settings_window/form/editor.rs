@@ -1,6 +1,7 @@
-//! Editor & Safety: Smart typography and the pause before an autosave.
+//! Editor & Safety: the Formatting toolbar, Smart typography and the pause
+//! before an autosave.
 
-use estel_io::settings::{Key, Value};
+use estel_io::settings::{Key, Toolbar, Value};
 use gpui_kit::{
     AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement, Rgba, Role,
     StatefulInteractiveElement, Styled, TestSupportExt, Window, div, px,
@@ -28,6 +29,39 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let editable = shown_now.editable;
+        let chosen = shown_now.values.formatting_toolbar;
+        let toolbar = Toolbar::ALL.map(|toolbar| {
+            let label = match toolbar {
+                Toolbar::Bar => shown::TOOLBAR_BAR,
+                Toolbar::Bubble => shown::TOOLBAR_BUBBLE,
+                Toolbar::Off => shown::TOOLBAR_OFF,
+            };
+            let segment = self
+                .segment(
+                    Stop::Toolbar(toolbar),
+                    toolbar == chosen,
+                    editable,
+                    ink,
+                    window,
+                )
+                .role(Role::RadioButton)
+                .aria_label(label)
+                .child(label);
+            let segment = if editable {
+                segment.on_click(cx.listener(move |this, _, window, cx| {
+                    this.set_from_form(Key::FormattingToolbar, Value::Toolbar(toolbar), window, cx);
+                }))
+            } else {
+                segment
+            };
+            segment.test_support().into_any_element()
+        });
+        let toolbar = segments_frame("settings-toolbar", ink)
+            .role(Role::RadioGroup)
+            .aria_label(shown::FORMATTING_TOOLBAR)
+            .children(toolbar)
+            .test_support()
+            .into_any_element();
         let on = shown_now.values.smart_typography;
         let mut switch = self
             .settings_control(Stop::Smart, SWITCH_HEIGHT / 2.0, ink, window)
@@ -117,6 +151,13 @@ impl MainWindow {
         };
         div()
             .mt(px(12.0))
+            .child(row(
+                self,
+                shown::FORMATTING_TOOLBAR,
+                Some(shown::FORMATTING_TOOLBAR_NOTE),
+                Key::FormattingToolbar,
+                toolbar,
+            ))
             .child(row(
                 self,
                 shown::SMART_TYPOGRAPHY,

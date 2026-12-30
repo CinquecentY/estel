@@ -3,6 +3,8 @@
 //! status bar with the word counts. Each bar keeps its height in every state,
 //! so the text below never moves.
 
+pub mod tools;
+
 use std::sync::Arc;
 
 use estel_assets::icons::{self, Weight};
@@ -17,7 +19,7 @@ use gpui_kit::{
 
 use crate::MainWindow;
 use crate::keymap::{Platform, Shortcut, shown};
-use crate::kit::menu::{Area, MenuEntry, MenuItem, MenuSpec};
+use crate::kit::menu::{Area, MenuEntry, MenuEvent, MenuItem, MenuSpec};
 use crate::kit::tooltip::{self, TooltipText};
 use crate::prose::commands::Command;
 use crate::prose::layout::MONO_FONT;
@@ -202,14 +204,16 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let breadcrumb = self.breadcrumb(pane, rect, view, window, cx);
-        let bar = self.format_bar(pane, rect, view, cx);
+        let bar = tools::tools(self.settings.toolbar)
+            .bar
+            .then(|| self.format_bar(pane, rect, view, cx));
         div()
             .flex()
             .flex_col()
             .flex_none()
             .w_full()
             .child(breadcrumb)
-            .child(bar)
+            .children(bar)
             .into_any_element()
     }
 
@@ -613,6 +617,7 @@ impl MainWindow {
                     icon: None,
                     label: style_name(style).into(),
                     shortcut: None,
+                    hint: None,
                     action: std::rc::Rc::new(move |_: &mut Window, cx: &mut App| {
                         if style != shown_style {
                             page.update(cx, |page, cx| page.run_command(Command::Style(style), cx));
@@ -626,8 +631,61 @@ impl MainWindow {
             name: shown::PARAGRAPH_STYLE.into(),
             entries,
             width: STYLE_MENU_WIDTH,
+            icon: crate::kit::menu::ICON,
         };
         self.open_menu(menu, anchor, by_key, window, cx);
+    }
+
+    /// Opens the line format menu of the `+` on `page`'s caret line. The
+    /// `+` keeps its open look until the menu closes.
+    pub(crate) fn open_block_menu(
+        &mut self,
+        page: Entity<ProseView>,
+        anchor: Area,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let entries = tools::BLOCKS
+            .iter()
+            .map(|block| {
+                let page = page.clone();
+                let command = block.command;
+                MenuEntry::Item(MenuItem {
+                    icon: Some(block.icon),
+                    label: block.name.into(),
+                    shortcut: None,
+                    hint: Some(block.hint),
+                    action: std::rc::Rc::new(move |_: &mut Window, cx: &mut App| {
+                        page.update(cx, |page, cx| page.run_command(command, cx));
+                    }),
+                    muted: false,
+                })
+            })
+            .collect();
+        let menu = MenuSpec {
+            name: shown::LINE_FORMAT.into(),
+            entries,
+            width: tools::BLOCK_MENU_WIDTH,
+            icon: tools::BLOCK_MENU_ICON,
+        };
+        self.open_menu(menu, anchor, false, window, cx);
+        let Some(open) = &self.overlays.menu else {
+            return;
+        };
+        let menu = open.view.downgrade();
+        let watched = page.clone();
+        let watch = cx.subscribe(&open.view, move |_, _, event, cx| {
+            if let MenuEvent::Closed { .. } = event {
+                watched.update(cx, |page, cx| {
+                    page.set_block_menu(None);
+                    cx.notify();
+                });
+            }
+        });
+        page.update(cx, |page, cx| {
+            page.set_block_menu(Some((menu, watch)));
+            cx.notify();
+        });
     }
 
     /// The page shown in `pane` takes the focus.

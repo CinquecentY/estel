@@ -142,13 +142,14 @@ impl Key {
 
     /// The settings the window shows in this build. Only these get a dot
     /// and count in a story's tab.
-    pub const SHOWN: [Key; 8] = [
+    pub const SHOWN: [Key; 9] = [
         Self::Theme,
         Self::ProseFont,
         Self::FontSize,
         Self::LineHeight,
         Self::ColumnWidth,
         Self::ParagraphStyle,
+        Self::FormattingToolbar,
         Self::SmartTypography,
         Self::AutosaveDelay,
     ];

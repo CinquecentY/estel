@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use estel_io::journal::{Entry, PENDING, recovery_dir};
-use estel_io::settings::{Key, ParagraphKey, ThemeKey, Value};
+use estel_io::settings::{Key, ParagraphKey, ThemeKey, Toolbar, Value};
 use estel_ui::prose::look::ProseLook;
 use estel_ui::prose::typography::ParagraphStyle;
 use estel_ui::settings_state::Scope;
@@ -131,6 +131,16 @@ fn looks(cx: &mut TestAppContext, win: &Win) -> Vec<ProseLook> {
     })
 }
 
+fn toolbars(cx: &mut TestAppContext, win: &Win) -> Vec<Toolbar> {
+    win.view.read_with(cx, |main, cx| {
+        main.panes
+            .views()
+            .map(|(_, page)| page.read(cx).toolbar())
+            .chain([main.prose().read(cx).toolbar()])
+            .collect()
+    })
+}
+
 fn theme(cx: &mut TestAppContext) -> ThemeName {
     cx.update(|cx| cx.global::<ActiveTheme>().0.name())
 }
@@ -174,7 +184,7 @@ async fn a_change_reaches_every_surface_of_the_window(cx: &mut TestAppContext) {
     cx.update_window(win.handle, |_, window, cx| window.click("split-pane", cx))
         .unwrap();
     draw(cx, &win);
-    let rows: [(Scope, Key, Value); 8] = [
+    let rows: [(Scope, Key, Value); 9] = [
         (Scope::Global, Key::Theme, Value::Theme(ThemeKey::SepiaDark)),
         (Scope::Story, Key::ProseFont, Value::Font("Inter".into())),
         (Scope::Global, Key::FontSize, Value::Number(20.0)),
@@ -187,6 +197,11 @@ async fn a_change_reaches_every_surface_of_the_window(cx: &mut TestAppContext) {
         ),
         (Scope::Global, Key::SmartTypography, Value::Flag(false)),
         (Scope::Story, Key::AutosaveDelay, Value::Number(12.0)),
+        (
+            Scope::Story,
+            Key::FormattingToolbar,
+            Value::Toolbar(Toolbar::Bubble),
+        ),
     ];
     for (scope, key, value) in rows {
         change(cx, &win, scope, key, value.clone());
@@ -206,6 +221,10 @@ async fn a_change_reaches_every_surface_of_the_window(cx: &mut TestAppContext) {
     assert_eq!(look.family.as_ref(), "Inter");
     assert_eq!(look.style, ParagraphStyle::BookIndent);
     assert!(!look.smart_typography);
+    assert_eq!(
+        toolbars(cx, &win),
+        vec![Toolbar::Bubble; looks(cx, &win).len()]
+    );
     assert_eq!(look.typography.body_size, 20.0);
     assert_eq!(look.typography.body_line, 2.0);
     // The pause the story chose: nothing is saved before 12 s, all after.
@@ -236,6 +255,12 @@ async fn a_change_reaches_every_surface_of_the_window(cx: &mut TestAppContext) {
         all.iter().all(|other| *other == look),
         "the scene from the tree"
     );
+    assert!(
+        toolbars(cx, &win)
+            .iter()
+            .all(|mode| *mode == Toolbar::Bubble),
+        "the toolbar of the scene from the tree"
+    );
     // Where each change was written.
     let story = story_file(&win).expect("the story's file");
     for key in [
@@ -243,6 +268,7 @@ async fn a_change_reaches_every_surface_of_the_window(cx: &mut TestAppContext) {
         "line_height",
         "paragraph_style",
         "autosave_delay",
+        "formatting_toolbar",
     ] {
         assert!(story.contains(key), "{key} in project.yaml:\n{story}");
     }
@@ -552,6 +578,14 @@ async fn a_changed_field_shows_its_dot_and_the_tab_counts_it(cx: &mut TestAppCon
         Key::Theme,
         Value::Theme(ThemeKey::WarmLight),
     );
+    // The toolbar control changes the story's value by a press.
+    click(cx, &win, "settings-category-editor");
+    click(cx, &win, "settings-toolbar-off");
+    assert_eq!(
+        label_of(cx, &win, "settings-dot-formatting_toolbar").as_deref(),
+        Some(shown::CHANGED_FOR_STORY_RESET)
+    );
+    click(cx, &win, "settings-category-appearance");
     assert_eq!(bounds_of(cx, &win, "settings-label-font_size"), before);
     assert_eq!(
         label_of(cx, &win, "settings-dot-font_size").as_deref(),
@@ -562,7 +596,7 @@ async fn a_changed_field_shows_its_dot_and_the_tab_counts_it(cx: &mut TestAppCon
     assert_eq!(before.0 - dot_left, 12.0, "12 px left of the label");
     assert_eq!(
         label_of(cx, &win, "settings-pill").as_deref(),
-        Some("2 changes")
+        Some("3 changes")
     );
     hover(cx, &win, "settings-dot-font_size");
     assert!(shows(cx, &win, "settings-card-font_size"));
@@ -574,12 +608,18 @@ async fn a_changed_field_shows_its_dot_and_the_tab_counts_it(cx: &mut TestAppCon
     assert!(!shows(cx, &win, "settings-dot-font_size"));
     assert_eq!(
         label_of(cx, &win, "settings-pill").as_deref(),
-        Some("1 change")
+        Some("2 changes")
     );
     // The dot itself resets as well.
     click(cx, &win, "settings-dot-theme");
-    assert!(!shows(cx, &win, "settings-pill"));
     assert_eq!(theme(cx), ThemeName::SlateDark);
+    click(cx, &win, "settings-category-editor");
+    click(cx, &win, "settings-dot-formatting_toolbar");
+    assert!(!shows(cx, &win, "settings-pill"));
+    let effective = win
+        .view
+        .read_with(cx, |main, cx| main.effective_settings(cx));
+    assert_eq!(effective.formatting_toolbar, Toolbar::Bar);
     let story = story_file(&win).unwrap();
     assert!(
         story.starts_with("title: Kept\n") && !story.contains("settings:"),

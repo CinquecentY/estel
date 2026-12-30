@@ -41,6 +41,9 @@ pub enum PageEvent {
         anchor: Area,
         by_key: bool,
     },
+    /// The `+` of an empty line was pressed: its block menu opens under the
+    /// line, from `anchor`, in window pixels.
+    BlockMenu { anchor: Area },
     /// A paste with `Ctrl+V` brought in `words` words and the break lines
     /// `breaks` (block ids of the scene `doc`), at least one.
     Pasted {

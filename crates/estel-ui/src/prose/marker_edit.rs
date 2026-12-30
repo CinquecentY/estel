@@ -674,6 +674,10 @@ impl ProseView {
     pub fn collapse_marker_key(&mut self, cx: &mut Context<Self>) {
         self.begin_action(cx);
         let Some((editing, range)) = self.editing(cx) else {
+            if self.dismiss_bubble() {
+                cx.notify();
+                return;
+            }
             self.collapse_selection(cx);
             return;
         };

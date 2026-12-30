@@ -7,7 +7,7 @@ pub mod form;
 
 use std::time::{Duration, Instant};
 
-use estel_io::settings::{Key, ParagraphKey, Settings, SettingsMap, ThemeKey, Value};
+use estel_io::settings::{Key, ParagraphKey, Settings, SettingsMap, ThemeKey, Toolbar, Value};
 use estel_workspace::StorySettings;
 use estel_workspace::overlay::Floating;
 use gpui_kit::base::input::{InputEvent, InputState};
@@ -52,6 +52,7 @@ pub enum Stop {
     Theme(ThemeKey),
     Font,
     Paragraph(ParagraphKey),
+    Toolbar(Toolbar),
     Smart,
     /// The dot of a field the story changes.
     Dot(Key),
@@ -286,6 +287,9 @@ impl MainWindow {
         for style in ParagraphKey::ALL {
             stops.push((Stop::Paragraph(style), stop(cx)));
         }
+        for toolbar in Toolbar::ALL {
+            stops.push((Stop::Toolbar(toolbar), stop(cx)));
+        }
         stops.push((Stop::Smart, stop(cx)));
         for key in Key::SHOWN {
             stops.push((Stop::Dot(key), stop(cx)));
@@ -463,6 +467,9 @@ impl MainWindow {
             Key::Theme => panel.stop(Stop::Theme(values.theme)).cloned(),
             Key::ProseFont => panel.stop(Stop::Font).cloned(),
             Key::ParagraphStyle => panel.stop(Stop::Paragraph(values.paragraph_style)).cloned(),
+            Key::FormattingToolbar => panel
+                .stop(Stop::Toolbar(values.formatting_toolbar))
+                .cloned(),
             Key::SmartTypography => panel.stop(Stop::Smart).cloned(),
             _ => panel.field(key).map(|field| field.focus_handle(cx)),
         };
@@ -654,6 +661,9 @@ impl MainWindow {
             Stop::Paragraph(style) => {
                 self.set_from_form(Key::ParagraphStyle, Value::Paragraph(style), window, cx);
             }
+            Stop::Toolbar(toolbar) => {
+                self.set_from_form(Key::FormattingToolbar, Value::Toolbar(toolbar), window, cx);
+            }
             Stop::Smart => self.set_from_form(
                 Key::SmartTypography,
                 Value::Flag(!values.smart_typography),
@@ -692,6 +702,7 @@ impl MainWindow {
             Some(at @ Stop::Category(_)) => step(&Category::ALL.map(Stop::Category), at),
             Some(at @ Stop::Theme(_)) => step(&ThemeKey::ALL.map(Stop::Theme), at),
             Some(at @ Stop::Paragraph(_)) => step(&ParagraphKey::ALL.map(Stop::Paragraph), at),
+            Some(at @ Stop::Toolbar(_)) => step(&Toolbar::ALL.map(Stop::Toolbar), at),
             Some(at @ Stop::Scope(_)) if self.has_project(cx) => {
                 step(&[Scope::Global, Scope::Story].map(Stop::Scope), at)
             }

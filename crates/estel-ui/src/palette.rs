@@ -215,7 +215,7 @@ impl MainWindow {
         match self.over() {
             Over::Settings => self.close_settings_now(window, cx),
             Over::Menu => {
-                self.close_menu(cx);
+                self.close_menu_now(window, cx);
                 self.end_naming(true, false, window, cx);
             }
             Over::Nothing | Over::Palette | Over::Answer => {}

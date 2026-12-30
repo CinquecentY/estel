@@ -225,6 +225,13 @@ pub const UNIT_S: &str = "s";
 pub const SMART_TYPOGRAPHY: &str = "Smart typography";
 pub const SMART_TYPOGRAPHY_NOTE: &str = "Curly quotes, dashes and ellipses as you type.";
 pub const AUTOSAVE: &str = "Autosave after a pause";
+pub const FORMATTING_TOOLBAR: &str = "Formatting toolbar";
+pub const FORMATTING_TOOLBAR_NOTE: &str = "Bubble shows on selected text, with + on empty lines.";
+pub const TOOLBAR_BAR: &str = "Bar";
+pub const TOOLBAR_BUBBLE: &str = "Bubble";
+pub const TOOLBAR_OFF: &str = "Off";
+/// The spoken name of the `+` of an empty line and of its menu.
+pub const LINE_FORMAT: &str = "Line format";
 /// A field a story changes: its dot's hover text, in two parts, and the
 /// spoken label of the dot.
 pub const CHANGED_FOR_STORY: &str = "Changed for this story";
@@ -437,6 +444,12 @@ const ALL: &[&str] = &[
     SMART_TYPOGRAPHY,
     SMART_TYPOGRAPHY_NOTE,
     AUTOSAVE,
+    FORMATTING_TOOLBAR,
+    FORMATTING_TOOLBAR_NOTE,
+    TOOLBAR_BAR,
+    TOOLBAR_BUBBLE,
+    TOOLBAR_OFF,
+    LINE_FORMAT,
     CHANGED_FOR_STORY,
     RESET,
     CHANGED_FOR_STORY_RESET,

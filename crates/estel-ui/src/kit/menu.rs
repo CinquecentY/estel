@@ -1,6 +1,7 @@
 //! The one menu of the program: a floating list of rows, each with an
-//! optional 14 px icon, its label and an optional shortcut in mono on the
-//! right, with hairline separators between groups.
+//! optional icon (14 px unless the menu says otherwise), its label and an
+//! optional shortcut or typed hint in mono on the right, with hairline
+//! separators between groups.
 //!
 //! It opens at an anchor and stays inside the window: below and to the right
 //! of the anchor, flipped above or to the left when it does not fit there,
@@ -64,13 +65,16 @@ pub const FADE_OUT: Duration = Duration::from_millis(80);
 /// What a chosen row does.
 pub type MenuAction = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// One row: icon, label, shortcut and what it does.
+/// One row: icon, label, shortcut or hint, and what it does.
 #[derive(Clone)]
 pub struct MenuItem {
     /// The Phosphor name of its icon, if it has one.
     pub icon: Option<&'static str>,
     pub label: SharedString,
     pub shortcut: Option<Shortcut>,
+    /// Plain text in mono on the right, where a row shows what to type
+    /// instead of a key.
+    pub hint: Option<&'static str>,
     pub action: MenuAction,
     /// Shown in the muted ink; choosing it does nothing.
     pub muted: bool,
@@ -308,11 +312,13 @@ pub fn overlay_shadow(theme: &Theme) -> Vec<BoxShadow> {
     }
 }
 
-/// What a menu is: its spoken name, its rows and its width.
+/// What a menu is: its spoken name, its rows, its width and the size of
+/// its rows' icons.
 pub struct MenuSpec {
     pub name: SharedString,
     pub entries: Vec<MenuEntry>,
     pub width: f32,
+    pub icon: f32,
 }
 
 /// An open menu.
@@ -321,6 +327,7 @@ pub struct MenuView {
     name: SharedString,
     entries: Vec<MenuEntry>,
     width: f32,
+    icon: f32,
     placed: Placed,
     animated: bool,
     opened: Instant,
@@ -349,6 +356,7 @@ impl MenuView {
             name,
             entries,
             width,
+            icon,
         } = menu;
         let viewport = window.viewport_size();
         let placed = place_menu(
@@ -361,6 +369,7 @@ impl MenuView {
             name,
             entries,
             width,
+            icon,
             placed,
             animated: !by_key && !reduced,
             opened: Instant::now(),
@@ -476,7 +485,7 @@ impl MenuView {
             .children(item.icon.map(|name| {
                 svg()
                     .path(icons::path(name, Weight::Regular))
-                    .size(px(ICON))
+                    .size(px(self.icon))
                     .flex_none()
                     .text_color(colour(if item.muted {
                         Token::TextMuted
@@ -497,6 +506,19 @@ impl MenuView {
                         shortcut_token,
                         theme,
                     ))
+            }))
+            .children(item.hint.map(|hint| {
+                div()
+                    .ml_auto()
+                    .pl(px(SHORTCUT_GAP))
+                    .font_family(MONO_FONT)
+                    .font_features(gpui_kit::FontFeatures(std::sync::Arc::new(vec![(
+                        "tnum".into(),
+                        1,
+                    )])))
+                    .text_size(px(SHORTCUT_SIZE))
+                    .text_color(colour(shortcut_token))
+                    .child(hint)
             }))
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 let muted =
@@ -757,6 +779,7 @@ mod tests {
                 icon: None,
                 label: label.into(),
                 shortcut: None,
+                hint: None,
                 action: Rc::new(|_, _| {}),
                 muted: false,
             })

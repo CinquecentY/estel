@@ -105,9 +105,9 @@ fn a_known_key_of_the_wrong_kind_makes_the_whole_map_unreadable_and_nothing_else
         ),
         (
             r#"{"formatting_toolbar": "off", "typewriter_centering": true}"#,
-            0,
+            1,
         ),
-        (r#"{"formatting_toolbar": false}"#, 0),
+        (r#"{"formatting_toolbar": false}"#, 1),
     ];
     for (text, shown) in readable {
         let map = SettingsMap::parse(&json(text)).expect(text);

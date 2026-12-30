@@ -178,6 +178,7 @@ impl MainWindow {
                 icon: Some(icon),
                 label: label.into(),
                 shortcut: None,
+                hint: None,
                 action,
                 muted: !possible,
             }));
@@ -190,6 +191,7 @@ impl MainWindow {
             name: shown::NEW_MENU.into(),
             entries,
             width: NEW_MENU_WIDTH,
+            icon: crate::kit::menu::ICON,
         };
         self.open_menu(menu, anchor, by_key, window, cx);
         let opened = self

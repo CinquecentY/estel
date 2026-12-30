@@ -75,6 +75,10 @@ icons! {
     "asterisk" => ASTERISK,
     "chat-centered-text" => CHAT_CENTERED_TEXT,
     "quotes" => QUOTES,
+    // The headings of the block menu, as its design draws them.
+    "text-h-one" => TEXT_H_ONE,
+    "text-h-two" => TEXT_H_TWO,
+    "text-h-three" => TEXT_H_THREE,
     // Scene divider actions
     "scissors" => SCISSORS,
     "arrows-merge" => ARROWS_MERGE,
@@ -193,6 +197,9 @@ mod tests {
         "asterisk",
         "chat-centered-text",
         "quotes",
+        "text-h-one",
+        "text-h-two",
+        "text-h-three",
         "scissors",
         "arrows-merge",
         "rows",

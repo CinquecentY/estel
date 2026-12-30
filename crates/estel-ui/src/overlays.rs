@@ -153,6 +153,18 @@ impl MainWindow {
         }
     }
 
+    /// Closes the open menu for a surface that opens in its place, and gives
+    /// the focus back at once, so that the new surface returns it there and
+    /// not to the menu that is gone.
+    pub(crate) fn close_menu_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(menu) = &self.overlays.menu
+            && let Some(focus) = self.overlays.controller.close_transient(menu.id)
+        {
+            window.focus(&focus, cx);
+        }
+        self.close_menu(cx);
+    }
+
     pub(crate) fn open_pin_menu(
         &mut self,
         prose: Entity<ProseView>,
@@ -168,6 +180,7 @@ impl MainWindow {
                     icon: Some(icon),
                     label: label.into(),
                     shortcut: None,
+                    hint: None,
                     action,
                     muted: false,
                 })
@@ -200,6 +213,7 @@ impl MainWindow {
             name: shown::MARKER_MENU.into(),
             entries,
             width: PIN_MENU_WIDTH,
+            icon: crate::kit::menu::ICON,
         };
         self.open_menu(menu, anchor, by_key, window, cx);
     }

@@ -23,10 +23,24 @@ enum Spot {
     FontList,
     FontListOutside,
     DotCard,
+    Bubble,
+    Plus,
+    BlockMenu,
+    BlockMenuOutside,
+}
+
+impl Spot {
+    /// The places of the tools the page draws under the Bubble choice.
+    fn bubble_mode(self) -> bool {
+        matches!(
+            self,
+            Spot::Bubble | Spot::Plus | Spot::BlockMenu | Spot::BlockMenuOutside
+        )
+    }
 }
 
 /// Every place, with the block that holds it.
-const SPOTS: [(Spot, &str); 8] = [
+const SPOTS: [(Spot, &str); 12] = [
     (Spot::PaletteList, "the palette's cover (kit/cover.rs)"),
     (Spot::PaletteField, "the palette's cover (kit/cover.rs)"),
     (Spot::PaletteOutside, "the palette's cover (kit/cover.rs)"),
@@ -49,6 +63,13 @@ const SPOTS: [(Spot, &str); 8] = [
     (
         Spot::DotCard,
         "the dot's box (settings_window/form/dots.rs)",
+    ),
+    (Spot::Bubble, "the bubble (prose/tools.rs)"),
+    (Spot::Plus, "the + (prose/tools.rs)"),
+    (Spot::BlockMenu, "the menu (kit/menu.rs)"),
+    (
+        Spot::BlockMenuOutside,
+        "the menu's press outside (kit/menu.rs)",
     ),
 ];
 
@@ -85,6 +106,7 @@ struct Floats {
     settings: bool,
     font_list: bool,
     card: bool,
+    menu: bool,
 }
 
 fn floats(cx: &mut TestAppContext, win: &Win) -> Floats {
@@ -96,20 +118,27 @@ fn floats(cx: &mut TestAppContext, win: &Win) -> Floats {
             settings: panel.is_some(),
             font_list: panel.is_some_and(|panel| panel.font_list.is_some()),
             card,
+            menu: main.overlays.menu.is_some(),
         }
     })
 }
 
 /// A story whose first scene is long enough to scroll, with one setting of
 /// its own, in a window low enough that Settings lies over the format bar.
-async fn long_story(cx: &mut TestAppContext) -> Win {
+/// With `bubble` the story takes the Bubble choice instead of the bar.
+async fn long_story(cx: &mut TestAppContext, bubble: bool) -> Win {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     write(root, ".story/manifest.yaml", MANIFEST);
+    let toolbar = if bubble {
+        "  formatting_toolbar: bubble\n"
+    } else {
+        ""
+    };
     write(
         root,
         ".story/project.yaml",
-        "title: Palette\nsettings:\n  font_size: 22\n",
+        &format!("title: Palette\nsettings:\n  font_size: 22\n{toolbar}"),
     );
     write(root, ".story/workspace.json", ONE_TAB);
     let long: String = (0..200)
@@ -151,16 +180,29 @@ fn float(cx: &mut TestAppContext, win: &Win, spot: Spot) {
             let card = bounds(cx, win, "settings-card-font_size");
             pointer(cx, win, card.center());
         }
+        Spot::Bubble => press(cx, win, "ctrl-home shift-end"),
+        Spot::Plus => press(cx, win, "ctrl-home end enter"),
+        Spot::BlockMenu | Spot::BlockMenuOutside => {
+            press(cx, win, "ctrl-home end enter");
+            click(cx, win, "format-plus");
+        }
     }
     let shown = floats(cx, win);
-    assert!(shown.palette || shown.settings, "{spot:?} floats");
+    match spot {
+        Spot::Bubble => assert!(shows(cx, win, "format-bubble"), "the bubble shows"),
+        Spot::Plus => assert!(shows(cx, win, "format-plus"), "the + shows"),
+        _ => assert!(
+            shown.palette || shown.settings || shown.menu,
+            "{spot:?} floats"
+        ),
+    }
 }
 
 /// Closes whatever floats and puts the pointer on the status bar.
 fn close_all(cx: &mut TestAppContext, win: &Win) {
     for _ in 0..3 {
         let shown = floats(cx, win);
-        if !shown.palette && !shown.settings {
+        if !shown.palette && !shown.settings && !shown.menu {
             break;
         }
         press(cx, win, "escape");
@@ -250,7 +292,7 @@ fn points(cx: &mut TestAppContext, win: &Win, spot: Spot, controls: &Controls) -
     let points = match spot {
         Spot::PaletteList => {
             let list = bounds(cx, win, "palette-list-box");
-            let bold = controls.bold;
+            let bold = controls.bold();
             Points {
                 wheel: Some(inside(page, list.center())),
                 hover: Some(inside(list, point(bold.center().x, list.top() + px(6.0)))),
@@ -260,7 +302,7 @@ fn points(cx: &mut TestAppContext, win: &Win, spot: Spot, controls: &Controls) -
         }
         Spot::PaletteField => {
             let field = bounds(cx, win, "palette-input-row");
-            let at = point(controls.bold.center().x, field.bottom() - px(3.0));
+            let at = point(controls.bold().center().x, field.bottom() - px(3.0));
             Points {
                 wheel: None,
                 hover: Some(inside(field, at)),
@@ -276,8 +318,8 @@ fn points(cx: &mut TestAppContext, win: &Win, spot: Spot, controls: &Controls) -
             let settings = bounds(cx, win, "settings");
             Points {
                 wheel: Some(inside(page, settings.center())),
-                hover: Some(inside(settings, controls.bold.center())),
-                press: controls.bold.center(),
+                hover: Some(inside(settings, controls.bold().center())),
+                press: controls.bold().center(),
             }
         }
         Spot::SettingsBackdrop | Spot::FontListOutside => {
@@ -307,12 +349,58 @@ fn points(cx: &mut TestAppContext, win: &Win, spot: Spot, controls: &Controls) -
                 press: card.center(),
             }
         }
+        // The bubble and the + are the page's own: the wheel over them
+        // scrolls the page they belong to. A press on the bubble's frame,
+        // between its buttons, reaches neither the text under it nor a
+        // button.
+        Spot::Bubble => {
+            let bubble = bounds(cx, win, "format-bubble");
+            Points {
+                wheel: None,
+                hover: None,
+                press: inside(page, point(bubble.left() + px(2.0), bubble.center().y)),
+            }
+        }
+        Spot::Plus => {
+            let plus = bounds(cx, win, "format-plus");
+            Points {
+                wheel: None,
+                hover: None,
+                press: inside(page, plus.center()),
+            }
+        }
+        Spot::BlockMenu => {
+            let menu = bounds(cx, win, "menu");
+            Points {
+                wheel: Some(inside(page, menu.center())),
+                hover: None,
+                press: inside(page, point(menu.center().x, menu.top() + px(2.0))),
+            }
+        }
+        Spot::BlockMenuOutside => {
+            let menu = bounds(cx, win, "menu");
+            let at = point(page.center().x, page.bottom() - px(60.0));
+            assert!(!menu.contains(&at));
+            // Every menu lets a right press through to open another menu
+            // where it lands, so it lays no cover: the pointer outside it
+            // still reaches what is there.
+            Points {
+                wheel: None,
+                hover: None,
+                press: inside(page, at),
+            }
+        }
     };
     if let Some(at) = points.hover {
         assert!(
-            [controls.bold, controls.quick_open, controls.split]
-                .iter()
-                .any(|control| control.contains(&at)),
+            [
+                controls.bold,
+                Some(controls.quick_open),
+                Some(controls.split)
+            ]
+            .iter()
+            .flatten()
+            .any(|control| control.contains(&at)),
             "{spot:?}: the hover point lies over a control with a tooltip"
         );
     }
@@ -322,9 +410,16 @@ fn points(cx: &mut TestAppContext, win: &Win, spot: Spot, controls: &Controls) -
 /// Where the page and three controls with tooltips stand, nothing open.
 struct Controls {
     page: Bounds<Pixels>,
-    bold: Bounds<Pixels>,
+    /// Bold in the bar; the Bubble choice has no bar.
+    bold: Option<Bounds<Pixels>>,
     quick_open: Bounds<Pixels>,
     split: Bounds<Pixels>,
+}
+
+impl Controls {
+    fn bold(&self) -> Bounds<Pixels> {
+        self.bold.expect("the bar shows")
+    }
 }
 
 /// What a press at `spot` closes: a press outside a surface closes it,
@@ -339,12 +434,17 @@ fn after_press(spot: Spot) -> Floats {
         Spot::FontList => (false, true, false, false),
         Spot::FontListOutside => (false, true, false, false),
         Spot::DotCard => (false, true, false, true),
+        Spot::Bubble | Spot::Plus | Spot::BlockMenu | Spot::BlockMenuOutside => {
+            (false, false, false, false)
+        }
     };
     Floats {
         palette,
         settings,
         font_list,
         card,
+        // A press on the + opens its menu; a press inside the menu keeps it.
+        menu: matches!(spot, Spot::Plus | Spot::BlockMenu),
     }
 }
 
@@ -353,11 +453,11 @@ fn after_press(spot: Spot) -> Floats {
 #[gpui_kit::test]
 async fn nothing_under_a_floating_surface_takes_the_pointer(cx: &mut TestAppContext) {
     for (spot, block) in SPOTS {
-        let win = long_story(cx).await;
+        let win = long_story(cx, spot.bubble_mode()).await;
         away(cx, &win);
         let controls = Controls {
             page: bounds(cx, &win, "prose-editor"),
-            bold: bounds(cx, &win, "format-text-b"),
+            bold: (!spot.bubble_mode()).then(|| bounds(cx, &win, "format-text-b")),
             quick_open: bounds(cx, &win, "title-bar-quick-open"),
             split: bounds(cx, &win, "split-pane"),
         };

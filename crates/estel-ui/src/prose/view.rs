@@ -369,6 +369,8 @@ pub struct ProseView {
     /// page: only the key that toggles it changes it, it is never saved, and
     /// it is off when the program starts.
     pub(super) markers_expanded: bool,
+    /// The bubble and the `+` of the Bubble choice.
+    pub(super) tools: super::tools::PageTools,
     /// The motions of the pins, a key press waiting for the layout that has
     /// the pins to give them to, and whether the last frame asked for another.
     pub(super) motions: PinMotions,
@@ -466,6 +468,7 @@ impl ProseView {
             pointer: None,
             pin_pane: super::pins::Pane::default(),
             markers_expanded: false,
+            tools: Default::default(),
             motions: PinMotions::default(),
             press: None,
             animating: false,
@@ -1258,6 +1261,7 @@ impl Render for ProseView {
             width: Typography::STANDARD.focus_ring_width,
             color: token_colour(&theme, Token::AccentPrimary),
         });
+        let tools = self.tool_elements(window, cx);
         let canvas = ProseCanvasElement::new(self.frame.items().to_vec(), ring)
             .pointer(cx.entity())
             .input(self.focus.clone())
@@ -1278,6 +1282,7 @@ impl Render for ProseView {
             .child(canvas)
             .children(opening_nodes)
             .children(pin_nodes)
+            .children(tools)
             .test_support()
             .track_focus(&self.focus)
             .on_scroll(

@@ -5,12 +5,13 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use estel_io::settings::{Key, Settings, SettingsMap, Value};
+use estel_io::settings::{Key, Settings, SettingsMap, Toolbar, Value};
 use estel_workspace::{StorySettings, StoryWriteError};
 use gpui_kit::{App, Context, SharedString, Window};
 
 use crate::MainWindow;
 use crate::prose::look::{BUNDLED_PROSE_FONTS, ProseLook, font_choices};
+use crate::prose::view::ProseView;
 use crate::settings_state::{self, Scope, Switches};
 use crate::shown_text as shown;
 use crate::theme::{ActiveTheme, Theme};
@@ -31,6 +32,8 @@ pub struct WindowSettings {
     /// Where the Settings window was last, while this window stays open.
     pub(crate) category: crate::settings_window::Category,
     pub(crate) scope: Scope,
+    /// The Formatting toolbar choice every page of the window has.
+    pub(crate) toolbar: Toolbar,
 }
 
 impl WindowSettings {
@@ -161,8 +164,8 @@ impl MainWindow {
     }
 
     /// Brings every surface of the window to the settings in effect: the
-    /// theme, how every page sets its prose (pages opened later too), and
-    /// the pause before an autosave.
+    /// theme, how every page sets its prose and which formatting tools it
+    /// shows (pages opened later too), and the pause before an autosave.
     pub(crate) fn apply_settings(&mut self, cx: &mut Context<Self>) {
         let settings = self.effective_settings(cx);
         let theme = settings_state::theme_name(settings.theme);
@@ -173,11 +176,27 @@ impl MainWindow {
         if look != self.look {
             self.set_look(look, cx);
         }
+        if settings.formatting_toolbar != self.settings.toolbar {
+            self.settings.toolbar = settings.formatting_toolbar;
+            let pages: Vec<_> = self.panes.views().map(|(_, page)| page.clone()).collect();
+            for page in pages.into_iter().chain([self.prose.clone()]) {
+                self.give_toolbar(&page, cx);
+            }
+        }
         if let Some(autosave) = self.autosave.clone() {
             let delay = Duration::from_secs_f64(settings.autosave_delay);
             autosave.update(cx, |autosave, cx| autosave.set_delay(delay, cx));
         }
         cx.notify();
+    }
+
+    /// Gives `page` the window's Formatting toolbar choice.
+    pub(crate) fn give_toolbar(&self, page: &gpui_kit::Entity<ProseView>, cx: &mut App) {
+        let (mode, tooltips) = (self.settings.toolbar, self.tooltips.clone());
+        page.update(cx, |page, cx| {
+            page.set_toolbar(mode, tooltips);
+            cx.notify();
+        });
     }
 
     /// A project was opened in the window: its settings come into effect,

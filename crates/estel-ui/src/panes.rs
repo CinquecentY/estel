@@ -12,6 +12,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use estel_io::settings::Toolbar;
 use estel_workspace::outline::Scope;
 use estel_workspace::shell::Rect;
 use estel_workspace::tabs::{Moved, Opening, TabId, Workspace};
@@ -138,8 +139,8 @@ impl Panes {
 /// breadcrumb and its formatting bar, and left of the story timeline while
 /// `timeline` shows it. The window lays every part out on whole device
 /// pixels.
-pub fn page_rect(pane: Rect, timeline: bool) -> Rect {
-    let above = STRIP + crate::page_bars::BREADCRUMB + crate::page_bars::FORMAT_BAR;
+pub fn page_rect(pane: Rect, timeline: bool, toolbar: Toolbar) -> Rect {
+    let above = crate::page_bars::tools::page_top(toolbar);
     let rail = if timeline {
         crate::prose::timeline::TIMELINE
     } else {
@@ -188,6 +189,7 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.give_toolbar(view, cx);
         let watch = cx.subscribe_in(
             view,
             window,
@@ -197,6 +199,9 @@ impl MainWindow {
                     anchor,
                     by_key,
                 } => this.open_pin_menu(page.clone(), target, anchor, by_key, window, cx),
+                PageEvent::BlockMenu { anchor } => {
+                    this.open_block_menu(page.clone(), anchor, window, cx)
+                }
                 PageEvent::Pasted { doc, words, breaks } => {
                     this.show_paste_toast(page.clone(), doc, words, breaks, window, cx)
                 }
@@ -434,7 +439,7 @@ impl MainWindow {
     pub(crate) fn place_pages(&mut self, panes: &[Rect], cx: &mut App) {
         for (index, rect) in panes.iter().enumerate() {
             if let Some(view) = self.panes.shown(index).cloned() {
-                let page = page_rect(*rect, !self.shell.timeline_collapsed);
+                let page = page_rect(*rect, !self.shell.timeline_collapsed, self.settings.toolbar);
                 view.update(cx, |view, _| {
                     view.set_area(page.x, page.y, page.width, page.height);
                 });

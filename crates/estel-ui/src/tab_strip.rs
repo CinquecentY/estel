@@ -114,7 +114,11 @@ impl MainWindow {
             .map(|view| self.page_bars(pane, rect, view, window, cx));
         let body = match page {
             Some(view) if scenes => {
-                let area = crate::panes::page_rect(rect, !self.shell.timeline_collapsed);
+                let area = crate::panes::page_rect(
+                    rect,
+                    !self.shell.timeline_collapsed,
+                    self.settings.toolbar,
+                );
                 let edge = self.page_edge(pane, area, &view, cx);
                 div()
                     .relative()
@@ -683,6 +687,7 @@ impl MainWindow {
                 icon,
                 label: label.into(),
                 shortcut,
+                hint: None,
                 action,
                 muted,
             })
@@ -761,6 +766,7 @@ impl MainWindow {
             name: shown::TAB_MENU.into(),
             entries,
             width: TAB_MENU_WIDTH,
+            icon: crate::kit::menu::ICON,
         };
         self.open_menu(menu, anchor, by_key, window, cx);
     }

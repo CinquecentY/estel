@@ -318,10 +318,12 @@ impl MainWindow {
                 icon: None,
                 label: label.into(),
                 shortcut: None,
+                hint: None,
                 action,
                 muted: false,
             })],
             width: MENU_WIDTH,
+            icon: crate::kit::menu::ICON,
         };
         self.open_menu(menu, anchor, false, window, cx);
     }

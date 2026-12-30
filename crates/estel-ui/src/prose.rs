@@ -28,6 +28,7 @@ pub mod place;
 pub mod pointer;
 mod scene_break;
 pub mod timeline;
+pub mod tools;
 mod typed;
 pub mod typography;
 pub mod view;
