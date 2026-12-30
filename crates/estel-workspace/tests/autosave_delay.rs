@@ -90,6 +90,22 @@ async fn a_new_pause_counts_from_the_next_change_and_restarts_a_running_one(
     s.session.update(cx, |session, _| session.release());
 }
 
+/// Any change of a setting tells the pause again; the same length leaves a
+/// running pause as it is, so the save still comes at typed + pause.
+#[gpui_kit::test]
+async fn the_same_pause_told_again_leaves_a_running_one_as_it_is(cx: &mut TestAppContext) {
+    let s = setup(cx);
+    s.set_delay(cx, 5);
+    type_at_end(&s.session, s.doc, "1", cx);
+    s.step(cx, 3000);
+    s.set_delay(cx, 5);
+    s.step(cx, 1800);
+    assert_eq!(s.read(), SCENE, "not before the pause ends");
+    s.step(cx, 500);
+    assert_eq!(s.read(), "---\nid: x\n---\n\nA.1\n", "at typed + pause");
+    s.session.update(cx, |session, _| session.release());
+}
+
 #[gpui_kit::test]
 async fn a_thirty_second_pause_never_turns_crash_recovery_off(cx: &mut TestAppContext) {
     let s = setup(cx);
