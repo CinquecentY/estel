@@ -3,6 +3,7 @@
 
 pub mod diff;
 pub mod edit;
+pub mod fuzzy;
 mod markdown;
 pub mod marker;
 pub mod paste;
