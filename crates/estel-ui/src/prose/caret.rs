@@ -501,13 +501,13 @@ impl ProseView {
                 let was = drawn.get(&head.scene);
                 let held = was.and_then(|was| {
                     let (inside, height) =
-                        super::view::row_inside(was, head.block, head.byte, head.upstream)?;
+                        super::geometry::row_inside(was, head.block, head.byte, head.upstream)?;
                     let y = page.offset(head.scene) - page.scroll_top() + f64::from(inside);
                     (y + f64::from(height) > 0.0 && y < pane_height).then_some(inside)
                 });
                 let regained = was.map_or(0.0, |was| {
                     let lift = |scene: &SceneLayout| {
-                        super::view::lift_through(scene, head.block, head.byte, head.upstream)
+                        super::geometry::lift_through(scene, head.block, head.byte, head.upstream)
                     };
                     lift(&live.scene(head.scene)) - lift(was)
                 });

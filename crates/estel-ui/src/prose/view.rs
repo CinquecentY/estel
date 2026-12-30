@@ -27,10 +27,11 @@ use super::caret::{Caret, first_place, pos_of};
 use super::commands::Command;
 use super::flow::{SceneLayout, layout_scene_with};
 use super::frame::{FrameBuilder, FrameRows, RowGeometry};
-use super::layout::{LayoutContext, VisualRow, layout_block_with, token_colour};
+use super::geometry::row_holding;
+use super::layout::{LayoutContext, layout_block_with, token_colour};
 use super::look::ProseLook;
 use super::motion::{PinMotions, Press};
-use super::nav::{Pos, row_of};
+use super::nav::Pos;
 use super::notes::{NoteCache, Notes};
 use super::paint::{ProseCanvasElement, Ring};
 use super::pins::EditingMarker;
@@ -70,44 +71,6 @@ struct RowPlace {
     /// How far the row's top is from the top of its scene, as the layout the
     /// place was found in had it.
     inside: f32,
-}
-
-/// The row of `rows` that holds `byte`, on the side of a wrap `upstream` says.
-fn row_holding(rows: &[VisualRow], byte: usize, upstream: bool) -> usize {
-    let ranges: Vec<_> = rows.iter().map(|row| row.range.clone()).collect();
-    row_of(&ranges, byte, upstream)
-}
-
-/// The room the rows lift in a scene above the text line that holds `byte`
-/// of block `block` (on the side of a wrap `upstream` says), that line's own
-/// included.
-pub(super) fn lift_through(scene: &SceneLayout, block: usize, byte: usize, upstream: bool) -> f32 {
-    let above: f32 = scene.blocks[..block.min(scene.blocks.len())]
-        .iter()
-        .map(|placed| placed.layout.rows.iter().map(|row| row.lift).sum::<f32>())
-        .sum();
-    let Some(placed) = scene.blocks.get(block) else {
-        return above;
-    };
-    let rows = &placed.layout.rows;
-    let held = row_holding(rows, byte, upstream);
-    above + rows.iter().take(held + 1).map(|row| row.lift).sum::<f32>()
-}
-
-/// Where the row of `block` that holds `byte` is in `scene`: how far its top is
-/// from the scene's top, and how tall it is.
-pub(super) fn row_inside(
-    scene: &SceneLayout,
-    block: usize,
-    byte: usize,
-    upstream: bool,
-) -> Option<(f32, f32)> {
-    let placed = scene.blocks.get(block)?;
-    let row = placed
-        .layout
-        .rows
-        .get(row_holding(&placed.layout.rows, byte, upstream))?;
-    Some((placed.y + row.y, row.height))
 }
 
 impl RowPlace {
