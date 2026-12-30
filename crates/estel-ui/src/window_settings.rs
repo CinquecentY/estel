@@ -47,11 +47,6 @@ impl WindowSettings {
         Settings::default().overlaid(&self.global)
     }
 
-    /// The Global Defaults the writer changed.
-    pub fn global_map(&self) -> &SettingsMap {
-        &self.global
-    }
-
     /// The settings in effect for `story`.
     pub(crate) fn effective(&self, story: &StorySettings) -> Settings {
         settings_state::effective(
@@ -91,17 +86,6 @@ impl WindowSettings {
 }
 
 impl MainWindow {
-    /// The window's settings.
-    pub fn window_settings(&self) -> &WindowSettings {
-        &self.settings
-    }
-
-    /// How every page of the window sets its prose, the recovery window's
-    /// too.
-    pub fn look(&self) -> &ProseLook {
-        &self.look
-    }
-
     /// The settings in effect in this window.
     pub fn effective_settings(&self, cx: &App) -> Settings {
         self.settings

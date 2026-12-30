@@ -3,7 +3,7 @@
 //! change applies at once; there is no Apply button. This module opens and
 //! closes it, keeps its focus and commits its fields; `form` draws it.
 
-mod form;
+pub mod form;
 
 use std::time::{Duration, Instant};
 

@@ -47,11 +47,21 @@ struct Win {
 }
 
 async fn open(cx: &mut TestAppContext, config: &str, story: Option<&str>) -> Win {
+    open_titled(cx, config, story, "Settings").await
+}
+
+async fn open_titled(
+    cx: &mut TestAppContext,
+    config: &str,
+    story: Option<&str>,
+    title: &str,
+) -> Win {
     cx.update(gpui_kit::init);
     cx.update(estel_ui::prepare_app);
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    write(root, ".story/manifest.yaml", MANIFEST);
+    let manifest = MANIFEST.replacen("title: Settings", &format!("title: {title}"), 1);
+    write(root, ".story/manifest.yaml", &manifest);
     write(root, "manuscript/One/a.md", "---\nid: s1\n---\n\nAlpha.\n");
     write(root, "manuscript/One/b.md", "---\nid: s2\n---\n\nBeta.\n");
     write(root, "manuscript/One/c.md", "---\nid: s3\n---\n\nGamma.\n");
@@ -106,7 +116,7 @@ fn looks(cx: &mut TestAppContext, win: &Win) -> Vec<ProseLook> {
         main.panes
             .views()
             .map(|(_, page)| page.read(cx).look().clone())
-            .chain([main.prose().read(cx).look().clone(), main.look().clone()])
+            .chain([main.prose().read(cx).look().clone()])
             .collect()
     })
 }
@@ -115,9 +125,21 @@ fn theme(cx: &mut TestAppContext) -> ThemeName {
     cx.update(|cx| cx.global::<ActiveTheme>().0.name())
 }
 
-fn delay(cx: &mut TestAppContext, win: &Win) -> Duration {
+/// Whether a scene holds text that is not saved yet, once every write the
+/// window asked for is answered.
+fn unsaved(cx: &mut TestAppContext, win: &Win) -> bool {
+    win.view
+        .read_with(cx, |main, cx| main.session().read(cx).wait_for_writes());
+    cx.executor()
+        .advance_clock(estel_workspace::SAVE_LOOK_EVERY);
+    cx.run_until_parked();
     win.view.read_with(cx, |main, cx| {
-        main.autosave().expect("a project").read(cx).delay()
+        let session = main.session().read(cx);
+        let store = session.store();
+        store
+            .ids()
+            .iter()
+            .any(|doc| store.get(*doc).is_some_and(|open| open.is_dirty()))
     })
 }
 
@@ -160,7 +182,7 @@ async fn a_change_reaches_every_surface_of_the_window(cx: &mut TestAppContext) {
             .read_with(cx, |main, cx| main.effective_settings(cx));
         assert_eq!(effective.get(key), value, "{key:?} is in effect");
         let all = looks(cx, &win);
-        assert!(all.len() >= 4, "two panes, the page and the window");
+        assert!(all.len() >= 3, "two panes and the page");
         assert!(
             all.iter().all(|look| *look == all[0]),
             "{key:?} on every page"
@@ -173,7 +195,22 @@ async fn a_change_reaches_every_surface_of_the_window(cx: &mut TestAppContext) {
     assert!(!look.smart_typography);
     assert_eq!(look.typography.body_size, 20.0);
     assert_eq!(look.typography.body_line, 2.0);
-    assert_eq!(delay(cx, &win), Duration::from_secs(12));
+    // The pause the story chose: nothing is saved before 12 s, all after.
+    let page = win
+        .view
+        .read_with(cx, |main, cx| main.prose().read(cx).focus_handle().clone());
+    cx.update_window(win.handle, |_, window, cx| {
+        window.focus(&page, cx);
+        window.press("x", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(11_500));
+    cx.run_until_parked();
+    assert!(unsaved(cx, &win), "not before the pause ends");
+    cx.executor().advance_clock(Duration::from_millis(600));
+    cx.run_until_parked();
+    assert!(!unsaved(cx, &win), "saved once it ends");
     // A scene opened from the tree after the changes gets a page of its own.
     let before = looks(cx, &win).len();
     let row = estel_ui::tree::row_id(&Place::Scene("s3".into()));
@@ -750,4 +787,18 @@ async fn nothing_else_opens_over_settings_and_closing_the_window_closes_it(
     assert!(!dialog, "no New Project dialog over Settings");
     assert!(is_open(cx, &win));
     assert!(VisualTestContext::from_window(win.handle, cx).simulate_close());
+}
+
+/// A long story title ends in an ellipsis in the switch.
+#[gpui_kit::test]
+async fn a_long_story_title_is_cut_short_in_the_switch(cx: &mut TestAppContext) {
+    let title = "The Very Long Chronicle of the Iron Vanguard and the Sunblade Beneath";
+    let win = open_titled(cx, "", None, title).await;
+    press(cx, &win, "ctrl-,");
+    let (_, _, width, _) = bounds_of(cx, &win, "settings-story-title");
+    assert_eq!(width, estel_ui::settings_window::form::TITLE_MAX);
+    let short = open_titled(cx, "", None, "Salt").await;
+    press(cx, &short, "ctrl-,");
+    let (_, _, width, _) = bounds_of(cx, &short, "settings-story-title");
+    assert!(width < estel_ui::settings_window::form::TITLE_MAX);
 }
