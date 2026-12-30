@@ -363,9 +363,7 @@ impl MainWindow {
                             .size(px(14.0))
                             .text_color(colour(Token::TextSecondary)),
                     )
-                    .children(
-                        close_focused.then(|| ring::outside(colour(Token::AccentPrimary), 4.0)),
-                    )
+                    .children(close_focused.then(|| ring::found(colour(Token::AccentPrimary), 4.0)))
                     .track_focus(&focus.close)
                     .on_key_down(move |event, window, cx| {
                         if event.keystroke.key == "space" {
@@ -599,7 +597,7 @@ impl MainWindow {
                         shown::RESTORE_RECOVERED.into(),
                         ButtonKind::Primary,
                         &focus.restore,
-                        true,
+                        ring_shows,
                         &theme,
                         window,
                         restore.clone(),
@@ -609,7 +607,7 @@ impl MainWindow {
                         shown::DISCARD.into(),
                         ButtonKind::Secondary,
                         &focus.discard,
-                        true,
+                        ring_shows,
                         &theme,
                         window,
                         discard.clone(),

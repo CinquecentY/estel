@@ -107,6 +107,8 @@ impl MainWindow {
         self.close_menu(cx);
         self.overlays.controller.open_floating(Floating::Dialog);
         gpui_kit::base::apply_system_reduce_motion(cx);
+        // The ring shows once a key moves the focus, as everywhere.
+        self.hide_ring(cx);
         self.save_prompt = Some(SavePrompt {
             failed,
             kept,
@@ -214,7 +216,7 @@ impl MainWindow {
             middle: Some((shown::CLOSE_ANYWAY.into(), act(Self::save_prompt_anyway))),
             primary_label: shown::RETRY_SAVE.into(),
             focus: self.overlays.dialog.clone(),
-            ring: true,
+            ring: self.keyboard_ring,
             top,
             opened: prompt.opened,
             reduced: prompt.reduced,
