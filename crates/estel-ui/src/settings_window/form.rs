@@ -279,10 +279,22 @@ impl MainWindow {
         let height = (f32::from(viewport.height) - top).max(0.0);
         let this = cx.entity().downgrade();
         let ok = this.clone();
+        let pressed = this.clone();
+        // The dimmed backdrop is the window's cover: under it nothing takes
+        // a press, the pointer or the wheel, and a press on it closes
+        // Settings as `Esc` does.
+        let backdrop = crate::kit::cover::outside(
+            "settings-backdrop",
+            gpui_kit::size(viewport.width, px(height)),
+            move |window, cx| {
+                let _ = pressed.update(cx, |main, cx| main.close_settings(window, cx));
+            },
+        )
+        .bg(ink.of(Token::BackdropDim));
         let mut dialog = Dialog::new(cx)
             .focus_handle(host)
             .accessibility_label(SharedString::from(shown::SETTINGS))
-            .backdrop(div().size_full().bg(ink.of(Token::BackdropDim)))
+            .backdrop(backdrop)
             .on_cancel(move |_, window, cx| {
                 let _ = this.update(cx, |main, cx| main.close_settings(window, cx));
                 false

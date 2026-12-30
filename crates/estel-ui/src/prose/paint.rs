@@ -5,9 +5,10 @@ use std::panic::Location;
 
 use gpui_kit::{
     App, BorderStyle, Bounds, ContentMask, DispatchPhase, Element, ElementId, ElementInputHandler,
-    Entity, FocusHandle, GlobalElementId, Hsla, InspectorElementId, LayoutId, MouseButton,
-    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point,
-    ShapedLine, StrikethroughStyle, Style, TextAlign, Window, fill, outline, point, px, relative,
+    Entity, FocusHandle, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId,
+    LayoutId, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent,
+    PathBuilder, Pixels, Point, ShapedLine, StrikethroughStyle, Style, TextAlign, Window, fill,
+    outline, point, px, relative,
 };
 
 use super::frame::{NotePaint, PaintItem, Strike};
@@ -225,7 +226,9 @@ impl ProseCanvasElement {
         self
     }
 
-    fn listen(&self, bounds: Bounds<Pixels>, window: &mut Window) {
+    /// The page takes the pointer only where it is on top: a surface that
+    /// lies over it and stops the pointer keeps the press and the hover.
+    fn listen(&self, bounds: Bounds<Pixels>, hitbox: &Hitbox, window: &mut Window) {
         let Some(view) = &self.pointer else { return };
         let origin = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
         let local = move |at: Point<Pixels>| {
@@ -236,12 +239,13 @@ impl ProseCanvasElement {
         };
         window.on_mouse_event({
             let view = view.clone();
+            let hitbox = hitbox.clone();
             move |event: &MouseDownEvent, phase, window, cx| {
                 // A control laid over the page's edge, such as the dock's
                 // grip, takes its own presses and marks them as handled.
                 if phase != DispatchPhase::Bubble
                     || event.button != MouseButton::Left
-                    || !bounds.contains(&event.position)
+                    || !hitbox.is_hovered(window)
                     || window.default_prevented()
                 {
                     return;
@@ -256,12 +260,13 @@ impl ProseCanvasElement {
         });
         window.on_mouse_event({
             let view = view.clone();
+            let hitbox = hitbox.clone();
             move |event: &MouseDownEvent, phase, window, cx| {
                 // The right button over a pin asks for its menu and is the
                 // page's; anywhere else it does nothing.
                 if phase != DispatchPhase::Bubble
                     || event.button != MouseButton::Right
-                    || !bounds.contains(&event.position)
+                    || !hitbox.is_hovered(window)
                     || window.default_prevented()
                 {
                     return;
@@ -280,19 +285,24 @@ impl ProseCanvasElement {
         });
         window.on_mouse_event({
             let view = view.clone();
+            let hitbox = hitbox.clone();
             move |event: &MouseMoveEvent, phase, window, cx| {
                 if phase != DispatchPhase::Bubble {
                     return;
                 }
                 let (x, y) = local(event.position);
                 let scale = window.scale_factor();
+                let on_top = hitbox.is_hovered(window);
                 view.update(cx, |view, cx| {
                     view.set_pane(origin, scale);
                     if event.pressed_button == Some(MouseButton::Left) {
                         view.drag_to(x, y, cx);
-                    } else {
+                    } else if on_top {
                         view.release(cx);
                         view.hover_at(x, y, cx);
+                    } else {
+                        view.release(cx);
+                        view.hover_off(cx);
                     }
                 });
             }
@@ -321,7 +331,7 @@ impl ProseCanvasElement {
 
 impl Element for ProseCanvasElement {
     type RequestLayoutState = ();
-    type PrepaintState = ();
+    type PrepaintState = Hitbox;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -348,11 +358,12 @@ impl Element for ProseCanvasElement {
         &mut self,
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
-        _: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _: &mut (),
-        _: &mut Window,
+        window: &mut Window,
         _: &mut App,
-    ) {
+    ) -> Hitbox {
+        window.insert_hitbox(bounds, HitboxBehavior::Normal)
     }
 
     fn paint(
@@ -361,11 +372,11 @@ impl Element for ProseCanvasElement {
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _: &mut (),
-        _: &mut (),
+        hitbox: &mut Hitbox,
         window: &mut Window,
         cx: &mut App,
     ) {
-        self.listen(bounds, window);
+        self.listen(bounds, hitbox, window);
         if let Some(view) = &self.pointer {
             let origin = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
             let scale = window.scale_factor();
