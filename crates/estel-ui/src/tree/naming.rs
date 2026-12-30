@@ -365,6 +365,17 @@ impl MainWindow {
             }
             Err(error) => {
                 eprintln!("estel: {}", stopped(&error));
+                // A scene made and listed but not opened is there to see.
+                if !matches!(error, estel_workspace::CreateError::Unopened(_)) {
+                    let content = crate::kit::toast::ToastContent {
+                        text: shown::couldnt_create(naming.kind, name.as_deref()).into(),
+                        links: Vec::new(),
+                        offers_undo: false,
+                    };
+                    self.overlays
+                        .toast
+                        .update(cx, |toast, cx| toast.show(content, window, cx));
+                }
                 self.tree.model.set_focus(None);
                 if refocus {
                     window.focus(&self.dock_focus, cx);

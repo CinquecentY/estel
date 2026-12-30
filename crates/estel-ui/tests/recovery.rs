@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use estel_io::journal::{CORRUPT, Entry, PENDING, recovery_dir};
-use estel_ui::theme::ThemeName;
 use estel_ui::MainWindow;
+use estel_ui::theme::ThemeName;
 use estel_workspace::WorkspaceSession;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AppContext, TestAppContext, VisualTestContext};

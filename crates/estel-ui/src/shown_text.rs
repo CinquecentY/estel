@@ -178,6 +178,15 @@ pub const DAMAGED_UNKNOWN: &str = "Couldn’t read the recovered text of a scene
 pub const DAMAGED_MANY: &str =
     "Couldn’t read the recovered text of {count} scenes. It was set aside.";
 
+/// The toast when a new scene, chapter or arc could not be made.
+pub const COULDNT_CREATE_TITLED: &str =
+    "Couldn’t create “{title}”. Check that the project folder is writable and the disk isn’t full.";
+pub const COULDNT_CREATE_SCENE: &str =
+    "Couldn’t create the scene. Check that the project folder is writable and the disk isn’t full.";
+pub const COULDNT_CREATE_CHAPTER: &str = "Couldn’t create the chapter. Check that the project folder is writable and the disk isn’t full.";
+pub const COULDNT_CREATE_ARC: &str =
+    "Couldn’t create the arc. Check that the project folder is writable and the disk isn’t full.";
+
 /// The save state at the right of the status bar.
 pub const SAVING: &str = "Saving…";
 pub const COULDNT_SAVE: &str = "Couldn’t save";
@@ -332,6 +341,10 @@ const ALL: &[&str] = &[
     CLOSE_ANYWAY,
     RETRY_SAVE,
     NOT_IN_JOURNAL,
+    COULDNT_CREATE_TITLED,
+    COULDNT_CREATE_SCENE,
+    COULDNT_CREATE_CHAPTER,
+    COULDNT_CREATE_ARC,
     RECOVERY_OFF,
     RECOVERY_OFF_TIP,
 ];
@@ -446,6 +459,21 @@ pub fn couldnt_save_titles(titles: &[String]) -> String {
     COULDNT_SAVE_TITLES.replace("{titles}", &list)
 }
 
+/// The toast after a new scene, chapter or arc could not be made: its
+/// title when the writer gave it one, otherwise its kind.
+pub fn couldnt_create(kind: estel_io::creation::Kind, title: Option<&str>) -> String {
+    use estel_io::creation::Kind;
+    match title.map(str::trim).filter(|title| !title.is_empty()) {
+        Some(title) => COULDNT_CREATE_TITLED.replace("{title}", title),
+        None => match kind {
+            Kind::Scene => COULDNT_CREATE_SCENE,
+            Kind::Chapter => COULDNT_CREATE_CHAPTER,
+            Kind::Arc => COULDNT_CREATE_ARC,
+        }
+        .to_owned(),
+    }
+}
+
 /// The heading of the prompt about files that could not be saved.
 pub fn couldnt_save_files(count: usize) -> String {
     if count == 1 {
@@ -539,6 +567,23 @@ mod tests {
             "Couldn’t save: A, B, C, D, E and 3 more"
         );
         assert_eq!(couldnt_save_files(1), "Estel couldn’t save 1 file.");
+        use estel_io::creation::Kind;
+        let check = "Check that the project folder is writable and the disk isn’t full.";
+        for kind in [Kind::Scene, Kind::Chapter, Kind::Arc] {
+            assert_eq!(
+                couldnt_create(kind, Some(" The Lantern ")),
+                format!("Couldn’t create “The Lantern”. {check}")
+            );
+        }
+        for (kind, word) in [
+            (Kind::Scene, "scene"),
+            (Kind::Chapter, "chapter"),
+            (Kind::Arc, "arc"),
+        ] {
+            let plain = format!("Couldn’t create the {word}. {check}");
+            assert_eq!(couldnt_create(kind, None), plain);
+            assert_eq!(couldnt_create(kind, Some("  ")), plain);
+        }
         assert_eq!(couldnt_save_files(2), "Estel couldn’t save 2 files.");
     }
 

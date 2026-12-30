@@ -59,7 +59,8 @@ fn hold_saves(cx: &mut TestAppContext, win: &Win, held: bool) {
 }
 
 fn dirty(cx: &mut TestAppContext, win: &Win) -> bool {
-    win.view.read_with(cx, |main, cx| main.session().read(cx).any_dirty())
+    win.view
+        .read_with(cx, |main, cx| main.session().read(cx).any_dirty())
 }
 
 fn slow(dir: &Path, millis: u64) -> WorkspaceSession {
@@ -90,7 +91,9 @@ async fn crash_recovery_off_shows_with_its_reason_until_a_journal_write_works(
              Unsaved text would be lost in a crash."
         )
     );
-    with(cx, &win, |window, cx| window.hover("status-recovery-off", cx));
+    with(cx, &win, |window, cx| {
+        window.hover("status-recovery-off", cx)
+    });
     cx.executor().advance_clock(Duration::from_millis(550));
     assert_eq!(
         label(cx, &win, "tooltip-text").as_deref(),
@@ -129,9 +132,7 @@ async fn ctrl_s_writes_off_the_main_thread_and_typing_goes_on_during_a_slow_writ
 }
 
 #[gpui_kit::test]
-async fn ctrl_s_pressed_twice_during_a_slow_write_saves_once_and_settles(
-    cx: &mut TestAppContext,
-) {
+async fn ctrl_s_pressed_twice_during_a_slow_write_saves_once_and_settles(cx: &mut TestAppContext) {
     let dir = project(&[ONE]);
     let win = open(cx, opened(dir.path()), ThemeName::SlateDark).await;
     hold_saves(cx, &win, true);
@@ -170,7 +171,10 @@ async fn a_close_during_a_running_save_writes_the_newest_text(cx: &mut TestAppCo
     type_text(cx, &win, "Newest ");
     assert!(VisualTestContext::from_window(win.handle, cx).simulate_close());
     assert!(file(dir.path()).contains("\n\nOlder Newest Alpha.\n"));
-    assert!(!dir.path().join(".story/.lock").exists(), "the project is let go");
+    assert!(
+        !dir.path().join(".story/.lock").exists(),
+        "the project is let go"
+    );
     let (again, _) = WorkspaceSession::open_project(dir.path()).unwrap();
     assert!(again.recovery().is_empty(), "nothing is left to recover");
 }
@@ -213,11 +217,19 @@ async fn the_prompt_says_the_text_is_in_the_journal_only_when_all_of_it_is(
         let Some((_dir, _win, _refusing, body)) = prompt_after(cx, true, close).await else {
             return;
         };
-        assert_eq!(body.as_deref(), Some(shown::KEPT_IN_JOURNAL), "close {close}");
+        assert_eq!(
+            body.as_deref(),
+            Some(shown::KEPT_IN_JOURNAL),
+            "close {close}"
+        );
         let Some((_dir, _win, _refusing, body)) = prompt_after(cx, false, close).await else {
             return;
         };
-        assert_eq!(body.as_deref(), Some(shown::NOT_IN_JOURNAL), "close {close}");
+        assert_eq!(
+            body.as_deref(),
+            Some(shown::NOT_IN_JOURNAL),
+            "close {close}"
+        );
     }
     assert_eq!(
         shown::NOT_IN_JOURNAL,
