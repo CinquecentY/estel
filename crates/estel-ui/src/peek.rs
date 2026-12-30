@@ -331,7 +331,6 @@ impl Render for PeekView {
         let colour = |token| theme.color(token).rgba();
         self.height = f32::from(self.list.viewport_bounds().size.height);
         let column_width = COLUMN_CHARS * char_width(window);
-        let column_focused = self.focus.is_focused(window);
         let close_focused = self.close_focus.is_focused(window);
         let items = list(self.list.clone(), cx.processor(Self::item)).size_full();
         let strip = div()
@@ -407,36 +406,32 @@ impl Render for PeekView {
                     .test_support(),
             )
             .test_support();
-        let column =
-            div()
-                .id("peek-column")
-                .role(Role::Document)
-                .aria_label(shown::RAW_MARKDOWN)
-                .track_focus(&self.focus)
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .flex()
-                .justify_center()
-                .bg(colour(Token::BgCanvas))
-                .child(
-                    div()
-                        .h_full()
-                        .w_full()
-                        .max_w(px(column_width + PAD_LEFT + PAD_RIGHT))
-                        .pl(px(PAD_LEFT))
-                        .pr(px(PAD_RIGHT))
-                        .font_family(MONO_FONT)
-                        .text_size(px(TEXT))
-                        .line_height(px(LINE))
-                        .text_color(colour(Token::TextPrimary))
-                        .child(items),
-                )
-                .children(column_focused.then(|| {
-                    ring::found_at(ring::Reach::Inside, colour(Token::AccentPrimary), 0.0)
-                }))
-                .test_support();
+        let column = div()
+            .id("peek-column")
+            .role(Role::Document)
+            .aria_label(shown::RAW_MARKDOWN)
+            .track_focus(&self.focus)
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .justify_center()
+            .bg(colour(Token::BgCanvas))
+            .child(
+                div()
+                    .h_full()
+                    .w_full()
+                    .max_w(px(column_width + PAD_LEFT + PAD_RIGHT))
+                    .pl(px(PAD_LEFT))
+                    .pr(px(PAD_RIGHT))
+                    .font_family(MONO_FONT)
+                    .text_size(px(TEXT))
+                    .line_height(px(LINE))
+                    .text_color(colour(Token::TextPrimary))
+                    .child(items),
+            )
+            .test_support();
         div()
             .id("peek")
             .key_context(PEEK_CONTEXT)
@@ -586,7 +581,7 @@ mod tests {
     #[test]
     fn a_body_splits_at_blank_lines_and_each_paragraph_keeps_its_own_inks() {
         let body = "# One\n\nTwo *three*\n\n---\n";
-        let got: Vec<(String, Vec<(Range<usize>, Ink)>)> = paragraphs(body)
+        let got: Vec<_> = paragraphs(body)
             .into_iter()
             .map(|p| (p.text, p.inks))
             .collect();
