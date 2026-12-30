@@ -1,16 +1,18 @@
 //! `config.yaml`, the settings that belong to the program rather than to a
-//! project: the size and place of the window, and where the last new
-//! project was made.
+//! project: the size and place of the window, where the last new project was
+//! made, and the writer's Global Defaults.
 //!
-//! Every key Estel does not know is kept. A file that cannot be read is never
-//! written over, because a later version may keep the writer's settings in it.
+//! Every key Estel does not know is kept. A file that cannot be read is left
+//! where it is until Estel first writes the file again; just before that
+//! write, a copy of it is kept beside it ([`keep_damaged_copy`]).
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::fs::{FileError, read_text, write_atomic};
+use crate::fs::{FileError, read_text, write_atomic, write_new};
 use crate::manifest::Extra;
+use crate::settings::SettingsMap;
 
 /// The name of the file in the config folder.
 pub const FILE_NAME: &str = "config.yaml";
@@ -47,6 +49,10 @@ pub struct GlobalConfig {
     /// The folder the last new project was made in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_parent_folder: Option<PathBuf>,
+    /// The Global Defaults the writer changed; a key not here has its
+    /// default value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<SettingsMap>,
     #[serde(flatten)]
     pub extra: Extra,
 }
@@ -129,6 +135,52 @@ impl GlobalConfig {
         })?;
         write_atomic(path, &text)
     }
+}
+
+/// The name of the first copy of a `config.yaml` that could not be read.
+pub const DAMAGED_COPY: &str = "config.damaged.yaml";
+
+/// The name of the `n`th copy: `config.damaged.yaml`, then
+/// `config.damaged (2).yaml` and so on.
+pub fn damaged_copy_name(n: u32) -> String {
+    if n <= 1 {
+        DAMAGED_COPY.to_owned()
+    } else {
+        format!("config.damaged ({n}).yaml")
+    }
+}
+
+/// Keeps a copy of the file at `path`, which could not be read, beside it,
+/// before Estel writes a new one there. The copy is a new file, never one
+/// written over an earlier copy; when a copy with the same bytes is already
+/// there no other is made. Returns the copy's path. When the file cannot be
+/// read at all, or no copy can be made, nothing is made and the error says
+/// why: the new file must not be written then.
+pub fn keep_damaged_copy(path: &Path) -> Result<PathBuf, FileError> {
+    let bytes = std::fs::read(path).map_err(|source| FileError::Read {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let folder = path.parent().unwrap_or(Path::new("."));
+    for n in 1..=1000 {
+        let copy = folder.join(damaged_copy_name(n));
+        match std::fs::read(&copy) {
+            Ok(existing) if existing == bytes => return Ok(copy),
+            Ok(_) => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                match write_new(&copy, &bytes) {
+                    Ok(()) => return Ok(copy),
+                    Err(error) if crate::fs::already_there(&error) => continue,
+                    Err(error) => return Err(error),
+                }
+            }
+            Err(_) => continue,
+        }
+    }
+    Err(FileError::Write {
+        path: folder.join(DAMAGED_COPY),
+        source: std::io::Error::other("too many copies of a damaged config.yaml"),
+    })
 }
 
 impl WindowPlace {
@@ -440,6 +492,86 @@ mod tests {
         }
         std::fs::write(&path, [0xff_u8, 0xfe]).unwrap();
         assert!(matches!(GlobalConfig::read(&path), Read::Unreadable(_)));
+    }
+
+    #[test]
+    fn the_settings_and_their_unknown_keys_survive_a_write_with_no_version_key() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(FILE_NAME);
+        std::fs::write(
+            &path,
+            "settings:\n  font_size: 40\n  sky: blue\n  formatting_toolbar: off\nother: 1\n",
+        )
+        .unwrap();
+        let Read::Readable(config) = GlobalConfig::read(&path) else {
+            panic!("a number out of range does not damage the file");
+        };
+        let settings = config.settings.clone().expect("settings");
+        assert_eq!(
+            settings.get(crate::settings::Key::FontSize),
+            Some(&crate::settings::Value::Number(28.0))
+        );
+        config.write(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        for kept in [
+            "font_size: 28",
+            "sky: blue",
+            "formatting_toolbar: \"off\"",
+            "other: 1",
+        ] {
+            assert!(text.contains(kept), "{kept} in {text}");
+        }
+        assert!(!text.contains("version"), "{text}");
+    }
+
+    #[test]
+    fn a_setting_of_the_wrong_kind_makes_the_whole_file_unreadable() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(FILE_NAME);
+        for text in [
+            "settings:\n  theme: neon\n",
+            "settings:\n  font_size: big\n",
+            "settings:\n  font_size: .nan\n",
+            "settings: [1]\n",
+            "window:\n  x: 1\n  y: 2\n  width: 1100\n  height: 700\n  maximized: false\nsettings:\n  smart_typography: maybe\n",
+        ] {
+            std::fs::write(&path, text).unwrap();
+            assert!(
+                matches!(GlobalConfig::read(&path), Read::Unreadable(_)),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_damaged_file_is_copied_once_beside_itself_and_never_over_an_earlier_copy() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(FILE_NAME);
+        std::fs::write(&path, "settings: [first]\n").unwrap();
+        let first = keep_damaged_copy(&path).unwrap();
+        assert_eq!(first, folder.path().join("config.damaged.yaml"));
+        // The same bytes again: no second copy.
+        assert_eq!(keep_damaged_copy(&path).unwrap(), first);
+        // Other damaged bytes: the next free name; the first copy stays.
+        std::fs::write(&path, "settings: [second]\n").unwrap();
+        let second = keep_damaged_copy(&path).unwrap();
+        assert_eq!(second, folder.path().join("config.damaged (2).yaml"));
+        assert_eq!(
+            std::fs::read_to_string(&first).unwrap(),
+            "settings: [first]\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&second).unwrap(),
+            "settings: [second]\n"
+        );
+        // The damaged file itself is never touched by the copy.
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "settings: [second]\n"
+        );
+        // A file that cannot be read makes no copy.
+        let gone = folder.path().join("missing").join(FILE_NAME);
+        assert!(keep_damaged_copy(&gone).is_err());
     }
 
     #[test]

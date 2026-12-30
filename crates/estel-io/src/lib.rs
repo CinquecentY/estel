@@ -18,5 +18,7 @@ pub mod project;
 pub mod recent;
 pub mod scaffold;
 pub mod session_file;
+pub mod settings;
+pub mod story_config;
 pub mod templates;
 pub mod text;
