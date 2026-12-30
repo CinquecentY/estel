@@ -35,7 +35,7 @@ use super::notes::{NoteCache, Notes};
 use super::paint::{ProseCanvasElement, Ring};
 use super::pins::EditingMarker;
 use super::place::Selection;
-use super::typography::{ParagraphStyle, Typography};
+use super::typography::Typography;
 use crate::theme::{ActiveTheme, Theme, Token};
 use crate::{
     CollapseMarker, CopySelection, CutSelection, DeleteBackward, DeleteForward, DeleteWordBackward,
@@ -260,7 +260,7 @@ pub(super) fn lay_out_scene(
     // its divider's.
     let next_space = (slot + 1 < slots.len()).then(|| {
         super::opening::space_above(&openings_of(slot + 1))
-            .unwrap_or(ctx.typography.divider_margin_above)
+            .unwrap_or(ctx.look.typography.divider_margin_above)
     });
     let first_on_page = slot == 0;
     let openings = (!here.is_empty()).then(|| {
@@ -317,7 +317,7 @@ pub(super) fn column_width(text: &WindowTextSystem, look: &ProseLook, pane_width
 pub struct ProseView {
     pub(super) session: Entity<WorkspaceSession>,
     pub(super) page: MultibufferState,
-    look: ProseLook,
+    pub(super) look: ProseLook,
     pub(super) cache: LayoutCache,
     last_column: Option<f32>,
     last_look: Option<ProseLook>,
@@ -351,9 +351,6 @@ pub struct ProseView {
     /// composition on its side.
     pub(super) committing: bool,
     pub(super) committing_frames: u8,
-    /// Whether Smart Typography is on. One fact of the page, on by default;
-    /// no setting, key or option changes it yet.
-    pub(super) smart_typography: bool,
     /// The em dash the last keystroke made, while it is still the thing just
     /// before the caret.
     pub(super) dash: Option<estel_core::edit::DashFact>,
@@ -442,7 +439,6 @@ impl ProseView {
         Self {
             session,
             page,
-            smart_typography: look.smart_typography,
             look,
             cache: LayoutCache::default(),
             last_column: None,
@@ -723,26 +719,6 @@ impl ProseView {
         &self.page
     }
 
-    pub fn style(&self) -> ParagraphStyle {
-        self.look.style
-    }
-
-    /// How the page's prose is set.
-    pub fn look(&self) -> &ProseLook {
-        &self.look
-    }
-
-    /// Shows the page in another paragraph style from the next frame on.
-    pub fn set_style(&mut self, style: ParagraphStyle) {
-        self.look.style = style;
-    }
-
-    /// Sets the page's prose another way from the next frame on.
-    pub fn set_look(&mut self, look: ProseLook) {
-        self.smart_typography = look.smart_typography;
-        self.look = look;
-    }
-
     pub fn focus_handle(&self) -> &FocusHandle {
         &self.focus
     }
@@ -852,7 +828,6 @@ impl ProseView {
         now: Instant,
     ) {
         let look = self.look.clone();
-        let typography = look.typography;
         let column = column_width(text, &look, pane_width);
         // The rows are lifted while the pins are open, and while they close
         // until the notes are back.
@@ -870,9 +845,7 @@ impl ProseView {
         });
         let ctx = LayoutContext {
             text,
-            typography: &typography,
-            family: &look.family,
-            style: look.style,
+            look: &look,
             theme,
             column,
             notes: Notes {

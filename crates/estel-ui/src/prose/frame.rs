@@ -399,7 +399,7 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
         if from >= to {
             return;
         }
-        let t = self.ctx.typography;
+        let t = &self.ctx.look.typography;
         let (ascent, descent) = row.pieces.first().map_or((0.0, 0.0), |piece| {
             (f32::from(piece.line.ascent), f32::from(piece.line.descent))
         });
@@ -488,7 +488,7 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
     /// a line that has no height of its own gets it centred in the box.
     fn caret_bar(&mut self, row: &VisualRow, byte: usize, y: f32, scene_break: bool) {
         let (x, top, width, height) = caret_rect(
-            self.ctx.typography,
+            &self.ctx.look.typography,
             row,
             byte,
             y,
@@ -559,7 +559,7 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
     /// Adds the visible rows of the scene at place `slot`, whose top is `top`
     /// pixels below the top of the pane.
     pub fn add_scene(&mut self, slot: usize, top: f32, scene: &SceneLayout) {
-        let t = self.ctx.typography;
+        let t = &self.ctx.look.typography;
         let left = self.column_left;
         if let Some(openings) = &scene.openings
             && self.shows(top, openings.height)

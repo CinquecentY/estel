@@ -890,7 +890,7 @@ fn laid(
     editing: Option<usize>,
 ) -> estel_ui::prose::layout::BlockLayout {
     use estel_ui::prose::layout::{LayoutContext, layout_block_with};
-    use estel_ui::prose::typography::{ParagraphStyle, Typography};
+    use estel_ui::prose::typography::ParagraphStyle;
     use estel_ui::theme::{Theme, ThemeName};
     let blocks = super::common::blocks_of(markdown);
     let theme = Theme::new(ThemeName::SlateDark);
@@ -898,9 +898,7 @@ fn laid(
         &blocks[0],
         &LayoutContext {
             text: system,
-            typography: &Typography::STANDARD,
-            family: estel_ui::prose::layout::PROSE_FONT,
-            style: ParagraphStyle::WebSerialBlock,
+            look: &estel_ui::prose::look::ProseLook::standard(ParagraphStyle::WebSerialBlock),
             theme: &theme,
             column: 700.0,
             notes: estel_ui::prose::notes::Notes::OFF,

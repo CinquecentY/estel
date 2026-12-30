@@ -909,9 +909,7 @@ fn lay_out(
             block,
             &LayoutContext {
                 text: system,
-                typography: &Typography::STANDARD,
-                family: estel_ui::prose::layout::PROSE_FONT,
-                style,
+                look: &estel_ui::prose::look::ProseLook::standard(style),
                 theme,
                 column,
                 notes: estel_ui::prose::notes::Notes::OFF,

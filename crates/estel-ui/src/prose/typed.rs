@@ -17,14 +17,14 @@ use super::view::ProseView;
 impl ProseView {
     /// Whether Smart Typography is on.
     pub fn smart_typography(&self) -> bool {
-        self.smart_typography
+        self.look.smart_typography
     }
 
     /// Turns Smart Typography on or off. Nothing in the program does this yet
     /// (its switch comes with the settings); the tests of the rules do.
     #[doc(hidden)]
     pub fn set_smart_typography(&mut self, on: bool) {
-        self.smart_typography = on;
+        self.look.smart_typography = on;
     }
 
     /// `c` arrives as one ordinary typed character: no composition, no
@@ -44,7 +44,7 @@ impl ProseView {
         let doc = selection.head.doc;
         let flags = self.pending_flags();
         let typing = Typing {
-            smart: self.smart_typography,
+            smart: self.look.smart_typography,
             dash: self.dash,
         };
         self.begin_action(cx);

@@ -55,7 +55,7 @@ const ELLIPSIS: &str = "\u{2026}";
 
 fn title_font(ctx: &LayoutContext) -> Font {
     let mut requested = font(TITLE_FONT);
-    requested.weight = FontWeight(ctx.typography.divider_title_weight);
+    requested.weight = FontWeight(ctx.look.typography.divider_title_weight);
     requested
 }
 
@@ -74,7 +74,7 @@ fn shape_title(ctx: &LayoutContext, text: &str) -> ShapedLine {
     };
     ctx.text.shape_line(
         SharedString::from(text.to_owned()),
-        px(ctx.typography.divider_title_size),
+        px(ctx.look.typography.divider_title_size),
         if text.is_empty() {
             &[]
         } else {
@@ -107,7 +107,7 @@ fn margin_below(block: &BlockLayout, next: Option<&BlockLayout>, ctx: &LayoutCon
     if ends_a_list {
         block
             .margin_bottom
-            .max(ctx.typography.paragraph_gap(ctx.style))
+            .max(ctx.look.typography.paragraph_gap(ctx.look.style))
     } else {
         block.margin_bottom
     }
@@ -125,7 +125,7 @@ pub fn layout_scene(
     title: &str,
     ctx: &LayoutContext,
 ) -> SceneLayout {
-    let next = before_divider.then_some(ctx.typography.divider_margin_above);
+    let next = before_divider.then_some(ctx.look.typography.divider_margin_above);
     layout_scene_with(blocks, first_on_page, next, title, None, ctx)
 }
 
@@ -142,7 +142,7 @@ pub fn layout_scene_with(
     openings: Option<super::opening::SharedOpenings>,
     ctx: &LayoutContext,
 ) -> SceneLayout {
-    let t = ctx.typography;
+    let t = &ctx.look.typography;
     let mut y = 0.0;
     // The margin the next block has to collapse with: the divider's own
     // margin below it, or nothing at the very top of the page.

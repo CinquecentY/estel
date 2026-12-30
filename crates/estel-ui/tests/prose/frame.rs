@@ -27,9 +27,7 @@ fn frame_of(scenes: &[(&str, f32)], viewport: f32) -> FrameRows {
     let theme = Theme::new(ThemeName::SlateDark);
     let ctx = LayoutContext {
         text: &system,
-        typography: &Typography::STANDARD,
-        family: estel_ui::prose::layout::PROSE_FONT,
-        style: ParagraphStyle::WebSerialBlock,
+        look: &estel_ui::prose::look::ProseLook::standard(ParagraphStyle::WebSerialBlock),
         theme: &theme,
         column: COLUMN,
         notes: estel_ui::prose::notes::Notes::OFF,
@@ -284,9 +282,7 @@ fn the_rows_report_the_writers_own_characters_not_the_ones_the_shaper_got() {
     let theme = Theme::new(ThemeName::SlateDark);
     let ctx = LayoutContext {
         text: &system,
-        typography: &Typography::STANDARD,
-        family: estel_ui::prose::layout::PROSE_FONT,
-        style: ParagraphStyle::WebSerialBlock,
+        look: &estel_ui::prose::look::ProseLook::standard(ParagraphStyle::WebSerialBlock),
         theme: &theme,
         column: COLUMN,
         notes: estel_ui::prose::notes::Notes::OFF,
@@ -316,9 +312,7 @@ fn a_divider_title_with_separators_is_reported_as_the_writer_wrote_it() {
     let theme = Theme::new(ThemeName::SlateDark);
     let ctx = LayoutContext {
         text: &system,
-        typography: &Typography::STANDARD,
-        family: estel_ui::prose::layout::PROSE_FONT,
-        style: ParagraphStyle::WebSerialBlock,
+        look: &estel_ui::prose::look::ProseLook::standard(ParagraphStyle::WebSerialBlock),
         theme: &theme,
         column: COLUMN,
         notes: estel_ui::prose::notes::Notes::OFF,
@@ -364,9 +358,7 @@ fn rows_of_a_line_that_mixes_directions_tile_it_at_every_width_without_panicking
         for column in [90.0, 160.0, 240.0, 400.0, 700.0] {
             let ctx = LayoutContext {
                 text: &system,
-                typography: &Typography::STANDARD,
-                family: estel_ui::prose::layout::PROSE_FONT,
-                style,
+                look: &estel_ui::prose::look::ProseLook::standard(style),
                 theme: &theme,
                 column,
                 notes: estel_ui::prose::notes::Notes::OFF,
@@ -442,9 +434,7 @@ fn check_mixed_rows(cases: &mut Cases, text: &str, columns: &[f32]) -> Mixed {
         cases.assert(String::new, || {
             let ctx = LayoutContext {
                 text: &system,
-                typography: &Typography::STANDARD,
-                family: estel_ui::prose::layout::PROSE_FONT,
-                style: ParagraphStyle::WebSerialBlock,
+                look: &estel_ui::prose::look::ProseLook::standard(ParagraphStyle::WebSerialBlock),
                 theme: &theme,
                 column,
                 notes: estel_ui::prose::notes::Notes::OFF,
@@ -636,9 +626,7 @@ fn marked(
     let theme = Theme::new(theme_name);
     let ctx = LayoutContext {
         text: &system,
-        typography: &Typography::STANDARD,
-        family: estel_ui::prose::layout::PROSE_FONT,
-        style: ParagraphStyle::WebSerialBlock,
+        look: &estel_ui::prose::look::ProseLook::standard(ParagraphStyle::WebSerialBlock),
         theme: &theme,
         column: COLUMN,
         notes: estel_ui::prose::notes::Notes::OFF,
@@ -876,9 +864,7 @@ fn the_caret_of_an_empty_row_is_at_its_start_and_the_scene_breaks_at_its_mark() 
     let theme = Theme::new(ThemeName::SlateDark);
     let ctx = LayoutContext {
         text: &system,
-        typography: &Typography::STANDARD,
-        family: estel_ui::prose::layout::PROSE_FONT,
-        style: ParagraphStyle::BookIndent,
+        look: &estel_ui::prose::look::ProseLook::standard(ParagraphStyle::BookIndent),
         theme: &theme,
         column: COLUMN,
         notes: estel_ui::prose::notes::Notes::OFF,

@@ -9,7 +9,7 @@ use estel_ui::prose::frame::{FrameBuilder, FrameRows};
 use estel_ui::prose::layout::{LayoutContext, layout_block};
 use estel_ui::prose::nav::Pos;
 use estel_ui::prose::place::Selection;
-use estel_ui::prose::typography::{ParagraphStyle, Typography};
+use estel_ui::prose::typography::ParagraphStyle;
 use estel_ui::theme::{Theme, ThemeName};
 
 use super::common::{blocks_of, text_system};
@@ -23,9 +23,7 @@ fn middle_of_a_scene(markdown: &str) -> FrameRows {
     let theme = Theme::new(ThemeName::SlateDark);
     let ctx = LayoutContext {
         text: &system,
-        typography: &Typography::STANDARD,
-        family: estel_ui::prose::layout::PROSE_FONT,
-        style: ParagraphStyle::WebSerialBlock,
+        look: &estel_ui::prose::look::ProseLook::standard(ParagraphStyle::WebSerialBlock),
         theme: &theme,
         column: COLUMN,
         notes: estel_ui::prose::notes::Notes::OFF,

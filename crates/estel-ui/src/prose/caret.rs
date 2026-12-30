@@ -212,7 +212,7 @@ impl<'a> LivePage<'a> {
         let placed = &laid.blocks[block];
         let visual = &placed.layout.rows[row];
         super::frame::caret_rect(
-            self.ctx.typography,
+            &self.ctx.look.typography,
             visual,
             byte,
             scene_top + placed.y + visual.y,
@@ -376,13 +376,10 @@ impl ProseView {
         let text = self.text.clone()?;
         let theme = cx.global::<ActiveTheme>().0;
         let look = self.look().clone();
-        let typography = look.typography;
         let column = column_width(&text, &look, self.pane.0);
         let ctx = LayoutContext {
             text: &text,
-            typography: &typography,
-            family: &look.family,
-            style: look.style,
+            look: &look,
             theme: &theme,
             column,
             notes: super::notes::Notes {

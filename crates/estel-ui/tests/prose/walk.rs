@@ -7,7 +7,7 @@
 use estel_core::grapheme_starts;
 use estel_ui::prose::geometry::RowPoints;
 use estel_ui::prose::layout::{LayoutContext, layout_block};
-use estel_ui::prose::typography::{ParagraphStyle, Typography};
+use estel_ui::prose::typography::ParagraphStyle;
 use estel_ui::theme::{Theme, ThemeName};
 
 use super::caret::{ends, head, key, open};
@@ -247,9 +247,7 @@ fn every_grapheme_boundary_of_every_row_has_a_place_and_the_places_never_run_bac
     let theme = Theme::new(ThemeName::SlateDark);
     let ctx = LayoutContext {
         text: &system,
-        typography: &Typography::STANDARD,
-        family: estel_ui::prose::layout::PROSE_FONT,
-        style: ParagraphStyle::WebSerialBlock,
+        look: &estel_ui::prose::look::ProseLook::standard(ParagraphStyle::WebSerialBlock),
         theme: &theme,
         column: 420.0,
         notes: estel_ui::prose::notes::Notes::OFF,

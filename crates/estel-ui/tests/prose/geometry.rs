@@ -6,7 +6,7 @@
 use estel_core::{Block, BlockId, BlockKind, grapheme_starts};
 use estel_ui::prose::geometry::{GlyphPoints, RowPoints};
 use estel_ui::prose::layout::{LayoutContext, RowKind, VisualRow, layout_block};
-use estel_ui::prose::typography::{ParagraphStyle, Typography};
+use estel_ui::prose::typography::ParagraphStyle;
 use estel_ui::theme::{Theme, ThemeName};
 
 use super::common::{Lcg, arabic, facts, hebrew, text_system};
@@ -269,9 +269,7 @@ fn rows_of_text(text: &str, column: f32) -> Vec<VisualRow> {
         &block,
         &LayoutContext {
             text: &system,
-            typography: &Typography::STANDARD,
-            family: estel_ui::prose::layout::PROSE_FONT,
-            style: ParagraphStyle::WebSerialBlock,
+            look: &estel_ui::prose::look::ProseLook::standard(ParagraphStyle::WebSerialBlock),
             theme: &theme,
             column,
             notes: estel_ui::prose::notes::Notes::OFF,
@@ -423,9 +421,7 @@ fn an_empty_row_has_one_place_at_its_start() {
         &block,
         &LayoutContext {
             text: &system,
-            typography: &Typography::STANDARD,
-            family: estel_ui::prose::layout::PROSE_FONT,
-            style: ParagraphStyle::BookIndent,
+            look: &estel_ui::prose::look::ProseLook::standard(ParagraphStyle::BookIndent),
             theme: &theme,
             column: COLUMN,
             notes: estel_ui::prose::notes::Notes::OFF,

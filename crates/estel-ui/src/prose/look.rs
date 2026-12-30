@@ -93,6 +93,27 @@ pub fn font_choices(system: impl IntoIterator<Item = String>) -> Vec<SharedStrin
         .collect()
 }
 
+impl super::view::ProseView {
+    pub fn style(&self) -> ParagraphStyle {
+        self.look.style
+    }
+
+    /// How the page's prose is set.
+    pub fn look(&self) -> &ProseLook {
+        &self.look
+    }
+
+    /// Shows the page in another paragraph style from the next frame on.
+    pub fn set_style(&mut self, style: ParagraphStyle) {
+        self.look.style = style;
+    }
+
+    /// Sets the page's prose another way from the next frame on.
+    pub fn set_look(&mut self, look: ProseLook) {
+        self.look = look;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

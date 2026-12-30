@@ -15,7 +15,7 @@ use gpui_kit::{
 
 use super::notes::{self, Fit, NoteBox, Notes, Slot};
 use super::pins::{Side, blanked, make_room, token_of};
-use super::typography::{ParagraphStyle, Typography};
+use super::typography::ParagraphStyle;
 use super::wrap::{Piece, rows_of_atoms, text_to_shape};
 use crate::theme::{Theme, Token};
 
@@ -48,10 +48,8 @@ pub enum RowKind {
 #[derive(Clone, Copy)]
 pub struct LayoutContext<'a> {
     pub text: &'a WindowTextSystem,
-    pub typography: &'a Typography,
-    /// The family prose is set in.
-    pub family: &'a str,
-    pub style: ParagraphStyle,
+    /// The table, the family and the paragraph style the prose is set in.
+    pub look: &'a super::look::ProseLook,
     pub theme: &'a Theme,
     /// The width of the text column.
     pub column: f32,
@@ -442,7 +440,7 @@ fn text_rows(
             &face.shape(
                 ctx.text,
                 &spaced,
-                &runs_for(face, &looks, ctx.typography.raw_weight),
+                &runs_for(face, &looks, ctx.look.typography.raw_weight),
             ),
             &collapsed,
         );
@@ -632,9 +630,9 @@ pub(super) fn finish(
 }
 
 fn body_face<'a>(ctx: &LayoutContext<'a>) -> Face<'a> {
-    let t = ctx.typography;
+    let t = &ctx.look.typography;
     Face {
-        family: ctx.family,
+        family: ctx.look.family.as_ref(),
         size: t.body_size,
         weight: t.body_weight,
         bold_weight: t.bold_weight,
@@ -657,13 +655,13 @@ pub fn layout_block_with(
     editing: Option<usize>,
 ) -> BlockLayout {
     let markers = markers_shown(block, ctx.theme, editing);
-    let t = ctx.typography;
-    let gap = t.paragraph_gap(ctx.style);
+    let t = &ctx.look.typography;
+    let gap = t.paragraph_gap(ctx.look.style);
     let width = ctx.column;
     match block.kind() {
         BlockKind::Paragraph => {
             let face = body_face(ctx);
-            let first_indent = match ctx.style {
+            let first_indent = match ctx.look.style {
                 ParagraphStyle::WebSerialBlock => 0.0,
                 ParagraphStyle::BookIndent => t.book_indent(),
             };
@@ -678,7 +676,7 @@ pub fn layout_block_with(
         BlockKind::Heading(level) => {
             let level = level.clamp(1, 3);
             let face = Face {
-                family: ctx.family,
+                family: ctx.look.family.as_ref(),
                 size: t.heading_size(level),
                 weight: t.heading_weight,
                 bold_weight: t.bold_weight,
@@ -702,7 +700,7 @@ pub fn layout_block_with(
         }
         BlockKind::Blockquote => {
             let face = Face {
-                family: ctx.family,
+                family: ctx.look.family.as_ref(),
                 size: t.quote_size,
                 weight: t.body_weight,
                 bold_weight: t.bold_weight,
