@@ -71,7 +71,7 @@ impl Panes {
             tab_focus: HashMap::new(),
             strip_focus: [cx.focus_handle(), cx.focus_handle()],
             split_focus: [cx.focus_handle(), cx.focus_handle()],
-            empty_focus: cx.focus_handle(),
+            empty_focus: cx.focus_handle().tab_stop(true),
             palette_row_focus: cx.focus_handle().tab_stop(true),
             scroll: [ScrollHandle::new(), ScrollHandle::new()],
             in_view: [(None, 0.0, 0); 2],

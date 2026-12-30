@@ -416,7 +416,8 @@ impl MainWindow {
             if self.shell.left.open {
                 regions.push((self.dock_area.clone(), self.dock_focus.clone()));
             }
-            // A project with no scene shows one page with `+ New Scene`.
+            // A project with no scene shows one page with `+ New Scene` and
+            // the `Command Palette` row.
             let panes = if self.has_no_scene(cx) {
                 &[][..]
             } else {
@@ -424,6 +425,7 @@ impl MainWindow {
             };
             if panes.is_empty() {
                 regions.push(both(&self.panes.empty_focus));
+                regions.push(both(&self.panes.palette_row_focus));
             }
             for (pane, p) in panes.iter().enumerate() {
                 match (p.active_tab(), self.panes.shown(pane)) {

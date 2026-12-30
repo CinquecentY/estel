@@ -1,8 +1,8 @@
 //! Times kept only in a build for the verification driver: how long each key
 //! took from its arrival to the end of the frame that shows what it did, and
 //! how long each frame took from the start of the window's render to the end
-//! of its paint. The driver reads them from one node, and clears them with
-//! Ctrl+Shift+F7.
+//! of its paint, and how long the palette's matcher took for each query.
+//! The driver reads them from one node, and clears them with Ctrl+Shift+F7.
 
 use std::cell::RefCell;
 use std::time::Instant;
@@ -86,6 +86,7 @@ struct Probe {
     frame_start: Option<Instant>,
     keys: Counts,
     frames: Counts,
+    matcher: Counts,
 }
 
 thread_local! {
@@ -115,6 +116,11 @@ pub fn key_arrived(keystroke: &Keystroke) {
     });
 }
 
+/// The palette's matcher ranked a query in `took`.
+pub fn matched(took: std::time::Duration) {
+    PROBE.with(|probe| probe.borrow_mut().matcher.add(took.as_secs_f32() * 1000.0));
+}
+
 /// The window began to render a frame.
 pub fn frame_began() {
     PROBE.with(|probe| probe.borrow_mut().frame_start = Some(Instant::now()));
@@ -140,15 +146,17 @@ fn frame_ended() {
     });
 }
 
-/// "keys N median M p95 P max X; frames …", in milliseconds.
+/// "keys N median M p95 P max X; frames …; first frame F; matcher …", in
+/// milliseconds.
 fn reading() -> String {
     PROBE.with(|probe| {
         let probe = probe.borrow();
         format!(
-            "keys {}; frames {}; first frame {:.1}",
+            "keys {}; frames {}; first frame {:.1}; matcher {}",
             probe.keys.reading(),
             probe.frames.reading(),
-            probe.first_frame.unwrap_or(0.0)
+            probe.first_frame.unwrap_or(0.0),
+            probe.matcher.reading()
         )
     })
 }

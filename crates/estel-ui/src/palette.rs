@@ -349,6 +349,7 @@ impl MainWindow {
             }
         };
         palette.matched_in = started.elapsed();
+        crate::probe::matched(palette.matched_in);
         palette.highlighted = palette.first_selectable();
         let count = palette.rows.len();
         palette.sizes = Rc::new(

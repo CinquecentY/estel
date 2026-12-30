@@ -121,6 +121,8 @@ async fn under_a_surface_only_saving_and_the_palette_keys_act(cx: &mut TestAppCo
         .iter()
         .filter(|entry| entry.context == estel_ui::WINDOW_CONTEXT)
         .map(|entry| entry.keys)
+        // The two region keys are bound beside the keymap.
+        .chain(["f6", "shift-f6"])
         .collect();
     assert!(keys.len() >= 14, "{keys:?}");
     for surface in [

@@ -585,6 +585,20 @@ async fn the_empty_places_point_to_the_palette(cx: &mut TestAppContext) {
     );
     let empty = open_story(cx, "", NO_SCENES, None).await;
     assert!(shows(cx, &empty, "empty-project-hairline"));
+    // Tab goes from `+ New Scene` to the row, and Enter presses it.
+    let (scene_row, palette_row) = empty.view.read_with(cx, |main, _| {
+        (
+            main.panes.empty_focus.clone(),
+            main.panes.palette_row_focus.clone(),
+        )
+    });
+    with(cx, &empty, |window, cx| window.focus(&scene_row, cx));
+    press(cx, &empty, "tab");
+    assert!(with(cx, &empty, |window, _| palette_row.is_focused(window)));
+    press(cx, &empty, "enter");
+    assert_eq!(mode(cx, &empty), Some(Mode::Commands));
+    press(cx, &empty, "escape");
+    assert!(with(cx, &empty, |window, _| palette_row.is_focused(window)));
     click(cx, &empty, "empty-project-command-palette");
     assert_eq!(mode(cx, &empty), Some(Mode::Commands));
     let all = rows(cx, &empty);
