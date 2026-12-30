@@ -818,10 +818,9 @@ async fn tab_stays_inside_settings_and_a_press_outside_closes_the_font_list(
                 let panel = main.settings_panel().unwrap();
                 panel.focused_stop(window).is_some()
                     || panel.host.contains_focused(window, cx)
-                    || panel
-                        .fields
-                        .iter()
-                        .any(|(_, field)| gpui_kit::Focusable::focus_handle(field, cx).is_focused(window))
+                    || panel.fields.iter().any(|(_, field)| {
+                        gpui_kit::Focusable::focus_handle(field, cx).is_focused(window)
+                    })
             })
             .unwrap();
         assert!(inside, "the focus stays in Settings");
