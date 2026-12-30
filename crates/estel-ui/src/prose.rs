@@ -27,6 +27,7 @@ pub mod pin_menu;
 pub mod pins;
 pub mod place;
 pub mod pointer;
+mod room;
 mod scene_break;
 pub mod timeline;
 pub mod tools;

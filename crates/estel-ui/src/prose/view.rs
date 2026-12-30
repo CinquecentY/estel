@@ -652,8 +652,8 @@ impl ProseView {
             })
             .collect();
         let mut page = MultibufferState::new(shown.iter().copied());
-        let pad = f64::from(Typography::STANDARD.pane_padding);
-        page.set_padding(pad, pad);
+        let (pad_top, pad_bottom) = self.page.padding();
+        page.set_padding(pad_top, pad_bottom);
         for (at, (doc, height)) in shown.iter().enumerate() {
             if known.get(doc).is_some_and(|(_, measured)| *measured) {
                 page.set_measured_height(at, *height);

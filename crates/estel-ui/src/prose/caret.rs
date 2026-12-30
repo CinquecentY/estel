@@ -44,6 +44,11 @@ pub struct Caret {
     /// place it was toggled at carries it. Any caret move, click or edit
     /// elsewhere ends it.
     pub pending: Option<Pending>,
+    /// A key that moves the caret or edits keeps its row in the middle of
+    /// the pane: typewriter centring in Zen Mode.
+    pub centre: bool,
+    /// What runs now was started with the pointer, which never centres.
+    pub pointer: bool,
 }
 
 /// A format toggled at a caret, waiting for text.
@@ -344,6 +349,8 @@ pub struct Reach {
     /// that its place on the page is known; a scene far away is only
     /// estimated, and the caret is put in the middle of the pane instead.
     pub near: bool,
+    /// The row goes to the middle of the pane wherever it is.
+    pub centre: bool,
 }
 
 /// Where the page has to be scrolled to for a row to be in view, or none
@@ -352,7 +359,7 @@ pub struct Reach {
 pub fn scroll_to_show(scene_top: f64, row_top: f64, row_height: f64, reach: Reach) -> Option<f64> {
     let top = scene_top + row_top;
     let bottom = top + row_height;
-    if !reach.near {
+    if !reach.near || reach.centre {
         return Some(top - (reach.pane_height - row_height) / 2.0);
     }
     if top < reach.scroll_top + reach.margin {
@@ -482,6 +489,7 @@ impl ProseView {
     pub(super) fn show_place(&mut self, place: &Place, cx: &App) {
         let pane_height = f64::from(self.pane.1);
         let margin = f64::from(self.look().typography.caret_margin());
+        let centre = self.caret.centre && !self.caret.pointer;
         // The scenes of the last frame, to see what the lifts were.
         let drawn = if self.lifted {
             std::mem::take(&mut self.laid)
@@ -516,6 +524,7 @@ impl ProseView {
                     pane_height,
                     margin,
                     near: page.materialize_range().contains(&head.scene),
+                    centre,
                 };
                 let row_height = live.row_height(head.scene, head.block, row);
                 // The first row of a scene under openings is shown with them,
@@ -542,7 +551,7 @@ impl ProseView {
                     )
                 };
                 let guessed = show(live.row_top(head.scene, head.block, row) - regained);
-                let Some(held) = held else {
+                let Some(held) = held.filter(|_| !reach.centre) else {
                     return guessed;
                 };
                 let held = show(held);

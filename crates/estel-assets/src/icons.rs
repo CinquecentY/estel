@@ -108,6 +108,8 @@ icons! {
     // The Find strip's steps
     "arrow-up" => ARROW_UP,
     "arrow-down" => ARROW_DOWN,
+    // Zen Mode in the Editor menu
+    "arrows-out" => ARROWS_OUT,
     // Status and warnings
     "warning-circle" => WARNING_CIRCLE,
     "check-circle" => CHECK_CIRCLE,
@@ -223,6 +225,7 @@ mod tests {
         "code",
         "arrow-up",
         "arrow-down",
+        "arrows-out",
         "warning-circle",
         "check-circle",
         "lifebuoy",

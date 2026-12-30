@@ -88,6 +88,7 @@ gpui_kit::actions!(
         Find,
         RawMarkdownPeek,
         ClosePeek,
+        ToggleZenMode,
     ]
 );
 

@@ -273,8 +273,12 @@ impl ProseView {
     }
 
     /// The matches of the scenes at places `slots`, for the frame: scene
-    /// place, block, bytes, and whether it is the current match.
+    /// place, block, bytes, and whether it is the current match. None in
+    /// Zen Mode, where the Find strip is hidden.
     pub fn found_in(&self, slots: &[usize]) -> Vec<(usize, usize, Range<usize>, bool)> {
+        if self.tools.zen {
+            return Vec::new();
+        }
         let page = self.page.slots();
         let mut marks = Vec::new();
         for slot in slots {

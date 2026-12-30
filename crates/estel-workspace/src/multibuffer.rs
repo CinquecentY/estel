@@ -104,6 +104,22 @@ impl MultibufferState {
         &self.slots
     }
 
+    /// The empty space above the first scene and below the last one.
+    pub fn padding(&self) -> (f64, f64) {
+        (self.padding_top, self.padding_bottom)
+    }
+
+    /// Sets the padding and the height of the window onto the page in one
+    /// step: the scroll position is kept inside the page only once both
+    /// are in place, so a change of both that keeps it valid never moves it.
+    pub fn set_padding_and_viewport(&mut self, top: f64, bottom: f64, viewport_height: f64) {
+        self.padding_top = top.max(0.0);
+        self.padding_bottom = bottom.max(0.0);
+        self.viewport_height = viewport_height.max(0.0);
+        self.revision = next_revision();
+        self.scroll_top = self.clamp(self.scroll_top);
+    }
+
     /// The height of the whole page, padding included.
     pub fn total_height(&self) -> f64 {
         self.padding_top + self.heights.total() + self.padding_bottom

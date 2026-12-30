@@ -114,6 +114,18 @@ fn expected() -> Vec<(&'static str, &'static str, Box<dyn Action>, &'static str)
         ("ctrl-k", "cmd-k", Box::new(StartChord), win),
         ("ctrl-k b", "cmd-k b", Box::new(ToggleLeftDock), win),
         ("ctrl-f", "cmd-f", Box::new(crate::actions::Find), win),
+        (
+            "ctrl-k z",
+            "cmd-k z",
+            Box::new(crate::actions::ToggleZenMode),
+            win,
+        ),
+        (
+            "f11",
+            "ctrl-cmd-f",
+            Box::new(crate::actions::ToggleZenMode),
+            win,
+        ),
         ("ctrl-w", "cmd-w", Box::new(CloseTab), win),
         ("ctrl-tab", "ctrl-tab", Box::new(NextRecentTab), win),
         (
@@ -175,7 +187,12 @@ fn on_mac_ctrl_becomes_cmd_except_tab_switching_and_the_word_keys() {
         let word = ["left", "right", "backspace", "delete"]
             .iter()
             .any(|key| entry.keys.ends_with(&format!("-{key}")));
-        let mac = if stays {
+        // macOS keeps F11 for Show Desktop and takes its own full-screen
+        // key instead.
+        assert!(!entry.mac.contains("f11"), "{}", entry.keys);
+        let mac = if entry.keys == "f11" {
+            "ctrl-cmd-f".to_owned()
+        } else if stays {
             entry.keys.to_owned()
         } else if word {
             entry.keys.replacen("ctrl", "alt", 1)
@@ -349,6 +366,22 @@ fn every_shown_shortcut_has_its_caps_menu_text_and_spoken_label() {
             "Command Comma",
         ),
     ];
+    let cases = cases.into_iter().chain([
+        (
+            Shortcut::ZenMode,
+            WindowsLinux,
+            words(&[&["Ctrl", "K"], &["Z"]]),
+            text("Ctrl+K Z"),
+            "Control K, then Z",
+        ),
+        (
+            Shortcut::ZenMode,
+            Mac,
+            vec![vec![cmd(), Word("K".into())], vec![Word("Z".into())]],
+            vec![MenuPiece::Icon("command"), MenuPiece::Text("K Z".into())],
+            "Command K, then Z",
+        ),
+    ]);
     for (shortcut, platform, steps, menu, spoken) in cases {
         let shown = shown(shortcut, platform);
         assert_eq!(shown.steps, steps, "{shortcut:?} on {platform:?}");
@@ -371,6 +404,7 @@ fn every_shown_shortcut_is_bound_on_both_systems_as_it_shows() {
         Shortcut::CommandPalette,
         Shortcut::Find,
         Shortcut::ToggleLeftDock,
+        Shortcut::ZenMode,
     ] {
         let entries: Vec<_> = KEYMAP
             .iter()

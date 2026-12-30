@@ -149,7 +149,13 @@ pub fn acting(case: Case) -> Vec<When> {
     let scenes = [project.clone(), make.to_vec(), vec![When::Scenes]].concat();
     let tab = [
         scenes.clone(),
-        vec![When::Tab, When::Splittable, When::Page, When::Shown],
+        vec![
+            When::Tab,
+            When::Splittable,
+            When::Page,
+            When::Shown,
+            When::ZenMode,
+        ],
         styles_but(Style::Body),
     ]
     .concat();
@@ -205,7 +211,13 @@ async fn the_palette_shows_every_command_that_can_act_and_no_other(cx: &mut Test
         let shown = shown_ids(cx, &win);
         let can = acting(case);
         for command in COMMANDS {
-            let expected = can.contains(&command.when);
+            // No case is in Zen Mode: what does not act there acts here
+            // as it would without the mark.
+            let when = match command.when {
+                When::NotZen(inner) => *inner,
+                when => when,
+            };
+            let expected = can.contains(&when);
             let listed = shown.contains(&command.id);
             if expected != listed {
                 wrong.push(format!(
@@ -242,6 +254,7 @@ struct Seen {
     copied: Option<String>,
     find: bool,
     peek: bool,
+    zen: bool,
 }
 
 fn seen(cx: &mut TestAppContext, win: &Win) -> Seen {
@@ -249,6 +262,7 @@ fn seen(cx: &mut TestAppContext, win: &Win) -> Seen {
     let filter = shows(cx, win, "tree-filter");
     let find = shows(cx, win, "find-strip");
     let peek = shows(cx, win, "peek");
+    let zen = shows(cx, win, "zen-page");
     let folder_asked = cx.did_prompt_for_paths();
     let copied = CLIPBOARD.with(|kept| {
         kept.borrow()
@@ -304,6 +318,7 @@ fn seen(cx: &mut TestAppContext, win: &Win) -> Seen {
             copied,
             find,
             peek,
+            zen,
         }
     })
 }

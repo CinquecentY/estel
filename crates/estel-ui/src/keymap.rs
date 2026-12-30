@@ -1,11 +1,11 @@
-//! The keys that use a modifier, once for Windows and Linux and once for
+//! The keys the program binds, once for Windows and Linux and once for
 //! macOS, and how a shortcut is shown: as caps outside menus, as plain text
 //! in menus, and as a spoken label. The keys a window binds and the keys it
 //! shows both come from here, so no system shows a key that is not bound.
 
 use gpui_kit::{App, Global, KeyBinding, SharedString};
 
-use crate::actions::{Find, PeekScroll};
+use crate::actions::{Find, PeekScroll, ToggleZenMode};
 use crate::peek::{PEEK_CONTEXT, PeekStep};
 use crate::prose::nav::Step;
 use crate::tree::{NAME_CONTEXT, StayInNameField};
@@ -38,6 +38,7 @@ pub enum Shortcut {
     CommandPalette,
     Find,
     ToggleLeftDock,
+    ZenMode,
 }
 
 /// One binding: its keys on Windows and Linux and on macOS, its key
@@ -65,7 +66,7 @@ macro_rules! entry {
     (@shown $shown:expr) => { Some($shown) };
 }
 
-/// Every binding with a modifier. On macOS `ctrl` becomes `cmd`, except
+/// Every binding with a modifier, and `F11`. On macOS `ctrl` becomes `cmd`, except
 /// that tab switching stays on `ctrl` (the system keeps Command-Tab) and the
 /// word keys use Option, as the system's text fields do.
 pub static KEYMAP: &[Entry] = &[
@@ -274,6 +275,15 @@ pub static KEYMAP: &[Entry] = &[
     ),
     entry!("ctrl-f", "cmd-f", WINDOW_CONTEXT, Find, Shortcut::Find),
     entry!(
+        "ctrl-k z",
+        "cmd-k z",
+        WINDOW_CONTEXT,
+        ToggleZenMode,
+        Shortcut::ZenMode
+    ),
+    // macOS keeps F11 for Show Desktop.
+    entry!("f11", "ctrl-cmd-f", WINDOW_CONTEXT, ToggleZenMode),
+    entry!(
         "ctrl-w",
         "cmd-w",
         WINDOW_CONTEXT,
@@ -366,7 +376,7 @@ const MODIFIERS: [(&str, Option<&str>, &str, &str, &str); 4] = [
 ];
 
 /// The cap and the spoken name of a key that is not a modifier: a letter,
-/// as its capital, a digit, the comma, Escape, or a page key.
+/// as its capital, a digit, the comma, Escape, a page key, or F11.
 fn key_name(key: &str, platform: Platform) -> Option<(SharedString, SharedString)> {
     match key {
         "escape" => Some((
@@ -380,6 +390,7 @@ fn key_name(key: &str, platform: Platform) -> Option<(SharedString, SharedString
         "," => Some((",".into(), "Comma".into())),
         "pageup" => Some(("PgUp".into(), "Page Up".into())),
         "pagedown" => Some(("PgDn".into(), "Page Down".into())),
+        "f11" => Some(("F11".into(), "F11".into())),
         _ if key.len() == 1 && key.bytes().all(|byte| (b'1'..=b'9').contains(&byte)) => {
             let digit = SharedString::from(key.to_owned());
             Some((digit.clone(), digit))

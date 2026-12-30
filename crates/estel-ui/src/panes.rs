@@ -28,6 +28,7 @@ use crate::peek::Peek;
 use crate::prose::look::ProseLook;
 use crate::prose::pin_menu::PageEvent;
 use crate::prose::view::ProseView;
+use crate::zen;
 use crate::{
     CloseTab, FocusFirstPane, FocusSecondPane, MainWindow, NextRecentTab, NextTab,
     PreviousRecentTab, PreviousTab, SplitPane,
@@ -280,6 +281,7 @@ impl MainWindow {
         self.shell.split = self.panes.workspace.panes().len() == 2;
         self.keep_find_with_tabs(cx);
         self.keep_peek_with_tabs(window, cx);
+        self.end_zen_if_no_page(cx);
     }
 
     /// What stands above the page of `pane`.
@@ -472,8 +474,14 @@ impl MainWindow {
         for (index, rect) in panes.iter().enumerate() {
             if let Some(view) = self.panes.shown(index).cloned() {
                 let page = page_rect(*rect, !self.shell.timeline_collapsed, self.bars(index));
+                let lifted = self.zen_lifts(index, cx);
+                let grown = lifted && self.zen_grown(cx);
+                let centring = lifted && self.centring();
+                let window_height = self.layout.status_bar.bottom();
+                let (page, above, below) = zen::room(page, window_height, grown, centring);
                 view.update(cx, |view, _| {
                     view.set_area(page.x, page.y, page.width, page.height);
+                    view.set_room(above, below);
                 });
             }
         }
@@ -550,33 +558,35 @@ impl MainWindow {
                 this.step_tabs(false, window, cx);
             }
         }))
-        .on_action(cx.listener(|this, _: &FocusFirstPane, window, cx| {
-            if !this.something_floats() {
+        .on_action(cx.listener(|this, action: &FocusFirstPane, window, cx| {
+            if !this.something_floats() && this.chrome_key_acts(action) {
                 this.focus_pane_number(0, window, cx);
             }
         }))
-        .on_action(cx.listener(|this, _: &FocusSecondPane, window, cx| {
-            if !this.something_floats() {
+        .on_action(cx.listener(|this, action: &FocusSecondPane, window, cx| {
+            if !this.something_floats() && this.chrome_key_acts(action) {
                 this.focus_pane_number(1, window, cx);
             }
         }))
-        .on_action(cx.listener(|this, _: &SplitPane, window, cx| {
-            if !this.something_floats() {
+        .on_action(cx.listener(|this, action: &SplitPane, window, cx| {
+            if !this.something_floats() && this.chrome_key_acts(action) {
                 this.split_pane(window, cx);
             }
         }))
-        .on_action(cx.listener(|this, _: &Find, window, cx| {
-            if !this.something_floats() {
+        .on_action(cx.listener(|this, action: &Find, window, cx| {
+            if !this.something_floats() && this.chrome_key_acts(action) {
                 this.open_find(window, cx);
             }
         }))
-        .on_action(cx.listener(|this, _: &RawMarkdownPeek, window, cx| {
-            if !this.something_floats() {
+        .on_action(cx.listener(|this, action: &RawMarkdownPeek, window, cx| {
+            if !this.something_floats() && this.chrome_key_acts(action) {
                 this.open_peek(window, cx);
             }
         }))
-        .on_action(cx.listener(|this, _: &ClosePeek, window, cx| {
-            this.close_peek(window, cx);
+        .on_action(cx.listener(|this, action: &ClosePeek, window, cx| {
+            if this.chrome_key_acts(action) {
+                this.close_peek(window, cx);
+            }
         }))
     }
 }

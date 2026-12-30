@@ -34,6 +34,8 @@ pub struct WindowSettings {
     pub(crate) scope: Scope,
     /// The Formatting toolbar choice every page of the window has.
     pub(crate) toolbar: Toolbar,
+    /// Typewriter centring in Zen Mode.
+    pub(crate) typewriter: bool,
 }
 
 impl WindowSettings {
@@ -176,12 +178,12 @@ impl MainWindow {
         if look != self.look {
             self.set_look(look, cx);
         }
-        if settings.formatting_toolbar != self.settings.toolbar {
+        if (settings.formatting_toolbar, settings.typewriter_centering)
+            != (self.settings.toolbar, self.settings.typewriter)
+        {
             self.settings.toolbar = settings.formatting_toolbar;
-            let pages: Vec<_> = self.panes.views().map(|(_, page)| page.clone()).collect();
-            for page in pages.into_iter().chain([self.prose.clone()]) {
-                self.give_toolbar(&page, cx);
-            }
+            self.settings.typewriter = settings.typewriter_centering;
+            self.give_pages_settings(cx);
         }
         if let Some(autosave) = self.autosave.clone() {
             let delay = Duration::from_secs_f64(settings.autosave_delay);
@@ -190,11 +192,28 @@ impl MainWindow {
         cx.notify();
     }
 
-    /// Gives `page` the window's Formatting toolbar choice.
+    /// Gives every page of the window its formatting tools and what Zen
+    /// Mode asks of it.
+    pub(crate) fn give_pages_settings(&self, cx: &mut App) {
+        let pages: Vec<_> = self.panes.views().map(|(_, page)| page.clone()).collect();
+        for page in pages.into_iter().chain([self.prose.clone()]) {
+            self.give_toolbar(&page, cx);
+        }
+    }
+
+    /// Gives `page` the window's Formatting toolbar choice, which is the
+    /// Bubble choice in Zen Mode, and whether Zen Mode and its typewriter
+    /// centring are on.
     pub(crate) fn give_toolbar(&self, page: &gpui_kit::Entity<ProseView>, cx: &mut App) {
-        let (mode, tooltips) = (self.settings.toolbar, self.tooltips.clone());
+        let mode = if self.zen_on() {
+            Toolbar::Bubble
+        } else {
+            self.settings.toolbar
+        };
+        let (zen, centre, tooltips) = (self.zen_on(), self.centring(), self.tooltips.clone());
         page.update(cx, |page, cx| {
             page.set_toolbar(mode, tooltips);
+            page.set_zen(zen, centre);
             cx.notify();
         });
     }

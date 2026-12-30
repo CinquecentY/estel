@@ -42,6 +42,8 @@ pub struct PageTools {
     /// for its close. A menu another one replaced is gone without a close.
     menu: Option<(WeakEntity<MenuView>, Subscription)>,
     tooltips: Option<Entity<TooltipOverlay>>,
+    /// Zen Mode is on for the window.
+    pub(super) zen: bool,
 }
 
 impl ProseView {
@@ -283,7 +285,7 @@ impl ProseView {
                     tooltip::dismiss(layer, cx);
                 }
             })
-            .on_click(cx.listener(move |this, _, _, cx| this.run_command(command, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.run_command_by_pointer(command, cx)))
             .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
                 this.tools.tip = *hovered;
                 let Some(layer) = &layer else { return };

@@ -59,6 +59,11 @@ pub enum When {
     Selection,
     /// The active page's caret is in a block of another style.
     NotStyle(Style),
+    /// As the inner condition, and Zen Mode is off: the command needs a
+    /// part of the window that Zen Mode hides.
+    NotZen(&'static When),
+    /// Zen Mode is on, or the active pane shows a page to write in.
+    ZenMode,
 }
 
 /// What the window is like when the palette opens.
@@ -85,6 +90,7 @@ pub struct Situation {
     pub selection: bool,
     /// The style of the caret's block on the active page.
     pub style: Option<Style>,
+    pub zen: bool,
 }
 
 impl When {
@@ -119,6 +125,8 @@ pub fn can_act(when: When, situation: &Situation) -> bool {
         When::Redo => situation.page && situation.redo,
         When::Selection => situation.page && situation.selection,
         When::NotStyle(style) => situation.page && situation.style != Some(style),
+        When::NotZen(inner) => !situation.zen && can_act(*inner, situation),
+        When::ZenMode => situation.zen || situation.page,
     }
 }
 
@@ -192,7 +200,7 @@ pub static COMMANDS: &[Command] = &[
         window,
         cx | main.make_from_palette(Kind::Arc, window, cx)
     ),
-    command!("toggle-left-dock", shown::TOGGLE_LEFT_DOCK, When::Project, action ToggleLeftDock),
+    command!("toggle-left-dock", shown::TOGGLE_LEFT_DOCK, When::NotZen(&When::Project), action ToggleLeftDock),
     command!("filter-manuscript", shown::FILTER_MANUSCRIPT_COMMAND, When::Scenes, window MainWindow::filter_from_palette),
     command!("close-tab", shown::CLOSE_TAB, When::Tab, action CloseTab),
     command!(
@@ -246,11 +254,11 @@ pub static COMMANDS: &[Command] = &[
             main.move_to_other_pane(pane, index, window, cx);
         })
     ),
-    command!("split-pane", shown::SPLIT_PANE, When::Splittable, action SplitPane),
+    command!("split-pane", shown::SPLIT_PANE, When::NotZen(&When::Splittable), action SplitPane),
     command!("next-tab", shown::NEXT_TAB, When::OtherTabs, action NextTab),
     command!("previous-tab", shown::PREVIOUS_TAB, When::OtherTabs, action PreviousTab),
-    command!("focus-first-pane", shown::FOCUS_FIRST_PANE, When::FocusPane(0), action FocusFirstPane),
-    command!("focus-second-pane", shown::FOCUS_SECOND_PANE, When::FocusPane(1), action FocusSecondPane),
+    command!("focus-first-pane", shown::FOCUS_FIRST_PANE, When::NotZen(&When::FocusPane(0)), action FocusFirstPane),
+    command!("focus-second-pane", shown::FOCUS_SECOND_PANE, When::NotZen(&When::FocusPane(1)), action FocusSecondPane),
     command!("bold", shown::BOLD, When::Page, action ToggleBold),
     command!("italic", shown::ITALIC, When::Page, action ToggleItalic),
     command!("strikethrough", shown::STRIKETHROUGH, When::Page, action ToggleStrike),
@@ -270,9 +278,10 @@ pub static COMMANDS: &[Command] = &[
     command!("paste-as-plain-text", shown::PASTE_AS_PLAIN_TEXT, When::Page, action PasteAsPlainText),
     command!("select-all", shown::SELECT_ALL, When::Page, action SelectAll),
     command!("toggle-marker-notes", shown::TOGGLE_MARKER_NOTES, When::Page, action ToggleMarkerNotes),
-    command!("find", shown::FIND, When::Shown, action Find),
-    command!("raw-markdown-peek", shown::RAW_MARKDOWN_PEEK, When::Page, action RawMarkdownPeek),
-    command!("close-peek", shown::CLOSE_PEEK, When::Peek, action ClosePeek),
+    command!("find", shown::FIND, When::NotZen(&When::Shown), action Find),
+    command!("raw-markdown-peek", shown::RAW_MARKDOWN_PEEK, When::NotZen(&When::Page), action RawMarkdownPeek),
+    command!("close-peek", shown::CLOSE_PEEK, When::NotZen(&When::Peek), action ClosePeek),
+    command!("zen-mode", shown::ZEN_MODE, When::ZenMode, action ToggleZenMode),
 ];
 
 /// The program's actions that are no command, each with its reason.
@@ -352,4 +361,11 @@ pub fn is_not_command(name: &str) -> bool {
 /// The command with `id`.
 pub fn command(id: &str) -> Option<&'static Command> {
     COMMANDS.iter().find(|command| command.id == id)
+}
+
+/// The command that sends `action`, if one does.
+pub fn command_of(action: &dyn Action) -> Option<&'static Command> {
+    COMMANDS
+        .iter()
+        .find(|command| command.action().is_some_and(|sent| sent.partial_eq(action)))
 }

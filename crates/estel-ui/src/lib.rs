@@ -41,6 +41,7 @@ pub mod theme;
 pub mod title_bar;
 pub mod tree;
 pub mod window_settings;
+mod zen;
 
 use std::borrow::Cow;
 use std::path::PathBuf;
@@ -193,6 +194,7 @@ pub struct MainWindow {
     /// Every key the window takes, also those a shortcut uses up: the
     /// focus ring of the launcher and the empty page follows the keyboard.
     _keys: gpui_kit::Subscription,
+    zen: zen::ZenState,
 }
 
 impl MainWindow {
@@ -232,6 +234,7 @@ impl MainWindow {
     pub(crate) fn close_project(&mut self, cx: &mut Context<Self>) {
         self.write_tabs(cx);
         self.save_place();
+        self.zen = zen::ZenState::default();
         self.session.update(cx, |session, _| session.release());
     }
 
@@ -246,6 +249,7 @@ impl MainWindow {
         self.save_changes(cx);
         self.write_tabs(cx);
         self.save_place();
+        self.zen = zen::ZenState::default();
         self.session.update(cx, |session, _| session.release());
     }
 
@@ -530,18 +534,18 @@ impl Render for MainWindow {
                     this.open_project_folder(window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &ToggleLeftDock, window, cx| {
-                if !this.something_floats() {
+            .on_action(cx.listener(|this, action: &ToggleLeftDock, window, cx| {
+                if !this.something_floats() && this.chrome_key_acts(action) {
                     this.toggle_left_dock(window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &FocusNextRegion, window, cx| {
-                if !this.something_floats() {
+                if !this.something_floats() && !this.zen_on() {
                     this.cycle_focus(false, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &FocusPreviousRegion, window, cx| {
-                if !this.something_floats() {
+                if !this.something_floats() && !this.zen_on() {
                     this.cycle_focus(true, window, cx);
                 }
             }))
@@ -575,8 +579,8 @@ impl Render for MainWindow {
             .flex()
             .flex_col()
             .font_family(UI_FONT)
-            .bg(background)
-            .child(self.title_bar.clone());
+            .bg(background);
+        let mut chrome = vec![self.title_bar.clone().into_any_element()];
         if has_project {
             let layout = self.layout.clone();
             let mut panes = Vec::new();
@@ -598,20 +602,19 @@ impl Render for MainWindow {
                 .left_0()
                 .size_full()
                 .children(panes);
-            root = root
-                .child(self.rail(layout.rail, window, cx))
-                .child(content);
+            chrome.push(self.rail(layout.rail, window, cx));
+            chrome.push(content.into_any_element());
             if let Some(dock) = layout.left_dock {
-                root = root
-                    .child(self.left_dock(dock, window, cx))
-                    .child(self.dock_edge(dock, cx));
+                chrome.push(self.left_dock(dock, window, cx));
+                chrome.push(self.dock_edge(dock, cx));
             }
-            root = root.child(self.status_bar(cx));
+            chrome.push(self.status_bar(cx));
+            root = self.zen_layers(root, chrome, window, cx);
             root = root.child(self.tooltips.clone());
         } else {
-            root = root.child(self.launcher(window, cx));
+            root = root.children(chrome).child(self.launcher(window, cx));
         }
-        root = self.with_pane_keys(root, cx);
+        root = self.with_zen_keys(self.with_pane_keys(root, cx), cx);
         root = self.with_palette_keys(self.with_settings_keys(root, cx), cx);
         root = self.with_overlays(root, window, cx);
         root = root.children(self.chronology_panel(window, cx));
@@ -783,6 +786,7 @@ fn open_window_of(
                         this.close_menu(cx);
                     }),
                     _keys: keyboard_ring_follows_keys(window, cx),
+                    zen: Default::default(),
                 };
                 main.track_place(window);
                 main.watch_page(window, cx);

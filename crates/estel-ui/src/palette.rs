@@ -549,6 +549,7 @@ impl MainWindow {
             shown: tab.is_some(),
             peek: tab.is_some() && self.peek_shows(pane),
             focus_pane,
+            zen: self.zen_on(),
             ..Situation::default()
         };
         if let Some(page) = self.panes.shown(pane).filter(|_| tab.is_some()) {

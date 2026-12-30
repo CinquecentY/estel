@@ -663,7 +663,7 @@ impl MainWindow {
                     shortcut: None,
                     hint: Some(block.hint),
                     action: std::rc::Rc::new(move |_: &mut Window, cx: &mut App| {
-                        page.update(cx, |page, cx| page.run_command(command, cx));
+                        page.update(cx, |page, cx| page.run_command_by_pointer(command, cx));
                     }),
                     muted: false,
                 })

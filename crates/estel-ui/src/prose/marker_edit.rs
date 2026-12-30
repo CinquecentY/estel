@@ -678,7 +678,7 @@ impl ProseView {
         let step = escape_step(
             editing.is_some(),
             self.tools.shown,
-            self.find_open(),
+            self.find_open() && !self.tools.zen,
             selection,
         );
         let Some((editing, range)) = editing else {

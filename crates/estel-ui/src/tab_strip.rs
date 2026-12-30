@@ -139,11 +139,13 @@ impl MainWindow {
                 let area =
                     crate::panes::page_rect(rect, !self.shell.timeline_collapsed, self.bars(pane));
                 let edge = self.page_edge(pane, area, &view, cx);
+                // In Zen Mode the page is drawn apart from the chrome.
+                let view = (!self.zen_lifts(pane, cx)).then_some(view);
                 div()
                     .relative()
                     .size_full()
                     .flex()
-                    .child(div().flex_1().min_w_0().h_full().child(view))
+                    .child(div().flex_1().min_w_0().h_full().children(view))
                     .child(edge)
                     .into_any_element()
             }
@@ -661,7 +663,8 @@ impl MainWindow {
                 .is_some_and(|open| open.view.downgrade() == *menu)
     }
 
-    /// The Editor menu under `···`: Raw Markdown Peek.
+    /// The Editor menu under `···`: Raw Markdown Peek, then Zen Mode
+    /// unless Peek shows.
     fn open_editor_menu(
         &mut self,
         pane: usize,
@@ -672,18 +675,31 @@ impl MainWindow {
         self.panes.workspace.focus_pane(pane);
         let rect = self.layout.panes.get(pane).copied().unwrap_or_default();
         let this = cx.entity().downgrade();
-        let menu = MenuSpec {
-            name: shown::EDITOR_MENU.into(),
-            entries: vec![MenuEntry::Item(MenuItem {
-                icon: Some("code"),
-                label: shown::RAW_MARKDOWN_PEEK.into(),
-                shortcut: None,
+        let mut entries = vec![MenuEntry::Item(MenuItem {
+            icon: Some("code"),
+            label: shown::RAW_MARKDOWN_PEEK.into(),
+            shortcut: None,
+            hint: None,
+            action: crate::kit::menu::after_close(this.clone(), |main, window, cx| {
+                main.open_peek(window, cx)
+            }),
+            muted: false,
+        })];
+        if !self.peek_shows(pane) {
+            entries.push(MenuEntry::Item(MenuItem {
+                icon: Some("arrows-out"),
+                label: shown::ZEN_MODE.into(),
+                shortcut: Some(Shortcut::ZenMode),
                 hint: None,
                 action: crate::kit::menu::after_close(this, |main, window, cx| {
-                    main.open_peek(window, cx)
+                    main.toggle_zen(window, cx)
                 }),
                 muted: false,
-            })],
+            }));
+        }
+        let menu = MenuSpec {
+            name: shown::EDITOR_MENU.into(),
+            entries,
             width: EDITOR_MENU_WIDTH,
             icon: crate::kit::menu::ICON,
         };
