@@ -377,8 +377,9 @@ impl MainWindow {
                         .update(cx, |toast, cx| toast.show(content, window, cx));
                 }
                 self.tree.model.set_focus(None);
+                // The keys go where Esc on the name sends them: the page.
                 if refocus {
-                    window.focus(&self.dock_focus, cx);
+                    self.focus_page(window, cx);
                 }
             }
         }
