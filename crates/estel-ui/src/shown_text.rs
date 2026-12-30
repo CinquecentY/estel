@@ -224,6 +224,9 @@ pub const UNIT_CH: &str = "ch";
 pub const UNIT_S: &str = "s";
 pub const SMART_TYPOGRAPHY: &str = "Smart typography";
 pub const SMART_TYPOGRAPHY_NOTE: &str = "Curly quotes, dashes and ellipses as you type.";
+pub const TYPEWRITER_CENTRING: &str = "Typewriter centring in Zen Mode";
+pub const TYPEWRITER_CENTRING_NOTE: &str =
+    "Keeps the line you are typing near the middle of the screen.";
 pub const AUTOSAVE: &str = "Autosave after a pause";
 pub const FORMATTING_TOOLBAR: &str = "Formatting toolbar";
 pub const FORMATTING_TOOLBAR_NOTE: &str = "Bubble shows on selected text, with + on empty lines.";
@@ -315,6 +318,11 @@ pub const CANNOT_SHOW_MARKDOWN: &str = "This scene can’t be shown as Markdown.
 pub const RAW_MARKDOWN_PEEK: &str = "Raw Markdown Peek";
 pub const MORE: &str = "More";
 pub const EDITOR_MENU: &str = "Editor menu";
+
+/// Zen Mode: its name in the menu and the palette, and the hint on entering
+/// round the keys that leave it: "Zen Mode · Ctrl K › Z to leave".
+pub const ZEN_MODE: &str = "Zen Mode";
+pub const TO_LEAVE: &str = "to leave";
 
 /// Every constant above.
 #[cfg(test)]
@@ -471,6 +479,8 @@ const ALL: &[&str] = &[
     UNIT_S,
     SMART_TYPOGRAPHY,
     SMART_TYPOGRAPHY_NOTE,
+    TYPEWRITER_CENTRING,
+    TYPEWRITER_CENTRING_NOTE,
     AUTOSAVE,
     FORMATTING_TOOLBAR,
     FORMATTING_TOOLBAR_NOTE,
@@ -543,6 +553,8 @@ const ALL: &[&str] = &[
     RAW_MARKDOWN_PEEK,
     MORE,
     EDITOR_MENU,
+    ZEN_MODE,
+    TO_LEAVE,
 ];
 
 /// The empty pane's hint, with `keys` written as the keymap shows the key

@@ -143,7 +143,7 @@ mod tests {
         };
         // Every shown key: global only, the story's own, reset, damaged
         // story, Launcher.
-        let own: [(Key, Value); 9] = [
+        let own: [(Key, Value); 10] = [
             (Key::Theme, sepia.clone()),
             (Key::ProseFont, Value::Font("Inter".into())),
             (Key::FontSize, Value::Number(20.0)),
@@ -158,6 +158,7 @@ mod tests {
                 Value::Toolbar(estel_io::settings::Toolbar::Bubble),
             ),
             (Key::SmartTypography, Value::Flag(false)),
+            (Key::TypewriterCentering, Value::Flag(true)),
             (Key::AutosaveDelay, Value::Number(5.0)),
         ];
         assert_eq!(own.clone().map(|(k, _)| k), Key::SHOWN);

@@ -122,6 +122,7 @@ pub fn stop_id(stop: Stop) -> SharedString {
         Stop::Paragraph(style) => format!("settings-paragraph-{}", style.slug()).into(),
         Stop::Toolbar(toolbar) => format!("settings-toolbar-{}", toolbar.slug()).into(),
         Stop::Smart => "settings-smart".into(),
+        Stop::Typewriter => "settings-typewriter".into(),
         Stop::Dot(key) => format!("settings-dot-{}", key.name()).into(),
     }
 }
@@ -806,6 +807,7 @@ mod tests {
             Stop::Scope(Scope::Story),
             Stop::Font,
             Stop::Smart,
+            Stop::Typewriter,
         ];
         stops.extend(Category::ALL.map(Stop::Category));
         stops.extend(ThemeKey::ALL.map(Stop::Theme));

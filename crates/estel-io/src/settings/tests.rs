@@ -105,7 +105,7 @@ fn a_known_key_of_the_wrong_kind_makes_the_whole_map_unreadable_and_nothing_else
         ),
         (
             r#"{"formatting_toolbar": "off", "typewriter_centering": true}"#,
-            1,
+            2,
         ),
         (r#"{"formatting_toolbar": false}"#, 1),
     ];

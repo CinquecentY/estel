@@ -1,5 +1,5 @@
-//! Editor & Safety: the Formatting toolbar, Smart typography and the pause
-//! before an autosave.
+//! Editor & Safety: the Formatting toolbar, Smart typography, typewriter
+//! centring in Zen Mode and the pause before an autosave.
 
 use estel_io::settings::{Key, Toolbar, Value};
 use gpui_kit::{
@@ -62,36 +62,26 @@ impl MainWindow {
             .children(toolbar)
             .test_support()
             .into_any_element();
-        let on = shown_now.values.smart_typography;
-        let mut switch = self
-            .settings_control(Stop::Smart, SWITCH_HEIGHT / 2.0, ink, window)
-            .role(Role::Switch)
-            .aria_label(shown::SMART_TYPOGRAPHY)
-            .aria_toggled(on.into())
-            .w(px(SWITCH_WIDTH))
-            .h(px(SWITCH_HEIGHT))
-            .rounded(px(SWITCH_HEIGHT / 2.0))
-            .bg(switch_inks(on, &ink.0).0)
-            .child(
-                div()
-                    .absolute()
-                    .top(px(2.0))
-                    .left(px(if on { SWITCH_WIDTH - KNOB - 2.0 } else { 2.0 }))
-                    .w(px(KNOB))
-                    .h(px(KNOB))
-                    .rounded(px(KNOB / 2.0))
-                    .bg(switch_inks(on, &ink.0).1),
-            );
-        if editable {
-            switch = switch
-                .cursor_pointer()
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.set_from_form(Key::SmartTypography, Value::Flag(!on), window, cx);
-                }));
-        } else {
-            switch = switch.opacity(DISABLED);
-        }
+        let smart = self.switch(
+            Stop::Smart,
+            Key::SmartTypography,
+            shown::SMART_TYPOGRAPHY,
+            shown_now.values.smart_typography,
+            editable,
+            ink,
+            window,
+            cx,
+        );
+        let typewriter = self.switch(
+            Stop::Typewriter,
+            Key::TypewriterCentering,
+            shown::TYPEWRITER_CENTRING,
+            shown_now.values.typewriter_centering,
+            editable,
+            ink,
+            window,
+            cx,
+        );
         let autosave = self.number_field(
             Key::AutosaveDelay,
             AUTOSAVE_FIELD,
@@ -163,7 +153,14 @@ impl MainWindow {
                 shown::SMART_TYPOGRAPHY,
                 Some(shown::SMART_TYPOGRAPHY_NOTE),
                 Key::SmartTypography,
-                switch.test_support().into_any_element(),
+                smart,
+            ))
+            .child(row(
+                self,
+                shown::TYPEWRITER_CENTRING,
+                Some(shown::TYPEWRITER_CENTRING_NOTE),
+                Key::TypewriterCentering,
+                typewriter,
             ))
             .child(row(
                 self,
@@ -173,6 +170,52 @@ impl MainWindow {
                 autosave,
             ))
             .into_any_element()
+    }
+
+    /// A switch that turns `key` on or off.
+    #[allow(clippy::too_many_arguments)]
+    fn switch(
+        &self,
+        stop: Stop,
+        key: Key,
+        label: &'static str,
+        on: bool,
+        editable: bool,
+        ink: Ink,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (track, knob) = switch_inks(on, &ink.0);
+        let switch = self
+            .settings_control(stop, SWITCH_HEIGHT / 2.0, ink, window)
+            .role(Role::Switch)
+            .aria_label(label)
+            .aria_toggled(on.into())
+            .w(px(SWITCH_WIDTH))
+            .h(px(SWITCH_HEIGHT))
+            .rounded(px(SWITCH_HEIGHT / 2.0))
+            .bg(track)
+            .child(
+                div()
+                    .absolute()
+                    .top(px(2.0))
+                    .left(px(if on { SWITCH_WIDTH - KNOB - 2.0 } else { 2.0 }))
+                    .w(px(KNOB))
+                    .h(px(KNOB))
+                    .rounded(px(KNOB / 2.0))
+                    .bg(knob),
+            );
+        let switch = if editable {
+            switch
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.set_from_form(key, Value::Flag(!on), window, cx);
+                }))
+        } else {
+            switch.opacity(DISABLED)
+        };
+        switch.test_support().into_any_element()
     }
 }
 

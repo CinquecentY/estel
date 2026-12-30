@@ -886,6 +886,8 @@ mod presses;
 
 mod drafts;
 
+mod typewriter;
+
 /// The keyboard ring of a category row stays clear of the row next to it,
 /// so a focused row's ring never lies on the chosen row's fill.
 #[gpui_kit::test]

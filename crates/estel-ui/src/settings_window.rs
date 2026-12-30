@@ -54,6 +54,7 @@ pub enum Stop {
     Paragraph(ParagraphKey),
     Toolbar(Toolbar),
     Smart,
+    Typewriter,
     /// The dot of a field the story changes.
     Dot(Key),
 }
@@ -291,6 +292,7 @@ impl MainWindow {
             stops.push((Stop::Toolbar(toolbar), stop(cx)));
         }
         stops.push((Stop::Smart, stop(cx)));
+        stops.push((Stop::Typewriter, stop(cx)));
         for key in Key::SHOWN {
             stops.push((Stop::Dot(key), stop(cx)));
         }
@@ -471,6 +473,7 @@ impl MainWindow {
                 .stop(Stop::Toolbar(values.formatting_toolbar))
                 .cloned(),
             Key::SmartTypography => panel.stop(Stop::Smart).cloned(),
+            Key::TypewriterCentering => panel.stop(Stop::Typewriter).cloned(),
             _ => panel.field(key).map(|field| field.focus_handle(cx)),
         };
         if let Some(focus) = focus {
@@ -667,6 +670,12 @@ impl MainWindow {
             Stop::Smart => self.set_from_form(
                 Key::SmartTypography,
                 Value::Flag(!values.smart_typography),
+                window,
+                cx,
+            ),
+            Stop::Typewriter => self.set_from_form(
+                Key::TypewriterCentering,
+                Value::Flag(!values.typewriter_centering),
                 window,
                 cx,
             ),
