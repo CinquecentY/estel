@@ -100,7 +100,6 @@ impl TitleBar {
         }
     }
 
-    /// Shows `title` as the story's title, or none.
     /// Gives the bar its Quick Open icon. It shows while the bar shows a
     /// story's title, so never on the Launcher.
     pub fn set_quick_open(&mut self, icon: QuickOpenIcon) {
@@ -115,6 +114,7 @@ impl TitleBar {
         }
     }
 
+    /// Whether the icon shows pressed.
     pub fn quick_open_shown(&self) -> bool {
         self.quick_open_shown
     }
@@ -206,6 +206,7 @@ impl TitleBar {
         Some([button, hairline])
     }
 
+    /// Shows `title` as the story's title, or none.
     pub fn set_title(&mut self, title: Option<SharedString>, cx: &mut Context<Self>) {
         self.title = title;
         cx.notify();
