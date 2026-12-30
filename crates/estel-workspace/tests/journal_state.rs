@@ -334,6 +334,22 @@ async fn the_journal_holds_unsaved_text_only_when_it_holds_every_scene(cx: &mut 
 }
 
 #[gpui_kit::test]
+async fn a_journal_that_stopped_after_taking_the_text_holds_it_no_more(cx: &mut TestAppContext) {
+    let (_dir, session) = project(&[ONE]);
+    let doc = session.store().ids()[0];
+    let session = cx.new(|_| session);
+    type_at_end(&session, doc, " kept", cx);
+    settle(&session, cx);
+    assert!(holds_unsaved(&session, cx), "the text was written");
+    session.update(cx, |s, _| {
+        s.halt_writer();
+        s.wait_for_writes();
+    });
+    // What it wrote is still on disk, but it takes no newer text now.
+    assert!(!holds_unsaved(&session, cx));
+}
+
+#[gpui_kit::test]
 async fn a_second_save_during_a_slow_write_of_the_same_text_is_not_sent(cx: &mut TestAppContext) {
     let (dir, session) = project(&[ONE]);
     let doc = session.store().ids()[0];
