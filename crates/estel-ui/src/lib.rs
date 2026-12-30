@@ -615,7 +615,8 @@ impl Render for MainWindow {
         root = self.with_palette_keys(self.with_settings_keys(root, cx), cx);
         root = self.with_overlays(root, window, cx);
         root = root.children(self.chronology_panel(window, cx));
-        root = root.children(frame_counter(self, cx));
+        #[cfg(feature = "driver")]
+        let root = root.child(probe::frame_counter(self, cx));
         let framed = kit::chrome::with_resize_bands(root, window);
         // The times of the driver's probe end with the paint of its node,
         // which comes after everything else.
@@ -623,34 +624,6 @@ impl Render for MainWindow {
         let framed = div().size_full().child(framed).child(probe::node());
         framed
     }
-}
-
-/// A node only the driver reads: how many frames the window has drawn and
-/// how often the caret has blinked, as "frames N; blinks M".
-#[cfg(feature = "driver")]
-fn frame_counter(main: &MainWindow, cx: &App) -> Option<gpui_kit::AnyElement> {
-    use gpui_kit::{StatefulInteractiveElement, TestSupportExt};
-    let blinks: u64 = main
-        .panes
-        .views()
-        .map(|(_, page)| page.read(cx).blink_flips())
-        .sum();
-    Some(
-        div()
-            .id("frame-counter")
-            .role(gpui_kit::Role::Label)
-            .aria_label("frames")
-            .aria_value(format!("frames {}; blinks {blinks}", main.frames))
-            .absolute()
-            .size_0()
-            .test_support()
-            .into_any_element(),
-    )
-}
-
-#[cfg(not(feature = "driver"))]
-fn frame_counter(_: &MainWindow, _: &App) -> Option<gpui_kit::AnyElement> {
-    None
 }
 
 /// Opens the main window in `theme` and the Web-Serial Block paragraph style,

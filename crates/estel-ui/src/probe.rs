@@ -176,6 +176,25 @@ pub fn node() -> AnyElement {
         .into_any_element()
 }
 
+/// A node only the driver reads: how many frames the window has drawn and
+/// how often the caret has blinked, as "frames N; blinks M".
+pub(crate) fn frame_counter(main: &crate::MainWindow, cx: &gpui_kit::App) -> AnyElement {
+    let blinks: u64 = main
+        .panes
+        .views()
+        .map(|(_, page)| page.read(cx).blink_flips())
+        .sum();
+    div()
+        .id("frame-counter")
+        .role(gpui_kit::Role::Label)
+        .aria_label("frames")
+        .aria_value(format!("frames {}; blinks {blinks}", main.frames))
+        .absolute()
+        .size_0()
+        .test_support()
+        .into_any_element()
+}
+
 #[cfg(test)]
 mod tests {
     use gpui_kit::Keystroke;
