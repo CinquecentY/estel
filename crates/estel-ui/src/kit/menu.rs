@@ -66,6 +66,21 @@ pub const FADE_OUT: Duration = Duration::from_millis(80);
 /// What a chosen row does.
 pub type MenuAction = Rc<dyn Fn(&mut Window, &mut App)>;
 
+/// A row that acts on `view` once its menu has closed: while the row is
+/// chosen the window is still busy with the close.
+pub fn after_close<V: 'static>(
+    view: gpui_kit::WeakEntity<V>,
+    act: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+) -> MenuAction {
+    let act = Rc::new(act);
+    Rc::new(move |window, cx| {
+        let (view, act) = (view.clone(), act.clone());
+        window.defer(cx, move |window, cx| {
+            let _ = view.update(cx, |view, cx| act(view, window, cx));
+        });
+    })
+}
+
 /// One row: icon, label, shortcut or hint, and what it does.
 #[derive(Clone)]
 pub struct MenuItem {

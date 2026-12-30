@@ -9,8 +9,6 @@
 //! in its page; after Enter on a new container the tree has the focus on its
 //! row.
 
-use std::rc::Rc;
-
 use estel_io::creation::{Kind, Origin};
 use estel_workspace::Preview;
 use estel_workspace::outline::{Item, Scope};
@@ -163,17 +161,10 @@ impl MainWindow {
             if !possible && matches!(origin, Origin::Row(_)) {
                 continue;
             }
-            let (this, origin) = (this.clone(), origin.clone());
-            let action = Rc::new(move |window: &mut Window, cx: &mut App| {
-                // The window is busy with the menu's close; the item acts
-                // right after.
-                let (this, origin) = (this.clone(), origin.clone());
-                window.defer(cx, move |window, cx| {
-                    let _ = this.update(cx, |main, cx| {
-                        main.start_naming(kind, origin, window, cx);
-                    });
-                });
-            }) as crate::kit::menu::MenuAction;
+            let origin_now = origin.clone();
+            let action = crate::kit::menu::after_close(this.clone(), move |main, window, cx| {
+                main.start_naming(kind, origin_now.clone(), window, cx);
+            });
             entries.push(MenuEntry::Item(MenuItem {
                 icon: Some(icon),
                 label: label.into(),

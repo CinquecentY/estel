@@ -6,8 +6,6 @@
 //! brought into view). At its right stands `Split Pane`; the tabs run up
 //! to it.
 
-use std::rc::Rc;
-
 use estel_assets::icons::{self, Weight};
 use estel_workspace::outline::Scope;
 use estel_workspace::shell::Rect;
@@ -54,8 +52,9 @@ struct StripIcon<'a> {
     icon: &'static str,
     name: &'static str,
     focus: &'a gpui_kit::FocusHandle,
-    /// Its menu is open: it shows pressed.
-    open: bool,
+    /// Whether its menu is open, for a button that opens one: it shows
+    /// pressed. `None` for a button that opens nothing.
+    open: Option<bool>,
     pane: usize,
     /// From the pane's right edge to the button's left edge.
     from_right: f32,
@@ -525,7 +524,7 @@ impl MainWindow {
                 icon: "columns",
                 name: shown::SPLIT_PANE,
                 focus: &self.panes.split_focus[pane],
-                open: false,
+                open: None,
                 pane,
                 from_right,
             },
@@ -558,7 +557,7 @@ impl MainWindow {
                 icon: "dots-three",
                 name: shown::MORE,
                 focus: &self.panes.more_focus[pane],
-                open,
+                open: Some(open),
                 pane,
                 from_right: BUTTONS_RIGHT + BUTTON,
             },
@@ -580,6 +579,7 @@ impl MainWindow {
         let theme = cx.global::<ActiveTheme>().0;
         let colour = |token| theme.color(token).rgba();
         let focused = button.focus.is_focused(window);
+        let open = button.open == Some(true);
         let rect = self
             .layout
             .panes
@@ -601,7 +601,7 @@ impl MainWindow {
             .id(button.id)
             .role(Role::Button)
             .aria_label(name)
-            .aria_expanded(button.open)
+            .when_some(button.open, |el, open| el.aria_expanded(open))
             .track_focus(button.focus)
             .relative()
             .flex()
@@ -610,8 +610,8 @@ impl MainWindow {
             .justify_center()
             .size(px(BUTTON))
             .rounded(px(BUTTON_RADIUS))
-            .when(button.open, |el| el.bg(colour(Token::BgActive)))
-            .when(!button.open, |el| {
+            .when(open, |el| el.bg(colour(Token::BgActive)))
+            .when(!open, |el| {
                 el.hover(|style| style.bg(colour(Token::BgHover)))
                     .active(|style| style.bg(colour(Token::BgActive)))
             })
@@ -679,13 +679,8 @@ impl MainWindow {
                 label: shown::RAW_MARKDOWN_PEEK.into(),
                 shortcut: None,
                 hint: None,
-                action: Rc::new(move |window: &mut Window, cx: &mut App| {
-                    // The window is busy with the menu's close; the row acts
-                    // right after.
-                    let this = this.clone();
-                    window.defer(cx, move |window, cx| {
-                        let _ = this.update(cx, |main, cx| main.open_peek(window, cx));
-                    });
+                action: crate::kit::menu::after_close(this, |main, window, cx| {
+                    main.open_peek(window, cx)
                 }),
                 muted: false,
             })],
@@ -819,19 +814,11 @@ impl MainWindow {
         // since the menu opened.
         let act =
             |run: fn(&mut MainWindow, usize, usize, &mut Window, &mut Context<MainWindow>)| {
-                let this = this.clone();
-                Rc::new(move |window: &mut Window, cx: &mut App| {
-                    // The window is busy with the menu's close; the row acts
-                    // right after.
-                    let this = this.clone();
-                    window.defer(cx, move |window, cx| {
-                        let _ = this.update(cx, |main, cx| {
-                            if let Some((pane, index)) = main.panes.workspace.find(id) {
-                                run(main, pane, index, window, cx);
-                            }
-                        });
-                    });
-                }) as crate::kit::menu::MenuAction
+                crate::kit::menu::after_close(this.clone(), move |main, window, cx| {
+                    if let Some((pane, index)) = main.panes.workspace.find(id) {
+                        run(main, pane, index, window, cx);
+                    }
+                })
             };
         let item = |label: &'static str, icon, shortcut: Option<Shortcut>, muted, action| {
             MenuEntry::Item(MenuItem {
