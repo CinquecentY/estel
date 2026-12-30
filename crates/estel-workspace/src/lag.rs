@@ -71,11 +71,13 @@ mod tests {
     fn recovery_is_off_only_past_five_seconds_behind_or_when_unwritable() {
         let start = Instant::now();
         let at = |gap: Duration| start + gap;
-        let just_over = BEHIND_LIMIT + Duration::from_nanos(1);
+        // Written out, so that the limit itself is held to five seconds.
+        let five = Duration::from_secs(5);
+        let just_over = five + Duration::from_nanos(1);
         assert!(!recovery_off(false, None, at(Duration::from_secs(60))));
         assert!(!recovery_off(false, Some(start), start));
         assert!(
-            !recovery_off(false, Some(start), at(BEHIND_LIMIT)),
+            !recovery_off(false, Some(start), at(five)),
             "exactly five seconds"
         );
         assert!(recovery_off(false, Some(start), at(just_over)), "just over");
