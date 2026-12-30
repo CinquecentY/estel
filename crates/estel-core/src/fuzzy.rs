@@ -73,7 +73,7 @@ impl Fuzzy {
             });
         }
         // A stable sort: equal scores stay in the order of the names.
-        hits.sort_by(|a, b| b.score.cmp(&a.score));
+        hits.sort_by_key(|hit| std::cmp::Reverse(hit.score));
         hits
     }
 }
@@ -144,7 +144,8 @@ mod tests {
     #[test]
     fn the_matched_letters_are_joined_byte_ranges() {
         let hits = Fuzzy::new().rank("kael", ["Kaelen"]);
-        assert_eq!(hits[0].letters, [0..4]);
+        assert_eq!(hits[0].letters.len(), 1);
+        assert_eq!(hits[0].letters[0], 0..4);
     }
 
     #[test]
