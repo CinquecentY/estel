@@ -603,3 +603,37 @@ fn no_save_is_made_while_a_composition_is_open_and_one_follows_its_end() {
         saved(&page, "a.md")
     );
 }
+
+#[test]
+fn a_composition_in_one_view_moves_the_other_views_caret_by_where_it_starts() {
+    use estel_ui::prose::place::Selection;
+    let mut page = open(&[("a.md".into(), "la la.\n".into())]);
+    activate(&mut page);
+    let other = super::edit::second_view(&mut page);
+    // The other caret inside the second “la”: “la l|a.”.
+    let inside = super::edit::place_in(&page, 0, 0, 4);
+    other.update(&mut page.cx, |view, _| {
+        view.set_selection(Some(Selection::caret(inside)))
+    });
+    // This view composes “la ” after the first “la ”: the text repeats.
+    let after_first = super::edit::place_in(&page, 0, 0, 3);
+    let prose = page
+        .view
+        .read_with(&page.cx, |window, _| window.prose().clone());
+    prose.update(&mut page.cx, |view, _| {
+        view.set_selection(Some(Selection::caret(after_first)))
+    });
+    let other_byte =
+        |page: &Page| other.read_with(&page.cx, |view, _| view.selection().unwrap().head.byte);
+    with_input(&mut page, |input, cx| {
+        input.compose_text(None, "l", Some(1..1), cx);
+    });
+    assert_eq!(other_byte(&page), 5, "moved past the composed letter");
+    with_input(&mut page, |input, cx| {
+        input.compose_text(None, "la", Some(2..2), cx);
+    });
+    assert_eq!(other_byte(&page), 6);
+    with_input(&mut page, |input, cx| input.commit_text("la ", cx));
+    assert_eq!(blocks(&page, 0), ["p:la la la."]);
+    assert_eq!(other_byte(&page), 7, "still inside the same “la”");
+}

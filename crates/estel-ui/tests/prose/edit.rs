@@ -468,7 +468,7 @@ fn bold_over_a_selection_toggles_and_one_undo_takes_it_back() {
     assert!(saved.starts_with("**First** paragraph here."), "{saved:?}");
 }
 
-fn second_view(page: &mut Page) -> gpui_kit::Entity<ProseView> {
+pub fn second_view(page: &mut Page) -> gpui_kit::Entity<ProseView> {
     use gpui_kit::AppContext;
     let session = page
         .view
@@ -479,7 +479,12 @@ fn second_view(page: &mut Page) -> gpui_kit::Entity<ProseView> {
     page.cx.new(|cx| ProseView::new(cx, session, style))
 }
 
-fn place_in(page: &Page, scene: usize, block: usize, byte: usize) -> estel_ui::prose::place::Place {
+pub fn place_in(
+    page: &Page,
+    scene: usize,
+    block: usize,
+    byte: usize,
+) -> estel_ui::prose::place::Place {
     page.view.read_with(&page.cx, |window, cx| {
         let slots = window.prose().read(cx).page().slots();
         let doc = slots[scene].doc;

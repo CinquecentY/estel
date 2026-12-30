@@ -740,20 +740,22 @@ impl WorkspaceSession {
 
     /// Puts the blocks of an edit in the scene without a step of the history:
     /// the text of a composition, which is not final until it is committed.
+    /// `starts` are where the composition starts in the scene; other views
+    /// move their places by the earliest of them that the change holds.
     pub fn apply_untracked(
         &mut self,
         doc: DocId,
         edit: &Edit,
         origin: Option<EntityId>,
+        starts: &[estel_core::edit::Cursor],
         cx: &mut Context<Self>,
     ) -> Result<DocSelection, EditError> {
-        // The text of a composition, rewritten as a whole: its place is not
-        // known here, and other views find it from the texts.
+        let place = edit.change.place_of(starts);
         self.put(
             doc,
             edit,
             ChangeKind::Rewritten,
-            (origin, None),
+            (origin, place),
             Instant::now(),
             cx,
         )
