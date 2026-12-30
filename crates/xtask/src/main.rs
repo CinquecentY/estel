@@ -2,6 +2,7 @@
 
 mod fixture;
 mod icon;
+mod png;
 mod prose;
 mod rng;
 
@@ -19,7 +20,7 @@ fn main() -> ExitCode {
         .as_slice()
     {
         ["build-500k-fixture"] => build_fixture(&fixture_folder()),
-        ["build-icon"] => build_icon(&icon_path()),
+        ["build-icon"] => build_icon(&icon_path(), &tile_folder()),
         _ => {
             eprintln!("{USAGE}");
             ExitCode::from(2)
@@ -36,6 +37,14 @@ fn icon_path() -> PathBuf {
         .join("estel.ico")
 }
 
+/// The folder of the app icon tiles, one PNG per theme.
+fn tile_folder() -> PathBuf {
+    workspace_root()
+        .join("crates")
+        .join("estel-assets")
+        .join("app-icons")
+}
+
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
@@ -44,14 +53,18 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
-fn build_icon(out: &Path) -> ExitCode {
-    match icon::write(out) {
+fn build_icon(ico: &Path, tiles: &Path) -> ExitCode {
+    match icon::write(ico, tiles) {
         Ok(bytes) => {
-            println!("wrote {bytes} bytes to {}", out.display());
+            println!(
+                "wrote {bytes} bytes to {} and {}",
+                ico.display(),
+                tiles.display()
+            );
             ExitCode::SUCCESS
         }
         Err(error) => {
-            eprintln!("xtask: cannot write {}: {error}", out.display());
+            eprintln!("xtask: cannot write the icons: {error}");
             ExitCode::FAILURE
         }
     }

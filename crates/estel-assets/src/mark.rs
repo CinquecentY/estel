@@ -226,6 +226,45 @@ pub fn coverage(drawing: Drawing, centre: Point, size: f32, x: f32, y: f32) -> f
     }
 }
 
+/// The program's icon in one theme: the mark on a rounded tile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Tile {
+    /// The theme's name in settings, such as `slate-dark`.
+    pub theme: &'static str,
+    pub background: [u8; 3],
+    /// A one-pixel edge, where the tile has one.
+    pub border: Option<[u8; 3]>,
+    pub top_star: [u8; 3],
+    pub lower_stars: [u8; 3],
+}
+
+/// One tile per theme. The dark tiles take their theme's elevated surface,
+/// brand and primary text colours; the Warm Light tile has a parchment ground
+/// and darker lower stars of its own, used nowhere else.
+pub const TILES: [Tile; 3] = [
+    Tile {
+        theme: "slate-dark",
+        background: [0x1E, 0x22, 0x2B],
+        border: Some([0x38, 0x41, 0x52]),
+        top_star: [0xD9, 0xA3, 0x5B],
+        lower_stars: [0xE4, 0xE7, 0xEE],
+    },
+    Tile {
+        theme: "warm-light",
+        background: [0xF4, 0xEE, 0xE3],
+        border: None,
+        top_star: [0xA8, 0x71, 0x1F],
+        lower_stars: [0x3B, 0x32, 0x28],
+    },
+    Tile {
+        theme: "sepia-dark",
+        background: [0x28, 0x21, 0x1D],
+        border: None,
+        top_star: [0xD9, 0xA3, 0x5B],
+        lower_stars: [0xE8, 0xDF, 0xD3],
+    },
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;

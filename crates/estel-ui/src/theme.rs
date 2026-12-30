@@ -232,3 +232,86 @@ pub fn tinted(color: Hsla, alpha: f32) -> Hsla {
         ..color
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use estel_assets::mark::TILES;
+
+    use super::{Theme, ThemeName, Token};
+
+    fn rgb(theme: &Theme, token: Token) -> [u8; 3] {
+        let color = theme.color(token);
+        [color.red, color.green, color.blue]
+    }
+
+    #[test]
+    fn every_theme_has_one_app_icon_tile() {
+        for name in ThemeName::ALL {
+            let count = TILES
+                .iter()
+                .filter(|tile| tile.theme == name.slug())
+                .count();
+            assert_eq!(count, 1, "{}", name.slug());
+        }
+        assert_eq!(TILES.len(), ThemeName::ALL.len());
+    }
+
+    #[test]
+    fn each_tile_draws_the_mark_in_its_theme_colours() {
+        for tile in &TILES {
+            let theme = Theme::new(ThemeName::from_slug(tile.theme).expect("a theme"));
+            assert_eq!(tile.top_star, rgb(&theme, Token::Brand), "{}", tile.theme);
+            if tile.theme != "warm-light" {
+                assert_eq!(
+                    tile.background,
+                    rgb(&theme, Token::BgElevated),
+                    "{}",
+                    tile.theme
+                );
+                assert_eq!(
+                    tile.lower_stars,
+                    rgb(&theme, Token::TextPrimary),
+                    "{}",
+                    tile.theme
+                );
+            }
+        }
+        let slate = TILES
+            .iter()
+            .find(|tile| tile.theme == "slate-dark")
+            .expect("slate");
+        let edge = rgb(&Theme::new(ThemeName::SlateDark), Token::BorderStrong);
+        assert_eq!(slate.border, Some(edge));
+    }
+
+    #[test]
+    fn the_light_tile_colours_are_its_own_and_in_no_theme_token() {
+        let warm = TILES
+            .iter()
+            .find(|tile| tile.theme == "warm-light")
+            .expect("warm");
+        assert_eq!(warm.background, [0xF4, 0xEE, 0xE3]);
+        assert_eq!(warm.lower_stars, [0x3B, 0x32, 0x28]);
+        assert_eq!(warm.border, None);
+        for name in ThemeName::ALL {
+            let theme = Theme::new(name);
+            for token in Token::ALL {
+                let value = rgb(&theme, token);
+                assert_ne!(
+                    value,
+                    warm.background,
+                    "{} {}",
+                    name.slug(),
+                    token.css_name()
+                );
+                assert_ne!(
+                    value,
+                    warm.lower_stars,
+                    "{} {}",
+                    name.slug(),
+                    token.css_name()
+                );
+            }
+        }
+    }
+}
