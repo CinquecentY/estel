@@ -147,8 +147,8 @@ async fn a_save_clears_the_live_entry_it_wrote(cx: &mut TestAppContext) {
 async fn an_edit_during_a_save_keeps_the_scene_changed_and_its_live_entry(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     estel_io::project::write_plain_project(dir.path(), "Test", &[ONE]).unwrap();
-    let (session, _) =
-        WorkspaceSession::open_project_with(dir.path(), Some(Duration::from_millis(300))).unwrap();
+    let (session, _) = WorkspaceSession::open_project(dir.path()).unwrap();
+    session.slow_saves(Some(Duration::from_millis(300)));
     let doc = session.store().ids()[0];
     let session = cx.new(|_| session);
     type_at_end(&session, doc, " first", cx);
@@ -503,7 +503,8 @@ fn a_clear_never_removes_a_newer_live_entry() {
         stamp: None,
     };
     // A slow save holds the queue while the jobs behind it line up.
-    let writer = Writer::start(dir.path(), gate, Some(Duration::from_millis(300)));
+    let writer = Writer::start(dir.path(), gate);
+    writer.slow_saves(Some(Duration::from_millis(300)));
     let _answer = writer.save(doc, 1, 1, dir.path().join("other.md"), "x".into());
     writer.mirror(snapshot(1, "first"));
     writer.clear("scn_0000000a".into(), 1);
@@ -545,8 +546,8 @@ async fn a_restore_the_journal_cannot_take_keeps_the_entry_after_an_earlier_mirr
 async fn a_save_whose_writer_has_ended_fails_and_waits_for_nothing(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     estel_io::project::write_plain_project(dir.path(), "Test", &[ONE]).unwrap();
-    let (session, _) =
-        WorkspaceSession::open_project_with(dir.path(), Some(Duration::from_millis(300))).unwrap();
+    let (session, _) = WorkspaceSession::open_project(dir.path()).unwrap();
+    session.slow_saves(Some(Duration::from_millis(300)));
     let doc = session.store().ids()[0];
     let session = cx.new(|_| session);
     type_at_end(&session, doc, " first", cx);

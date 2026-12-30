@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
+#[cfg(feature = "driver")]
 use std::time::Duration;
 
 use estel_core::SceneDoc;
@@ -135,10 +136,35 @@ fn report_of(report: &Report) -> std::sync::MutexGuard<'_, JournalReport> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Holds every scene save back while it is set, as a write that hangs
-/// would. Only in builds for tests and the driver.
+/// What holds writes back, as a slow disk or a write that hangs would.
+/// Only in builds for tests and the driver.
 #[cfg(feature = "driver")]
-type Hold = Arc<(Mutex<bool>, Condvar)>;
+#[derive(Default)]
+struct Holds {
+    /// Every scene save waits this long first.
+    slow_saves: Option<Duration>,
+    /// Scene saves wait while it is set.
+    saves: bool,
+    /// Journal writes wait while it is set.
+    journal: bool,
+}
+
+#[cfg(feature = "driver")]
+type Hold = Arc<(Mutex<Holds>, Condvar)>;
+
+/// Waits while `held` says so.
+#[cfg(feature = "driver")]
+fn wait_while(hold: &Hold, held: impl Fn(&Holds) -> bool) {
+    let (lock, wake) = &**hold;
+    let mut holds = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    while held(&holds) {
+        holds = wake
+            .wait(holds)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    }
+}
 
 pub struct Writer {
     shared: Shared,
@@ -159,21 +185,17 @@ impl std::fmt::Debug for Writer {
 
 impl Writer {
     /// Starts the writer of the project in `root`.
-    pub fn start(root: &Path, gate: WriteGate, slow_saves: Option<Duration>) -> Self {
+    pub fn start(root: &Path, gate: WriteGate) -> Self {
         let shared: Shared = Arc::default();
         let logged = Arc::new(AtomicUsize::new(0));
         let report = Report::default();
         #[cfg(feature = "driver")]
         let hold = Hold::default();
-        #[cfg(not(feature = "driver"))]
-        let _ = slow_saves;
         let work = Work {
             logged: logged.clone(),
             report: report.clone(),
             root: root.to_path_buf(),
             gate,
-            #[cfg(feature = "driver")]
-            slow_saves,
             #[cfg(feature = "driver")]
             hold: hold.clone(),
             live: HashMap::new(),
@@ -206,10 +228,33 @@ impl Writer {
     #[cfg(feature = "driver")]
     #[doc(hidden)]
     pub fn hold_saves(&self, held: bool) {
+        self.change_holds(|holds| holds.saves = held);
+    }
+
+    /// Holds every journal write back from now on, as a write that hangs
+    /// would, until `held` is false again. For tests.
+    #[cfg(feature = "driver")]
+    #[doc(hidden)]
+    pub fn hold_journal(&self, held: bool) {
+        self.change_holds(|holds| holds.journal = held);
+    }
+
+    /// Makes every scene save wait `delay` first, as a slow disk would.
+    /// For tests and the driver.
+    #[cfg(feature = "driver")]
+    #[doc(hidden)]
+    pub fn slow_saves(&self, delay: Option<Duration>) {
+        self.change_holds(|holds| holds.slow_saves = delay);
+    }
+
+    #[cfg(feature = "driver")]
+    fn change_holds(&self, change: impl FnOnce(&mut Holds)) {
         let (lock, wake) = &*self.hold;
-        *lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = held;
+        change(
+            &mut lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
         wake.notify_all();
     }
 
@@ -359,8 +404,6 @@ struct Work {
     gate: WriteGate,
     /// Only in builds for tests and the driver: never in the program.
     #[cfg(feature = "driver")]
-    slow_saves: Option<Duration>,
-    #[cfg(feature = "driver")]
     hold: Hold,
     /// The revision each scene's live entry holds.
     live: HashMap<String, u64>,
@@ -410,18 +453,11 @@ impl Work {
             } => {
                 #[cfg(feature = "driver")]
                 {
-                    if let Some(delay) = self.slow_saves {
+                    let slow = self.hold.0.lock().map_or(None, |holds| holds.slow_saves);
+                    if let Some(delay) = slow {
                         std::thread::sleep(delay);
                     }
-                    let (lock, wake) = &*self.hold;
-                    let mut held = lock
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    while *held {
-                        held = wake
-                            .wait(held)
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    }
+                    wait_while(&self.hold, |holds| holds.saves);
                 }
                 let result = self.gate.write(&path, &text);
                 reply.send(SaveReply {
@@ -477,6 +513,8 @@ impl Work {
             mut doc,
             stamp,
         } = snapshot;
+        #[cfg(feature = "driver")]
+        wait_while(&self.hold, |holds| holds.journal);
         let written = text_of(&mut doc, stamp.as_deref(), &file)
             .map_err(|error| error.to_string())
             .and_then(|text| {

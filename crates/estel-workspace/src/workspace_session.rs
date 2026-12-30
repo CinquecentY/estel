@@ -134,15 +134,6 @@ impl WorkspaceSession {
     /// lock held. A scene file that cannot be opened is returned and left as
     /// it is; it keeps its place in the reading order.
     pub fn open_project(folder: &Path) -> Result<(Self, Vec<SkippedFile>), OpenError> {
-        Self::open_project_with(folder, None)
-    }
-
-    /// [`Self::open_project`], with every scene save held back by
-    /// `slow_saves` first: a stand-in for a slow disk.
-    pub fn open_project_with(
-        folder: &Path,
-        slow_saves: Option<std::time::Duration>,
-    ) -> Result<(Self, Vec<SkippedFile>), OpenError> {
         let project = estel_io::project::open(folder)?;
         let mut store = DocumentStore::for_project(&project.root);
         let mut skipped = Vec::new();
@@ -214,7 +205,7 @@ impl WorkspaceSession {
             .collect();
         // The lock is held: what a stopped program left in the journal is
         // looked at now, before anything else is written.
-        let journal = recovery::Journal::open(&project, store.gate(), slow_saves);
+        let journal = recovery::Journal::open(&project, store.gate());
         Ok((
             Self {
                 store,

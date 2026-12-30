@@ -107,11 +107,7 @@ impl std::fmt::Debug for Journal {
 impl Journal {
     /// Looks at what a stopped program left, then starts the writer. The
     /// project's lock is held.
-    pub(super) fn open(
-        project: &OpenedProject,
-        gate: &WriteGate,
-        slow_saves: Option<Duration>,
-    ) -> Self {
+    pub(super) fn open(project: &OpenedProject, gate: &WriteGate) -> Self {
         let root = project.root.clone();
         let scenes: Vec<SceneOnDisk> = project
             .manifest
@@ -133,7 +129,7 @@ impl Journal {
             estel_io::log::line(&root, &damaged_line(&root, damaged));
         }
         Self {
-            writer: Some(Writer::start(&root, gate.clone(), slow_saves)),
+            writer: Some(Writer::start(&root, gate.clone())),
             offered: promotion.offered,
             damaged: promotion.damaged,
             ..Self::default()
@@ -217,6 +213,33 @@ impl WorkspaceSession {
         }
     }
 
+    /// Whether the session will look at its journal again. For tests.
+    #[cfg(feature = "driver")]
+    #[doc(hidden)]
+    pub fn journal_watched(&self) -> bool {
+        self.journal.check.is_some()
+    }
+
+    /// Holds every journal write back while `held`, as a write that hangs
+    /// would. For tests.
+    #[cfg(feature = "driver")]
+    #[doc(hidden)]
+    pub fn hold_journal(&self, held: bool) {
+        if let Some(writer) = &self.journal.writer {
+            writer.hold_journal(held);
+        }
+    }
+
+    /// Makes every scene save wait `delay` first: a stand-in for a slow
+    /// disk. For tests and the driver.
+    #[cfg(feature = "driver")]
+    #[doc(hidden)]
+    pub fn slow_saves(&self, delay: Option<Duration>) {
+        if let Some(writer) = &self.journal.writer {
+            writer.slow_saves(delay);
+        }
+    }
+
     /// Whether crash recovery is off at `now`: the journal of this project
     /// has stopped, the newest journal write of a scene with unsaved text
     /// failed, or the journal holds the unsaved text of a scene only as it
@@ -280,9 +303,13 @@ impl WorkspaceSession {
 
     /// Starts looking at the journal again and again, unless it is looked
     /// at already: until nothing waits to be known written, and nothing
-    /// unsaved waits for a journal that cannot be written.
+    /// unsaved waits for a journal that cannot be written. Never once the
+    /// journal has stopped: nothing could change then.
     fn watch_journal(&mut self, cx: &mut Context<Self>) {
-        if self.journal.check.is_some() || self.journal.writer.is_none() {
+        let Some(writer) = &self.journal.writer else {
+            return;
+        };
+        if self.journal.check.is_some() || writer.with_report(|report| report.ended) {
             return;
         }
         self.journal.check = Some(cx.spawn(async move |this, cx| {
@@ -343,7 +370,7 @@ impl WorkspaceSession {
                 }
             }
         }
-        let again = !self.journal.lag.is_empty() || (off && !ended && unsaved);
+        let again = !ended && (!self.journal.lag.is_empty() || (off && unsaved));
         if !again {
             self.journal.check = None;
         }
@@ -870,8 +897,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = ("a.md", "---\nid: scn_0000000a\ntitle: One\n---\n\nAlpha.\n");
         estel_io::project::write_plain_project(dir.path(), "Test", &[file]).unwrap();
-        let slow = Some(Duration::from_millis(300));
-        let (session, _) = WorkspaceSession::open_project_with(dir.path(), slow).unwrap();
+        let (session, _) = WorkspaceSession::open_project(dir.path()).unwrap();
+        session.slow_saves(Some(Duration::from_millis(300)));
         let doc = session.store.ids()[0];
         let session = cx.new(|_| session);
         session.update(cx, |s, cx| {

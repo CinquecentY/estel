@@ -55,8 +55,8 @@ fn file(root: &Path, name: &str) -> String {
 fn slow_project(files: &[(&str, &str)], millis: u64) -> (tempfile::TempDir, WorkspaceSession) {
     let dir = tempfile::tempdir().unwrap();
     estel_io::project::write_plain_project(dir.path(), "Test", files).unwrap();
-    let slow = Some(Duration::from_millis(millis));
-    let (session, _) = WorkspaceSession::open_project_with(dir.path(), slow).unwrap();
+    let (session, _) = WorkspaceSession::open_project(dir.path()).unwrap();
+    session.slow_saves(Some(Duration::from_millis(millis)));
     (dir, session)
 }
 
@@ -122,7 +122,10 @@ async fn a_failing_scene_once_saved_no_longer_keeps_recovery_off(cx: &mut TestAp
     settle(&session, cx);
     assert!(off(&session, cx));
     session.update(cx, |s, _| assert!(s.save_dirty().is_empty()));
-    assert!(!off(&session, cx), "the saved scene needs the journal no more");
+    assert!(
+        !off(&session, cx),
+        "the saved scene needs the journal no more"
+    );
     std::fs::remove_file(recovery_dir(dir.path())).unwrap();
     type_at_end(&session, ids[1], " two", cx);
     settle(&session, cx);
@@ -169,7 +172,10 @@ async fn a_scene_still_failing_keeps_recovery_off_while_another_is_written(
     type_at_end(&session, ids[1], " more", cx);
     settle(&session, cx);
     check(&session, cx);
-    assert!(off(&session, cx), "the first scene's newest text is not kept");
+    assert!(
+        off(&session, cx),
+        "the first scene's newest text is not kept"
+    );
     assert!(!holds_unsaved(&session, cx));
     // Once its entry can be written, the next try brings it in.
     live_read_only(dir.path(), "scn_0000000a", false);
@@ -195,6 +201,62 @@ async fn a_mirror_after_the_writer_ended_is_logged_and_turns_recovery_off(cx: &m
     assert_eq!(session.read_with(cx, |s, _| s.mirror_failures_logged()), 1);
     assert!(off(&session, cx));
     assert!(!holds_unsaved(&session, cx));
+}
+
+#[gpui_kit::test]
+async fn once_the_journal_has_stopped_nothing_wakes_to_try_it_again(cx: &mut TestAppContext) {
+    let (_dir, session) = project(&[ONE]);
+    let doc = session.store().ids()[0];
+    let session = cx.new(|_| session);
+    session.update(cx, |s, _| {
+        s.halt_writer();
+        s.wait_for_writes();
+    });
+    type_at_end(&session, doc, " lost", cx);
+    settle(&session, cx);
+    check(&session, cx);
+    assert!(off(&session, cx), "the stopped journal stays shown as off");
+    assert!(
+        !session.read_with(cx, |s, _| s.journal_watched()),
+        "nothing can be written, so nothing wakes to try"
+    );
+    type_at_end(&session, doc, " more", cx);
+    assert!(!session.read_with(cx, |s, _| s.journal_watched()));
+    assert!(off(&session, cx));
+}
+
+#[gpui_kit::test]
+async fn a_hanging_journal_write_is_off_just_past_five_seconds_and_on_once_through(
+    cx: &mut TestAppContext,
+) {
+    let (dir, session) = project(&[ONE]);
+    let doc = session.store().ids()[0];
+    let session = cx.new(|_| session);
+    session.read_with(cx, |s, _| s.hold_journal(true));
+    let typed = Instant::now();
+    type_at_end(&session, doc, " held", cx);
+    cx.executor().advance_clock(MIRROR_EVERY);
+    cx.run_until_parked();
+    session.read_with(cx, |s, _| {
+        assert!(!s.journal_holds_unsaved());
+        assert!(
+            !s.recovery_off(typed + BEHIND_LIMIT),
+            "exactly five seconds"
+        );
+        let just_over = typed + BEHIND_LIMIT + Duration::from_millis(1);
+        assert!(s.recovery_off(just_over), "just over five seconds");
+    });
+    session.read_with(cx, |s, _| {
+        s.hold_journal(false);
+        s.wait_for_writes();
+    });
+    check(&session, cx);
+    session.read_with(cx, |s, _| {
+        assert!(!s.recovery_off(Instant::now() + Duration::from_secs(3600)));
+        assert!(s.journal_holds_unsaved());
+    });
+    assert!(live_text(dir.path()).unwrap().contains("Alpha. held"));
+    session.update(cx, |s, _| s.release());
 }
 
 #[gpui_kit::test]

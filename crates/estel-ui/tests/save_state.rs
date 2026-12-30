@@ -64,9 +64,9 @@ fn dirty(cx: &mut TestAppContext, win: &Win) -> bool {
 }
 
 fn slow(dir: &Path, millis: u64) -> WorkspaceSession {
-    WorkspaceSession::open_project_with(dir, Some(Duration::from_millis(millis)))
-        .unwrap()
-        .0
+    let (session, _) = WorkspaceSession::open_project(dir).unwrap();
+    session.slow_saves(Some(Duration::from_millis(millis)));
+    session
 }
 
 fn opened(dir: &Path) -> WorkspaceSession {

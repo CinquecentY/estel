@@ -248,8 +248,8 @@ async fn a_failed_save_says_so_until_a_save_works_and_the_tab_stays_as_it_was(
 #[gpui_kit::test]
 async fn saving_is_said_only_once_a_write_has_run_for_a_second(cx: &mut TestAppContext) {
     let dir = project(&[ONE]);
-    let (session, _) =
-        WorkspaceSession::open_project_with(dir.path(), Some(Duration::from_millis(1600))).unwrap();
+    let (session, _) = WorkspaceSession::open_project(dir.path()).unwrap();
+    session.slow_saves(Some(Duration::from_millis(1600)));
     let win = open(cx, session, ThemeName::SlateDark).await;
     with(cx, &win, |window, cx| window.input("Slow ", cx));
     win.view.update(cx, |main, cx| {
