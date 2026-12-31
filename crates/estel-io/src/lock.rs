@@ -37,7 +37,7 @@ struct LockInfo {
 }
 
 /// The held lock of one project. Dropping it removes the file, while it is
-/// still held, and then lets go of the lock.
+/// still held and its path still names it, and then lets go of the lock.
 #[derive(Debug)]
 pub struct ProjectLock {
     path: PathBuf,
@@ -149,8 +149,11 @@ impl Drop for ProjectLock {
     fn drop(&mut self) {
         if let Some(file) = self.file.take() {
             // Removed while still held, so no other start can take the lock on
-            // the old file between the two steps.
-            let _ = WriteGate::new(self.root.as_deref()).remove(&self.path);
+            // the old file between the two steps; and only while the path still
+            // names it, so another holder's file stays.
+            if still_named(&file, &self.path) == Named::Same {
+                let _ = WriteGate::new(self.root.as_deref()).remove(&self.path);
+            }
             drop(file);
         }
     }
@@ -310,6 +313,24 @@ mod tests {
             std::fs::read_to_string(outside.path().join(".lock")).unwrap(),
             "theirs"
         );
+    }
+
+    /// The lock's file renamed away while held and a new file put at its
+    /// path: letting go removes nothing that is not the lock's own file.
+    #[test]
+    fn letting_go_leaves_a_file_that_took_the_lock_s_place() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(".lock");
+        let lock = ProjectLock::acquire(&path).unwrap();
+        let moved = std::fs::rename(&path, folder.path().join("old"));
+        if let Err(error) = moved {
+            assert!(cfg!(windows), "{error}");
+            eprintln!("skipped: the system keeps the open file's name ({error})");
+            return;
+        }
+        std::fs::write(&path, "theirs").unwrap();
+        drop(lock);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "theirs");
     }
 
     /// What the check after locking finds, for each state of the path.
