@@ -349,7 +349,7 @@ impl MainWindow {
             .is_some_and(|page| page.read(cx).find_status() == FindStatus::Invalid);
         let strip = self.panes.find[pane].as_ref();
         let focused = strip.is_some_and(|strip| strip.field.focus_handle(cx).is_focused(window));
-        let place = strip.and_then(|strip| tip_place(&strip.field_seen, &strip.seen));
+        let place = strip.and_then(|strip| tooltip::beside(&strip.field_seen, &strip.seen));
         match place {
             Some(place) if invalid && focused => tooltip::show(
                 &self.tooltips,
@@ -592,7 +592,7 @@ impl MainWindow {
         move |hovered, window, cx| {
             let place = seen
                 .as_ref()
-                .and_then(|(control, strip)| tip_place(control, strip));
+                .and_then(|(control, strip)| tooltip::beside(control, strip));
             match place {
                 Some(place) if *hovered => tooltip::show(
                     &layer,
@@ -741,17 +741,6 @@ impl MainWindow {
 
 /// Where a tooltip of the strip belongs: over `control` as drawn, as tall
 /// as the strip as drawn, so that it stands clear of the strip's own edge.
-fn tip_place(
-    control: &tooltip::Seen,
-    strip: &tooltip::Seen,
-) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
-    let (control, strip) = (control.get()?, strip.get()?);
-    Some(gpui_kit::Bounds::new(
-        gpui_kit::point(control.origin.x, strip.origin.y),
-        gpui_kit::size(control.size.width, strip.size.height),
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

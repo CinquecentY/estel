@@ -167,6 +167,43 @@ pub fn show(
     layer.update(cx, |layer, cx| layer.request_show(request, window, cx));
 }
 
+/// The rectangle a tooltip stands beside: across, the control as drawn;
+/// up and down, the surface it sits in, so the tooltip keeps [`CLEAR`] from
+/// the surface's edge rather than the control's.
+pub fn beside(control: &Seen, surface: &Seen) -> Option<Bounds<Pixels>> {
+    let (control, surface) = (control.get()?, surface.get()?);
+    Some(Bounds::new(
+        point(control.origin.x, surface.origin.y),
+        size(control.size.width, surface.size.height),
+    ))
+}
+
+/// A plain tooltip `text` above the control drawn at `control` while it is
+/// `hovered`, [`CLEAR`] from the surface drawn at `surface`; it goes when
+/// the pointer leaves.
+pub fn hover(
+    layer: &Entity<TooltipOverlay>,
+    text: &'static str,
+    hovered: bool,
+    control: &Seen,
+    surface: &Seen,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    match beside(control, surface) {
+        Some(place) if hovered => show(
+            layer,
+            TooltipText::plain(text),
+            place,
+            Placement::Top,
+            CLEAR,
+            window,
+            cx,
+        ),
+        _ => leave(layer, window, cx),
+    }
+}
+
 /// The pointer left the trigger.
 pub fn leave(layer: &Entity<TooltipOverlay>, window: &mut Window, cx: &mut App) {
     layer.update(cx, |layer, cx| layer.request_hide(window, cx));

@@ -342,6 +342,7 @@ pub static NOT_COMMANDS: &[(&str, &str)] = &[
     ),
     ("estel::TreeEscape", "a key of the Manuscript tree"),
     ("estel::StayInNameField", "a key of the name field"),
+    ("estel::RecentKey", "a key of the launcher's recent list"),
     ("estel_menu::MenuNext", "a key of an open menu"),
     ("estel_menu::MenuPrevious", "a key of an open menu"),
     ("estel_menu::MenuFirst", "a key of an open menu"),

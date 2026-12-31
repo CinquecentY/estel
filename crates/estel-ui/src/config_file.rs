@@ -17,6 +17,10 @@ pub struct ConfigFile {
     damaged: bool,
 }
 
+/// How the launcher's choice of view is written.
+const TILES: &str = "tiles";
+const ROWS: &str = "rows";
+
 impl ConfigFile {
     /// Reads the file at `path`. One that cannot be read is named on
     /// standard error, and Estel starts with the defaults.
@@ -63,6 +67,21 @@ impl ConfigFile {
     /// is named on standard error only; the list holds for the session.
     pub(crate) fn remember_commands(&mut self, list: Vec<String>) {
         if let Err(error) = self.change(|config| config.recent_commands = Some(list)) {
+            eprintln!("estel: {error}");
+        }
+    }
+
+    /// Whether the launcher shows its recent projects as cover tiles.
+    pub fn launcher_tiles(&self) -> bool {
+        self.config.launcher_view_mode.as_deref() == Some(TILES)
+    }
+
+    /// Keeps how the launcher shows its recent projects. A failure is named
+    /// on standard error only; the choice holds for the session.
+    pub(crate) fn set_launcher_tiles(&mut self, tiles: bool) {
+        let mode = if tiles { TILES } else { ROWS };
+        if let Err(error) = self.change(|config| config.launcher_view_mode = Some(mode.to_owned()))
+        {
             eprintln!("estel: {error}");
         }
     }

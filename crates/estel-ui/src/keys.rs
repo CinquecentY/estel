@@ -29,6 +29,7 @@ pub(crate) fn bind_all(cx: &mut App) {
     tab_strip::bind_keys(cx);
     tree::bind_keys(cx);
     crate::peek::bind_keys(cx);
+    crate::launcher::keys::bind_keys(cx);
     cx.intercept_keystrokes(|event, _, _| {
         LAST_WAS_TAB.set(event.keystroke.key == "tab");
         LAST_PRESS_WAS_KEY.set(true);

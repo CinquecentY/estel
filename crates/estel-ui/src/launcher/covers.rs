@@ -1,0 +1,381 @@
+//! The covers of the recent list, decoded away from the main thread, and
+//! what an entry's menu does: open, set or remove its cover, show its
+//! folder, take it off the list.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use estel_io::{cover, recent};
+use gpui_kit::prelude::*;
+use gpui_kit::{App, Context, Global, PathPromptOptions, RenderImage, Task, WeakEntity, Window};
+
+use super::recents::{TILE_HEIGHT, TILE_WIDTH};
+use crate::MainWindow;
+use crate::kit::menu::{Area, MenuEntry, MenuItem, MenuSpec, after_close};
+use crate::shown_text as shown;
+
+/// The width of an entry's menu.
+pub const MENU_WIDTH: f32 = 220.0;
+
+/// The covers decoded for the scale they were drawn at; `None` for a
+/// project without one, or with one that does not decode.
+#[derive(Default)]
+pub struct Covers {
+    scale: f32,
+    images: HashMap<PathBuf, Option<Arc<RenderImage>>>,
+    loading: Option<Task<()>>,
+}
+
+impl Covers {
+    /// The decoded cover of the project in `folder`, if it has one yet.
+    pub fn image(&self, folder: &Path) -> Option<Arc<RenderImage>> {
+        self.images.get(folder).cloned().flatten()
+    }
+
+    /// Reads the cover of `folder` again when next drawn.
+    pub fn forget(&mut self, folder: &Path) {
+        self.images.remove(folder);
+    }
+
+    /// Whether the covers of every entry are decoded or being decoded.
+    pub fn settled(&self) -> bool {
+        self.loading.is_none()
+    }
+}
+
+/// What moves a cover into the system's trash and what shows a folder in
+/// the system's file manager; a test puts its own in their place.
+#[derive(Clone, Copy)]
+pub struct Hands {
+    pub bin: fn(&Path) -> Result<(), String>,
+    pub reveal: fn(&Path) -> std::io::Result<()>,
+}
+
+impl Global for Hands {}
+
+impl Default for Hands {
+    fn default() -> Self {
+        Self {
+            bin: cover::to_trash,
+            reveal: estel_io::reveal::reveal,
+        }
+    }
+}
+
+fn hands(cx: &App) -> Hands {
+    cx.try_global::<Hands>().copied().unwrap_or_default()
+}
+
+/// The size, in device pixels, a tile's cover is decoded at.
+pub fn decoded_size(scale: f32) -> (u32, u32) {
+    (
+        (TILE_WIDTH * scale).round() as u32,
+        (TILE_HEIGHT * scale).round() as u32,
+    )
+}
+
+impl MainWindow {
+    /// Starts decoding the covers not yet read, when the list shows tiles.
+    pub(super) fn want_covers(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let covers = &mut self.recents.covers;
+        if !self.recents.tiles || covers.loading.is_some() {
+            return;
+        }
+        let scale = window.scale_factor();
+        if covers.scale != scale {
+            covers.scale = scale;
+            covers.images.clear();
+        }
+        let missing: Vec<PathBuf> = self
+            .recents
+            .list
+            .iter()
+            .map(|entry| entry.path.clone())
+            .filter(|path| !covers.images.contains_key(path))
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        let (width, height) = decoded_size(scale);
+        let decoding = cx.background_spawn(async move {
+            missing
+                .into_iter()
+                .map(|folder| {
+                    let image = cover::thumbnail(&folder, width, height)
+                        .map(|frame| Arc::new(RenderImage::new([frame])));
+                    (folder, image)
+                })
+                .collect::<Vec<_>>()
+        });
+        covers.loading = Some(cx.spawn(async move |this, cx| {
+            let decoded = decoding.await;
+            let _ = this.update(cx, |main, cx| {
+                let covers = &mut main.recents.covers;
+                covers.loading = None;
+                if covers.scale == scale {
+                    covers.images.extend(decoded);
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Opens entry `at`: its project, or the card when its folder is gone.
+    pub(super) fn open_recent(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(folder) = self.recents.list.get(at).map(|entry| entry.path.clone()) else {
+            return;
+        };
+        self.recents.current = Some(at);
+        if !folder.is_dir() {
+            self.recents.card = Some(folder);
+            window.focus(&self.launcher.list, cx);
+            cx.notify();
+            return;
+        }
+        self.open_folder_here(folder, window, cx);
+    }
+
+    /// Takes entry `at` off the list and nothing else: the project's folder
+    /// and files stay as they are. The focus goes to the entry after, else
+    /// the one before, else New Project.
+    pub(crate) fn remove_recent(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(folder) = self.recents.list.get(at).map(|entry| entry.path.clone()) else {
+            return;
+        };
+        self.forget_entry(&folder);
+        let count = self.recents.list.len();
+        if count == 0 {
+            self.recents.current = None;
+            window.focus(&self.launcher.new_project, cx);
+        } else {
+            self.recents.current = Some(at.min(count - 1));
+            window.focus(&self.launcher.list, cx);
+        }
+        cx.notify();
+    }
+
+    /// Drops the entry of `folder` from the list and writes the list.
+    fn forget_entry(&mut self, folder: &Path) {
+        let list = std::mem::take(&mut self.recents.list);
+        self.recents.list = recent::removed(list, folder);
+        self.recents.covers.forget(folder);
+        if self.recents.card.as_deref() == Some(folder) {
+            self.recents.card = None;
+        }
+        self.recents.hovered = None;
+        if let Some(file) = &self.recents.file
+            && let Err(error) = recent::write(file, &self.recents.list)
+        {
+            eprintln!("estel: {error}");
+        }
+    }
+
+    /// The card's buttons: Locate Folder… or Remove from Recent.
+    pub(super) fn press_card(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.card_index() else {
+            return;
+        };
+        if index == 0 {
+            self.locate_folder(at, window, cx);
+        } else {
+            self.remove_recent(at, window, cx);
+        }
+    }
+
+    /// The menu of entry `at`, at `anchor`.
+    pub(super) fn open_entry_menu(
+        &mut self,
+        at: usize,
+        anchor: Area,
+        by_key: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(folder) = self.recents.list.get(at).map(|entry| entry.path.clone()) else {
+            return;
+        };
+        let this = cx.entity().downgrade();
+        let item =
+            |icon: &'static str,
+             label: &'static str,
+             act: fn(&mut MainWindow, &Path, &mut Window, &mut Context<MainWindow>)| {
+                let folder = folder.clone();
+                MenuEntry::Item(MenuItem {
+                    icon: Some(icon),
+                    label: label.into(),
+                    shortcut: None,
+                    hint: None,
+                    action: after_close(this.clone(), move |main, window, cx| {
+                        act(main, &folder, window, cx)
+                    }),
+                    muted: false,
+                })
+            };
+        let mut entries = vec![
+            item("book-open-text", shown::OPEN, |main, folder, window, cx| {
+                if let Some(at) = main.index_of(folder) {
+                    main.open_recent(at, window, cx);
+                }
+            }),
+            item("image", shown::SET_COVER, |main, folder, window, cx| {
+                main.set_cover(folder.to_path_buf(), window, cx);
+            }),
+        ];
+        if cover::exists(&folder) {
+            entries.push(item(
+                "trash",
+                shown::REMOVE_COVER,
+                |main, folder, window, cx| {
+                    main.remove_cover(folder, window, cx);
+                },
+            ));
+        }
+        entries.push(item(
+            "folder-open",
+            shown::SHOW_IN_FOLDER,
+            |main, folder, window, cx| main.show_in_folder(folder, window, cx),
+        ));
+        entries.push(MenuEntry::Separator);
+        entries.push(item(
+            "x",
+            shown::REMOVE_FROM_RECENT,
+            |main, folder, window, cx| {
+                if let Some(at) = main.index_of(folder) {
+                    main.remove_recent(at, window, cx);
+                }
+            },
+        ));
+        self.recents.menu_for = Some(folder);
+        let menu = MenuSpec {
+            name: shown::RECENT_PROJECT_MENU.into(),
+            entries,
+            width: MENU_WIDTH,
+            icon: crate::kit::menu::ICON,
+        };
+        self.open_menu(menu, anchor, by_key, window, cx);
+    }
+
+    /// Where the entry of `folder` stands in the list now.
+    fn index_of(&self, folder: &Path) -> Option<usize> {
+        self.recents
+            .list
+            .iter()
+            .position(|entry| entry.path == folder)
+    }
+
+    /// Asks for a picture and makes it the cover of `folder`'s project, in
+    /// the background; a picture that cannot be used leaves the old cover.
+    fn set_cover(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlays.choosing {
+            return;
+        }
+        self.overlays.choosing = true;
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(shown::SET_COVER.into()),
+        });
+        let handle = window.window_handle();
+        cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            let answer = chosen.await;
+            let _ = this.update(cx, |main, _| main.overlays.choosing = false);
+            let Some(picture) = answer
+                .ok()
+                .and_then(Result::ok)
+                .flatten()
+                .and_then(|paths| paths.into_iter().next())
+            else {
+                return;
+            };
+            let project = folder.clone();
+            let result = cx
+                .background_spawn(async move { cover::set(&project, &picture) })
+                .await;
+            let _ = handle.update(cx, |_, window, cx| {
+                let _ = this.update(cx, |main, cx| {
+                    match result {
+                        Ok(()) => main.recents.covers.forget(&folder),
+                        Err(error) => main.toast(cover_failure(&error), window, cx),
+                    }
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+    }
+
+    /// Moves the cover of `folder`'s project to the system's trash.
+    fn remove_cover(&mut self, folder: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let bin = hands(cx).bin;
+        match cover::remove_with(folder, bin) {
+            Ok(()) => self.recents.covers.forget(folder),
+            Err(_) => self.toast(shown::TRASH_FAILED, window, cx),
+        }
+        cx.notify();
+    }
+
+    /// Shows `folder` in the system's file manager; a gone folder opens
+    /// its card.
+    fn show_in_folder(&mut self, folder: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if !folder.is_dir() {
+            self.recents.card = Some(folder.to_path_buf());
+            window.focus(&self.launcher.list, cx);
+            cx.notify();
+            return;
+        }
+        if (hands(cx).reveal)(folder).is_err() {
+            self.toast(shown::FOLDER_DID_NOT_OPEN, window, cx);
+        }
+    }
+
+    /// Asks where the project of entry `at` went; a chosen folder opens
+    /// here, and once it is open the old entry goes.
+    fn locate_folder(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(gone) = self.recents.list.get(at).map(|entry| entry.path.clone()) else {
+            return;
+        };
+        if self.overlays.choosing {
+            return;
+        }
+        self.overlays.choosing = true;
+        let chosen = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(shown::LOCATE_FOLDER.into()),
+        });
+        let handle = window.window_handle();
+        cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            let answer = chosen.await;
+            let _ = this.update(cx, |main, _| main.overlays.choosing = false);
+            let Some(folder) = answer
+                .ok()
+                .and_then(Result::ok)
+                .flatten()
+                .and_then(|paths| paths.into_iter().next())
+            else {
+                return;
+            };
+            let _ = handle.update(cx, |_, window, cx| {
+                let _ = this.update(cx, |main, cx| {
+                    main.open_folder_here(folder, window, cx);
+                    let opened = main.session.read(cx).folder().map(Path::to_path_buf);
+                    if opened.is_some_and(|open| open != gone) {
+                        main.forget_entry(&gone);
+                    }
+                });
+            });
+        })
+        .detach();
+    }
+}
+
+/// What the toast says when a picture did not become the cover.
+fn cover_failure(error: &cover::CoverError) -> &'static str {
+    match error {
+        cover::CoverError::NotAPicture(_) => shown::COVER_NOT_A_PICTURE,
+        _ => shown::COVER_NOT_WRITTEN,
+    }
+}

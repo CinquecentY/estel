@@ -13,6 +13,7 @@ use gpui_kit::{
 };
 
 use crate::MainWindow;
+use crate::kit::ring::Reach;
 use crate::launcher::{COLUMN, Press, ROW_PADDING_X, heading, row};
 use crate::shown_text as shown;
 use crate::theme::{ActiveTheme, Token};
@@ -122,6 +123,7 @@ impl MainWindow {
                         None,
                         &self.panes.empty_focus,
                         self.keyboard_ring,
+                        Reach::Outside,
                         &theme,
                         window,
                         new_scene,
@@ -144,6 +146,7 @@ impl MainWindow {
                         Some(("empty-project-palette-keys", keys)),
                         &self.panes.palette_row_focus,
                         self.keyboard_ring,
+                        Reach::Outside,
                         &theme,
                         window,
                         palette,

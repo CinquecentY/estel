@@ -233,6 +233,19 @@ pub fn brightened(color: Hsla, factor: f32) -> Hsla {
     })
 }
 
+/// `share` of `over` mixed into `into`, channel by channel, as CSS
+/// `color-mix(in srgb, over share, into)` does.
+pub fn mixed(over: Color, into: Color, share: f32) -> Rgba {
+    let (a, b) = (over.rgba(), into.rgba());
+    let mix = |x: f32, y: f32| x * share + y * (1.0 - share);
+    Rgba {
+        r: mix(a.r, b.r),
+        g: mix(a.g, b.g),
+        b: mix(a.b, b.b),
+        a: mix(a.a, b.a),
+    }
+}
+
 /// `color` with its opacity scaled by `alpha`.
 pub fn tinted(color: Hsla, alpha: f32) -> Hsla {
     Hsla {

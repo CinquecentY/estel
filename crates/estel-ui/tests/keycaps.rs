@@ -236,7 +236,7 @@ async fn the_tab_menu_writes_close_s_key_as_plain_text_and_on_mac_as_symbols(
 }
 
 #[gpui_kit::test]
-async fn the_launcher_s_two_actions_show_their_keys_as_caps_at_the_row_s_right_edge(
+async fn the_launcher_s_four_actions_show_their_keys_as_caps_at_the_row_s_right_edge(
     cx: &mut TestAppContext,
 ) {
     let win = open_window(cx, WorkspaceSession::empty(), ThemeName::SlateDark).await;
@@ -250,6 +250,16 @@ async fn the_launcher_s_two_actions_show_their_keys_as_caps_at_the_row_s_right_e
             "launcher-open-folder",
             "launcher-open-folder-keys",
             "Control O",
+        ),
+        (
+            "launcher-palette",
+            "launcher-palette-keys",
+            "Control Shift P",
+        ),
+        (
+            "launcher-settings",
+            "launcher-settings-keys",
+            "Control Comma",
         ),
     ] {
         assert_eq!(label(cx, &win, keys).as_deref(), Some(spoken));

@@ -214,7 +214,7 @@ fn colour(token: Token) -> Hsla {
 }
 
 #[gpui_kit::test]
-async fn without_a_project_the_launcher_shows_two_actions_and_the_recent_projects(
+async fn without_a_project_the_launcher_shows_its_actions_and_the_recent_projects(
     cx: &mut TestAppContext,
 ) {
     let places = Places::new();
@@ -231,7 +231,7 @@ async fn without_a_project_the_launcher_shows_two_actions_and_the_recent_project
         !shows(cx, &win, "heading-Recent projects"),
         "no list, no heading"
     );
-    assert_eq!(width_of(cx, &win, "launcher-column").0, 460.0);
+    assert_eq!(width_of(cx, &win, "launcher-column").0, 560.0);
     assert_eq!(width_of(cx, &win, "launcher-new-project").1, 36.0);
     assert!(focused(cx, &win, |main, _| main
         .launcher_focus()
@@ -249,8 +249,8 @@ async fn without_a_project_the_launcher_shows_two_actions_and_the_recent_project
     // A list on disk shows as rows; a row opens its project and moves it up.
     let a = plain_project(places.parent.path(), "A", "Alpha");
     let b = plain_project(places.parent.path(), "B", "Beta");
-    let list = estel_io::recent::touched(Vec::new(), &a, "Alpha", "t1".into());
-    let list = estel_io::recent::touched(list, &b, "Beta", "t2".into());
+    let list = estel_io::recent::touched(Vec::new(), &a, "Alpha", None, "t1".into());
+    let list = estel_io::recent::touched(list, &b, "Beta", None, "t2".into());
     estel_io::recent::write(&places.recent_file(), &list).unwrap();
     let win = launcher(cx, &places).await;
     assert!(shows(cx, &win, "heading-Recent projects"));
@@ -271,19 +271,16 @@ async fn without_a_project_the_launcher_shows_two_actions_and_the_recent_project
 }
 
 #[gpui_kit::test]
-async fn a_recent_project_that_is_gone_gets_its_dialog_over_the_launcher(cx: &mut TestAppContext) {
+async fn a_recent_project_that_is_gone_gets_its_card_in_the_launcher(cx: &mut TestAppContext) {
     let places = Places::new();
     let gone = places.parent.path().join("Gone");
-    let list = estel_io::recent::touched(Vec::new(), &gone, "Gone", "t".into());
+    let list = estel_io::recent::touched(Vec::new(), &gone, "Gone", None, "t".into());
     estel_io::recent::write(&places.recent_file(), &list).unwrap();
     let win = launcher(cx, &places).await;
     click(cx, &win, ("launcher-recent", 0usize));
-    assert_eq!(
-        label(cx, &win, "dialog-title").as_deref(),
-        Some("Folder not found")
-    );
-    click(cx, &win, "dialog-cancel");
-    assert!(shows(cx, &win, "launcher-column"));
+    assert_eq!(label(cx, &win, "launcher-card").as_deref(), Some("Gone"));
+    press(cx, &win, "escape");
+    assert!(shows(cx, &win, "launcher-column") && !shows(cx, &win, "launcher-card"));
     assert!(!gone.exists());
 }
 
@@ -1097,10 +1094,10 @@ async fn a_project_opened_by_a_key_shows_its_recovery_window_without_a_ring(
     let pending = estel_io::journal::recovery_dir(&story).join(estel_io::journal::PENDING);
     std::fs::create_dir_all(&pending).unwrap();
     std::fs::write(pending.join(entry.pending_name(1)), entry.to_json()).unwrap();
-    let list = estel_io::recent::touched(Vec::new(), &story, "Story", "t1".into());
+    let list = estel_io::recent::touched(Vec::new(), &story, "Story", None, "t1".into());
     estel_io::recent::write(&places.recent_file(), &list).unwrap();
     let win = launcher(cx, &places).await;
-    press(cx, &win, "tab tab");
+    press(cx, &win, "tab tab tab tab tab tab");
     press(cx, &win, "enter");
     assert_eq!(project_folder(cx, &win).as_deref(), Some(story.as_path()));
     assert!(win.view.read_with(cx, |main, _| main.recovery.is_some()));

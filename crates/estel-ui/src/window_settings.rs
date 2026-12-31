@@ -227,7 +227,8 @@ impl MainWindow {
         }
     }
 
-    fn toast(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Shows `text` as a plain toast.
+    pub(crate) fn toast(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         let content = crate::kit::toast::ToastContent {
             text: SharedString::from(text.to_owned()),
             links: Vec::new(),

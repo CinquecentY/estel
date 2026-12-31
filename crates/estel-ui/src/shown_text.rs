@@ -33,10 +33,34 @@ pub const CHOOSE_ANOTHER: &str = "Choose Another…";
 /// The foreign folder's third button.
 pub const NEW_PROJECT_MORE: &str = "New Project…";
 
-/// The launcher: its two actions and the list of projects.
+/// The launcher: its wordmark, its actions and the list of projects.
+pub const WORDMARK: &str = "estel";
+pub const GET_STARTED: &str = "Get started";
 pub const NEW_PROJECT: &str = "New Project";
 pub const OPEN_PROJECT: &str = "Open Project Folder";
+pub const OPEN_COMMAND_PALETTE: &str = "Open Command Palette";
 pub const RECENT_PROJECTS: &str = "Recent projects";
+/// The switch between rows and cover tiles, and the mark on a tile without
+/// a cover.
+pub const RECENT_PROJECTS_VIEW: &str = "Recent projects view";
+pub const SHOW_AS_ROWS: &str = "Show as Rows";
+pub const SHOW_AS_TILES: &str = "Show as Cover Tiles";
+pub const ASTERISM: &str = "\u{2042}";
+/// The menu of a recent project, and the card of one whose folder is gone.
+pub const RECENT_PROJECT_MENU: &str = "Project menu";
+pub const OPEN: &str = "Open";
+pub const SET_COVER: &str = "Set Cover…";
+pub const REMOVE_COVER: &str = "Remove Cover";
+pub const SHOW_IN_FOLDER: &str = "Show in Folder";
+pub const REMOVE_FROM_RECENT: &str = "Remove from Recent";
+pub const FOLDER_NOT_FOUND: &str = "Folder not found";
+pub const LOCATE_FOLDER: &str = "Locate Folder…";
+/// The toasts of a cover or a folder that did not do as asked.
+pub const COVER_NOT_A_PICTURE: &str = "Couldn’t set the cover. Choose a PNG, JPEG or WebP picture.";
+pub const COVER_NOT_WRITTEN: &str =
+    "Couldn’t set the cover. Check that the project folder is writable and the disk isn’t full.";
+pub const TRASH_FAILED: &str = "Couldn’t move to Trash";
+pub const FOLDER_DID_NOT_OPEN: &str = "Couldn’t open the folder.";
 /// The New Project dialog.
 pub const PROJECT_NAME: &str = "Project name";
 pub const LOCATION: &str = "Location";
@@ -339,9 +363,28 @@ const ALL: &[&str] = &[
     CANCEL,
     CHOOSE_ANOTHER,
     NEW_PROJECT_MORE,
+    WORDMARK,
+    GET_STARTED,
     NEW_PROJECT,
     OPEN_PROJECT,
+    OPEN_COMMAND_PALETTE,
     RECENT_PROJECTS,
+    RECENT_PROJECTS_VIEW,
+    SHOW_AS_ROWS,
+    SHOW_AS_TILES,
+    ASTERISM,
+    RECENT_PROJECT_MENU,
+    OPEN,
+    SET_COVER,
+    REMOVE_COVER,
+    SHOW_IN_FOLDER,
+    REMOVE_FROM_RECENT,
+    FOLDER_NOT_FOUND,
+    LOCATE_FOLDER,
+    COVER_NOT_A_PICTURE,
+    COVER_NOT_WRITTEN,
+    TRASH_FAILED,
+    FOLDER_DID_NOT_OPEN,
     PROJECT_NAME,
     LOCATION,
     CHOOSE,
@@ -873,8 +916,8 @@ mod tests {
             .lines()
             .filter(|line| {
                 line.starts_with("pub const ")
-                    && !line.contains("FOLDER:")
-                    && !line.contains("COUNT:")
+                    && !line.starts_with("pub const FOLDER:")
+                    && !line.starts_with("pub const COUNT:")
             })
             .count();
         assert_eq!(declared, ALL.len());

@@ -235,7 +235,7 @@ impl MainWindow {
         self.write_tabs(cx);
         self.save_place();
         self.end_zen();
-        self.session.update(cx, |session, _| session.release());
+        self.let_go(cx);
     }
 
     /// The program quits: what can be saved is saved, the page is written
@@ -250,7 +250,7 @@ impl MainWindow {
         self.write_tabs(cx);
         self.save_place();
         self.zen = zen::ZenState::default();
-        self.session.update(cx, |session, _| session.release());
+        self.let_go(cx);
     }
 
     /// Notes the window's size and place, unless it is minimised or full
@@ -610,10 +610,10 @@ impl Render for MainWindow {
             }
             chrome.push(self.status_bar(cx));
             root = self.zen_layers(root, chrome, window, cx);
-            root = root.child(self.tooltips.clone());
         } else {
             root = root.children(chrome).child(self.launcher(window, cx));
         }
+        root = root.child(self.tooltips.clone());
         root = self.with_zen_keys(self.with_pane_keys(root, cx), cx);
         root = self.with_palette_keys(self.with_settings_keys(root, cx), cx);
         root = self.with_overlays(root, window, cx);
@@ -758,7 +758,7 @@ fn open_window_of(
                     edge_grab: None,
                     edge_dragged: false,
                     edge_click: None,
-                    recents: launcher::Recents::read(config.as_ref().map(ConfigFile::recent_file)),
+                    recents: launcher::Recents::read(config.as_ref()),
                     launcher: launcher::LauncherFocus::new(cx),
                     documents,
                     new_project: None,
