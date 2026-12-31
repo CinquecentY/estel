@@ -134,6 +134,9 @@ icons! {
     "option" => OPTION,
     "arrow-fat-up" => ARROW_FAT_UP,
     "command" => COMMAND,
+    // The menu of a recent project.
+    "image" => IMAGE,
+    "folder-open" => FOLDER_OPEN,
 }
 
 /// Where asset paths of icons start.
@@ -245,6 +248,9 @@ mod tests {
         "option",
         "arrow-fat-up",
         "command",
+        // Named by the menu of a recent project.
+        "image",
+        "folder-open",
     ];
 
     /// The icons that are drawn in Duotone when active.
