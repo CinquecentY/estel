@@ -227,10 +227,22 @@ pub fn new_temp_folder(prefix: &str) -> Result<PathBuf, FileError> {
 }
 
 /// Whether `a` and `b` name the same folder, however each is spelled: each
-/// as the system resolves it, or as given when it cannot be resolved.
+/// as [`resolved`] gives it.
 pub fn same_folder(a: &Path, b: &Path) -> bool {
-    let resolved = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     resolved(a) == resolved(b)
+}
+
+/// `path` as the system resolves it. A path that is not there yet is the
+/// nearest folder above it that is, resolved, with the rest as written; a
+/// path with no such folder is as given.
+pub fn resolved(path: &Path) -> PathBuf {
+    if let Ok(full) = std::fs::canonicalize(path) {
+        return full;
+    }
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) if !parent.as_os_str().is_empty() => resolved(parent).join(name),
+        _ => path.to_path_buf(),
+    }
 }
 
 /// Makes `at` a link to the folder `to` for a test: a symbolic link on
@@ -261,7 +273,8 @@ mod tests {
 
     /// One folder by other spellings is the same folder; letters of another
     /// case are the same folder only where the system does not tell them
-    /// apart; a folder that is not there is only itself as written.
+    /// apart; a folder that is not there is the nearest folder that is,
+    /// resolved, and the rest as written.
     #[test]
     fn a_folder_is_the_same_by_any_spelling_the_system_resolves() {
         let root = tempfile::tempdir().unwrap();
@@ -284,6 +297,26 @@ mod tests {
         }
         assert!(same_folder(&gone, &gone));
         assert!(!same_folder(&gone, &root.path().join("Elsewhere")));
+        // A folder not made yet is the same through any spelling of the
+        // nearest folder that is there; another name under it is not.
+        let later = story.join("Later");
+        for (other, same) in [
+            (
+                root.path()
+                    .join("Story")
+                    .join("..")
+                    .join("Story")
+                    .join("Later"),
+                true,
+            ),
+            (root.path().join(".").join("Story").join("Later"), true),
+            (story.join("Later").join("Inside"), false),
+            (story.join("Sooner"), false),
+            (root.path().join("Other").join("Later"), false),
+        ] {
+            assert_eq!(same_folder(&later, &other), same, "{}", other.display());
+            assert_eq!(same_folder(&other, &later), same, "{}", other.display());
+        }
     }
 
     fn names(folder: &std::path::Path) -> Vec<String> {
