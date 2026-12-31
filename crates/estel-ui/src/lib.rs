@@ -847,6 +847,8 @@ pub fn install_fonts(cx: &App) {
 #[cfg(feature = "driver")]
 fn bind_driver_chords(cx: &mut App) {
     use gpui_kit::KeyBinding;
+    use prose::typography::ParagraphStyle;
+    use theme::ThemeName;
     cx.bind_keys([
         KeyBinding::new("ctrl-shift-f1", SetTheme(ThemeName::SlateDark), None),
         KeyBinding::new("ctrl-shift-f2", SetTheme(ThemeName::WarmLight), None),
