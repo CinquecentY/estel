@@ -12,6 +12,7 @@ use gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext, VisualTestCo
 
 mod blocks;
 mod bubble;
+mod edges;
 
 const MANIFEST: &str = "title: Formatting
 manuscript:

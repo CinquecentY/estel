@@ -142,7 +142,8 @@ pub struct Placed {
 /// when that fits, else above it, else on the side with more room; from
 /// its left edge when that fits, else ending at its right edge; then kept
 /// [`WINDOW_MARGIN`] inside the window, or as near the edge as the anchor
-/// is when that is nearer.
+/// is when that is nearer. A menu hung off a button never covers it, even
+/// where the window is too short for it on either side.
 pub fn place_menu(anchor: Area, size: (f32, f32), window: (f32, f32)) -> Placed {
     let (width, height) = size;
     let (right_limit, bottom_limit) = (window.0 - WINDOW_MARGIN, window.1 - WINDOW_MARGIN);
@@ -172,6 +173,13 @@ pub fn place_menu(anchor: Area, size: (f32, f32), window: (f32, f32)) -> Placed 
     let clamp = |value: f32, size: f32, near: f32, far: f32, whole: f32| {
         value.min(whole - margin(far) - size).max(margin(near))
     };
+    let inside_y = clamp(
+        y,
+        height,
+        anchor.y,
+        window.1 - anchor.y - anchor.height,
+        window.1,
+    );
     Placed {
         x: clamp(
             x,
@@ -180,13 +188,11 @@ pub fn place_menu(anchor: Area, size: (f32, f32), window: (f32, f32)) -> Placed 
             window.0 - anchor.x - anchor.width,
             window.0,
         ),
-        y: clamp(
-            y,
-            height,
-            anchor.y,
-            window.1 - anchor.y - anchor.height,
-            window.1,
-        ),
+        y: match (hung, above) {
+            (false, _) => inside_y,
+            (true, true) => inside_y.min(anchor.y - height),
+            (true, false) => inside_y.max(anchor.y + anchor.height),
+        },
         above,
         left,
     }

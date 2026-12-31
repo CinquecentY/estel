@@ -318,11 +318,14 @@ impl ProseView {
         let colour = |token| theme.color(token).rgba();
         let (x, y) = rules::plus_place(self.column_left, top, height);
         let (left, page_top) = self.window_origin();
+        // The menu hangs the gap away from the line and the `+`, on
+        // whichever side it opens.
+        let (upper, lower) = (top.min(y), (top + height).max(y + rules::PLUS));
         let anchor = Area {
             x: left + x,
-            y: page_top + top + height,
+            y: page_top + upper - rules::BLOCK_MENU_GAP,
             width: rules::PLUS,
-            height: rules::BLOCK_MENU_GAP,
+            height: lower - upper + 2.0 * rules::BLOCK_MENU_GAP,
         };
         div()
             .id("format-plus")
