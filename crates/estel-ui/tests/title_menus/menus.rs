@@ -97,8 +97,7 @@ async fn each_menu_holds_the_designs_rows_and_nothing_else(cx: &mut TestAppConte
 }
 
 /// Each menu hangs from the bar's lower edge, its width as the design's,
-/// never over its own button: the story menu from its button's fill, the
-/// Estel menu as far left as the kit keeps menus from the window's edge.
+/// never over its own button, each from its button's fill.
 #[gpui_kit::test]
 async fn each_menu_hangs_from_the_bars_edge_under_its_button(cx: &mut TestAppContext) {
     let slack = 1.0 / 1.25 + 0.001;
@@ -111,18 +110,12 @@ async fn each_menu_hangs_from_the_bars_edge_under_its_button(cx: &mut TestAppCon
         draw(cx, &win);
         // Opened by the keys, the menu has no motion: it is drawn in place.
         with(cx, &win, |window, cx| window.blur(cx));
-        for (menu, wide, left) in [
-            (TitleMenu::Estel, 272.0, None),
-            (TitleMenu::Story, 256.0, Some(())),
-        ] {
+        for (menu, wide) in [(TitleMenu::Estel, 272.0), (TitleMenu::Story, 256.0)] {
             let at = place(cx, &win, button(menu)).unwrap();
             press(cx, &win, "tab");
             press(cx, &win, "enter");
             let drawn = place(cx, &win, "menu").expect("the menu is drawn");
-            let expected_left = match left {
-                Some(()) => at.0,
-                None => estel_ui::kit::menu::WINDOW_MARGIN,
-            };
+            let expected_left = at.0;
             assert!(
                 (drawn.1 - 36.0).abs() <= slack,
                 "{menu:?} at {width}: top {drawn:?}"

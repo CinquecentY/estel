@@ -136,7 +136,8 @@ pub struct Placed {
 /// Puts a menu of `size` next to `anchor`: under it and from its left edge
 /// when that fits, else above it, else on the side with more room; from
 /// its left edge when that fits, else ending at its right edge; then kept
-/// [`WINDOW_MARGIN`] inside the window.
+/// [`WINDOW_MARGIN`] inside the window, or as near the edge as the anchor
+/// is when that is nearer.
 pub fn place_menu(anchor: Area, size: (f32, f32), window: (f32, f32)) -> Placed {
     let (width, height) = size;
     let (right_limit, bottom_limit) = (window.0 - WINDOW_MARGIN, window.1 - WINDOW_MARGIN);
@@ -156,10 +157,31 @@ pub fn place_menu(anchor: Area, size: (f32, f32), window: (f32, f32)) -> Placed 
     } else {
         anchor.x
     };
-    let clamp = |value: f32, size: f32, limit: f32| value.min(limit - size).max(WINDOW_MARGIN);
+    // Hung off a button, a menu is never pushed further from the window's
+    // edge than its button is; at the pointer it keeps the margin.
+    let hung = anchor.width > 0.0 || anchor.height > 0.0;
+    let margin = |room: f32| match hung {
+        true => WINDOW_MARGIN.min(room.max(0.0)),
+        false => WINDOW_MARGIN,
+    };
+    let clamp = |value: f32, size: f32, near: f32, far: f32, whole: f32| {
+        value.min(whole - margin(far) - size).max(margin(near))
+    };
     Placed {
-        x: clamp(x, width, right_limit),
-        y: clamp(y, height, bottom_limit),
+        x: clamp(
+            x,
+            width,
+            anchor.x,
+            window.0 - anchor.x - anchor.width,
+            window.0,
+        ),
+        y: clamp(
+            y,
+            height,
+            anchor.y,
+            window.1 - anchor.y - anchor.height,
+            window.1,
+        ),
         above,
         left,
     }
@@ -644,7 +666,17 @@ impl Render for MenuView {
                 }))
             });
         let origin = point(px(self.placed.x + pose.dx), px(self.placed.y + pose.dy));
-        let positioner = Positioner::corner(Anchor::TopLeft, origin).margin(px(WINDOW_MARGIN));
+        // The placement already keeps the menu inside the window, nearer
+        // the edge than the margin only where its button is.
+        let viewport = window.viewport_size();
+        let room = [
+            self.placed.x,
+            self.placed.y,
+            f32::from(viewport.width) - self.placed.x - self.width,
+            f32::from(viewport.height) - self.placed.y - menu_height(&self.entries),
+        ];
+        let margin = room.into_iter().fold(WINDOW_MARGIN, f32::min).max(0.0);
+        let positioner = Positioner::corner(Anchor::TopLeft, origin).margin(px(margin));
         // A menu that is going takes no press any more.
         let positioner = if closing {
             positioner
@@ -728,6 +760,37 @@ mod tests {
         assert!(placed.y >= WINDOW_MARGIN && placed.x >= WINDOW_MARGIN);
         let placed = place_menu(point_at(2.0, 2.0), (200.0, 100.0), WINDOW);
         assert_eq!((placed.x, placed.y), (WINDOW_MARGIN, WINDOW_MARGIN));
+    }
+
+    /// A menu hung off a button is never pushed further from the window's
+    /// edge than its button is; at the pointer it keeps the margin.
+    #[test]
+    fn a_menu_hung_off_a_button_stays_as_near_the_edge_as_its_button() {
+        let button = |x: f32, width: f32| Area {
+            x,
+            y: 6.0,
+            width,
+            height: 30.0,
+        };
+        let cases = [
+            // (anchor, the menu's left edge)
+            (button(4.0, 70.0), 4.0),
+            (button(0.0, 70.0), 0.0),
+            (button(20.0, 70.0), 20.0),
+            // At the right edge it ends where its button ends.
+            (button(1366.0, 70.0), 1164.0),
+            (button(1370.0, 70.0), 1168.0),
+            (button(1300.0, 70.0), 1098.0),
+            (point_at(2.0, 2.0), WINDOW_MARGIN),
+            (point_at(1439.0, 2.0), 1440.0 - WINDOW_MARGIN - 272.0),
+        ];
+        let wrong: Vec<String> = cases
+            .iter()
+            .map(|(anchor, x)| (anchor, x, place_menu(*anchor, (272.0, 158.0), WINDOW).x))
+            .filter(|(_, x, got)| (*got - **x).abs() > 0.001)
+            .map(|(anchor, x, got)| format!("{anchor:?}: at {got}, not {x}"))
+            .collect();
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     fn placed(above: bool, left: bool) -> Placed {
