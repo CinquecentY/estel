@@ -11,7 +11,7 @@
 use std::path::{Path, PathBuf};
 
 use estel_io::fs::same_folder;
-use gpui_kit::{AnyWindowHandle, App, Context, PathPromptOptions, Window, WindowBounds};
+use gpui_kit::{AnyWindowHandle, App, Context, PathPromptOptions, Task, Window, WindowBounds};
 
 use crate::config_file::ConfigFile;
 use crate::second_launch::{Cue, bring_forward};
@@ -129,6 +129,21 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(opening) = self.open_folder(folder, asker, window, cx) {
+            opening.detach();
+        }
+    }
+
+    /// [`Self::open_folder_here`]; when the folder opens in a new window,
+    /// the opening, which ends true once that window is open and holds the
+    /// project (its lock taken), false when the window could not be made.
+    pub(crate) fn open_folder(
+        &mut self,
+        folder: PathBuf,
+        asker: Asker,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Task<bool>> {
         let cue = Cue::of(asker, window);
         let handed = asker == Asker::SecondLaunch;
         // Asked by another start, this window comes forward when it is
@@ -152,34 +167,37 @@ impl MainWindow {
                 let here = window.window_handle();
                 cx.defer(move |cx| bring_forward(here, cue, cx));
             }
-            return;
+            return None;
         }
         if let Some(holder) = window_holding(&folder, cx) {
             // This window is being dealt with; the other comes forward after.
             window.defer(cx, move |_, cx| bring_forward(holder, cue, cx));
-            return;
+            return None;
         }
         let session = match open_project_folder(&folder) {
             Ok(session) => session,
             Err(notice) => {
                 self.show_dialog(notice, window, cx);
                 forward_here(window);
-                return;
+                return None;
             }
         };
         if open.is_some() || (handed && !self.may_switch()) {
             let opener = Opener::of(self, window, cx);
-            window.defer(cx, move |_, cx| {
-                let opening = crate::open_window_from(cx, opener, session, None);
-                cx.spawn(async move |cx| match opening.await {
+            // After this window's update, as the window opens.
+            return Some(cx.spawn(async move |_, cx| {
+                let opening = cx.update(|cx| crate::open_window_from(cx, opener, session, None));
+                match opening.await {
                     Ok((handle, _)) => {
                         let _ = handle.update(cx, |_, window, _| window.activate_window());
+                        true
                     }
-                    Err(error) => eprintln!("estel: the new window did not open: {error}"),
-                })
-                .detach();
-            });
-            return;
+                    Err(error) => {
+                        eprintln!("estel: the new window did not open: {error}");
+                        false
+                    }
+                }
+            }));
         }
         if self.notice.is_some() {
             self.overlays.controller.close_floating();
@@ -188,5 +206,6 @@ impl MainWindow {
         self.install(session, window, cx);
         self.remember_project(cx);
         forward_here(window);
+        None
     }
 }

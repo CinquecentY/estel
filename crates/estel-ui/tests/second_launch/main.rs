@@ -18,6 +18,7 @@ mod support;
 mod cue;
 mod handed;
 mod last_used;
+mod late;
 mod process;
 
 pub use support::{Win, draw, with};
@@ -123,7 +124,10 @@ pub fn hand_over_received(
     let told = answer.clone();
     let folder = folder.map(Path::to_path_buf);
     let told = move |taken| told.set(Some(taken));
-    cx.update(|cx| estel_ui::second_launch::take(folder, received, told, cx));
+    if let Some(opening) = cx.update(|cx| estel_ui::second_launch::take(folder, received, told, cx))
+    {
+        opening.detach();
+    }
     cx.run_until_parked();
     answer.get()
 }

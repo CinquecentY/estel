@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use estel_io::single_instance::{self, Channel, Inbox, Start};
-use gpui_kit::{AnyWindowHandle, App, Context, Entity, Global, Window};
+use gpui_kit::{AnyWindowHandle, App, Context, Entity, Global, Task, Window};
 
 use crate::project_switch::Asker;
 use crate::shown_text as shown;
@@ -70,7 +70,12 @@ pub(crate) fn listen(channel: Result<Inbox, String>, config: Option<&Path>, cx: 
         loop {
             let handed = inbox.next().await;
             let (folder, received) = (handed.folder.clone(), handed.received);
-            cx.update(|cx| take(folder, received, |taken| handed.answer(taken), cx));
+            // One at a time: the next waits until this one's window holds
+            // its folder, so it finds that window.
+            let opening = cx.update(|cx| take(folder, received, |taken| handed.answer(taken), cx));
+            if let Some(opening) = opening {
+                opening.await;
+            }
         }
     })
     .detach();
@@ -104,32 +109,74 @@ fn last_used(cx: &App) -> Option<(AnyWindowHandle, Entity<MainWindow>)> {
     (at < windows.len()).then(|| windows.swap_remove(at))
 }
 
+/// When a start that handed a folder over is answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    /// At once: the program is ending, the start goes on by itself.
+    NotTaken,
+    /// At once: what it asked for is done.
+    Taken,
+    /// Once the folder's new window is open and holds its project.
+    OnceOpened,
+}
+
+/// A start is told "taken" only by a program that will still act on it.
+/// With no main window left the program is ending. A folder that opens in
+/// a new window is answered only once that window holds it: until then a
+/// close of the window it was asked from can still end the program.
+fn answer_for(window_left: bool, opening: bool) -> Answer {
+    match (window_left, opening) {
+        (false, _) => Answer::NotTaken,
+        (true, false) => Answer::Taken,
+        (true, true) => Answer::OnceOpened,
+    }
+}
+
 /// Takes a folder, or none, that another start handed over, unless the
 /// listener `received` it so long ago that the start has stopped waiting:
-/// that is dropped unanswered. Otherwise `answer` is told first whether
-/// the program takes it, before anything opens: not when no main window is
-/// left (the program is ending). Then the last used window comes forward,
-/// or the window holding the folder, or the folder opens as if asked for
-/// from the last used window.
-pub fn take(folder: Option<PathBuf>, received: Instant, answer: impl FnOnce(bool), cx: &mut App) {
+/// that is dropped unanswered. Otherwise the last used window comes
+/// forward, or the window holding the folder, or the folder opens as if
+/// asked for from the last used window; then `answer` is told whether the
+/// program took it, as [`answer_for`] says. With no main window left the
+/// program is ending and does not take it. A folder opening in a new
+/// window gives back the opening, which answers when it ends.
+#[must_use]
+pub fn take(
+    folder: Option<PathBuf>,
+    received: Instant,
+    answer: impl FnOnce(bool) + 'static,
+    cx: &mut App,
+) -> Option<Task<()>> {
     // Its start has stopped waiting and gone on by itself.
     if received.elapsed() >= single_instance::ANSWER_WITHIN {
-        return;
+        return None;
     }
     let last = last_used(cx);
-    answer(last.is_some());
-    let Some((last, main)) = last else {
-        return;
+    let opening = match (&last, folder) {
+        (None, _) => None,
+        (Some((last, _)), None) => {
+            bring_forward(*last, Cue::SecondLaunch, cx);
+            None
+        }
+        (Some((last, main)), Some(folder)) => last
+            .update(cx, |_, window, cx| {
+                main.update(cx, |main, cx| {
+                    main.open_folder(folder, Asker::SecondLaunch, window, cx)
+                })
+            })
+            .ok()
+            .flatten(),
     };
-    let Some(folder) = folder else {
-        bring_forward(last, Cue::SecondLaunch, cx);
-        return;
-    };
-    let _ = last.update(cx, |_, window, cx| {
-        main.update(cx, |main, cx| {
-            main.open_folder_here(folder, Asker::SecondLaunch, window, cx)
-        })
-    });
+    match answer_for(last.is_some(), opening.is_some()) {
+        Answer::NotTaken => answer(false),
+        Answer::Taken => answer(true),
+        // Ended before it opened, the program never answers: the start
+        // sees the connection close and goes on by itself.
+        Answer::OnceOpened => {
+            return opening.map(|opening| cx.spawn(async move |_| answer(opening.await)));
+        }
+    }
+    None
 }
 
 /// Where the cue shows when the focus is refused.
@@ -260,6 +307,9 @@ fn notify(target: AnyWindowHandle, text: String, cx: &mut App) {
         });
     }
 }
+
+#[cfg(test)]
+mod answer_tests;
 
 #[cfg(test)]
 mod tests {

@@ -328,3 +328,11 @@ fn a_start_is_taken_after_many_that_connected_and_closed_at_once() {
     let outcome = outcome.recv_timeout(BOUND).expect("the start ends in time");
     assert!(matches!(outcome, Start::HandedOver), "{outcome:?}");
 }
+
+/// The start stopped waiting (its reply thread let go of the answer): an
+/// answer that comes after that is dropped without a word.
+#[test]
+fn an_answer_after_its_start_stopped_waiting_is_let_go() {
+    handed("late").answer(true);
+    handed("late").answer(false);
+}
