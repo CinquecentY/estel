@@ -10,7 +10,7 @@ use estel_ui::theme::ThemeName;
 use estel_workspace::WorkspaceSession;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{TestAppContext, VisualTestContext};
-use support::{Win, label, open, press, project, refuse_writes, shows, with};
+use support::{Win, first_text, label, open, press, project, refuse_writes, shows, with};
 
 const ONE: (&str, &str) = (
     "a.md",
@@ -93,4 +93,25 @@ async fn the_save_prompt_opens_without_a_ring_even_after_a_key(cx: &mut TestAppC
     press(cx, &win, "tab");
     assert!(shows(cx, &win, "focus-ring"));
     press(cx, &win, "escape");
+}
+
+#[gpui_kit::test]
+async fn enter_or_space_on_the_recovery_windows_close_closes_it_once(cx: &mut TestAppContext) {
+    for key in ["enter", "space"] {
+        let dir = project(&[ONE]);
+        leave_pending(dir.path());
+        let (session, _) = WorkspaceSession::open_project(dir.path()).unwrap();
+        let win = open(cx, session, ThemeName::SlateDark).await;
+        let before = first_text(cx, &win);
+        press(cx, &win, "tab tab tab");
+        assert_eq!(stop(cx, &win), "close", "{key}");
+        press(cx, &win, key);
+        let open = win.view.read_with(cx, |main, _| main.recovery.is_some());
+        assert!(!open, "{key}: the recovery window closed");
+        assert_eq!(
+            first_text(cx, &win),
+            before,
+            "{key}: nothing reached the page"
+        );
+    }
 }
