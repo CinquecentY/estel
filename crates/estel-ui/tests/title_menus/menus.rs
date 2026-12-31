@@ -45,7 +45,7 @@ fn rows(cx: &mut TestAppContext, win: &Win) -> Vec<Expected> {
                     let label: &'static str = Box::leak(item.label.to_string().into_boxed_str());
                     Some((item.icon.unwrap_or(""), label, item.shortcut))
                 }
-                MenuEntry::Separator => None,
+                MenuEntry::Separator | MenuEntry::Heading(_) => None,
             })
             .collect()
     })

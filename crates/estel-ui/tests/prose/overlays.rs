@@ -106,7 +106,7 @@ fn menu_labels(page: &Page) -> Option<Vec<String>> {
                 .iter()
                 .map(|entry| match entry {
                     MenuEntry::Item(item) => item.label.to_string(),
-                    MenuEntry::Separator => "—".to_owned(),
+                    MenuEntry::Separator | MenuEntry::Heading(_) => "—".to_owned(),
                 })
                 .collect(),
         )

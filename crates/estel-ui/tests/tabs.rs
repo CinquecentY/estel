@@ -621,7 +621,8 @@ fn menu_rows(cx: &mut TestAppContext, win: &Win) -> Vec<String> {
                     let muted = if item.muted { " (muted)" } else { "" };
                     format!("{}{shortcut}{muted}", item.label)
                 }
-                estel_ui::kit::menu::MenuEntry::Separator => "---".to_owned(),
+                estel_ui::kit::menu::MenuEntry::Separator
+                | estel_ui::kit::menu::MenuEntry::Heading(_) => "---".to_owned(),
             })
             .collect()
     })

@@ -202,7 +202,8 @@ fn menu_rows(cx: &mut TestAppContext, win: &Win) -> Vec<String> {
                     item.label,
                     if item.muted { " (muted)" } else { "" }
                 )),
-                estel_ui::kit::menu::MenuEntry::Separator => None,
+                estel_ui::kit::menu::MenuEntry::Separator
+                | estel_ui::kit::menu::MenuEntry::Heading(_) => None,
             })
             .collect()
     })

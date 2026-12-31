@@ -31,6 +31,7 @@ use estel_workspace::overlay::Layer;
 
 use crate::keymap::{Platform, Shortcut, shown};
 use crate::kit::keycap::menu_keys;
+use crate::kit::text::MENU_HEADING;
 use crate::prose::layout::MONO_FONT;
 use crate::prose::motion::ease_out;
 use crate::theme::{ActiveTheme, Theme, Token, TokenValue};
@@ -55,6 +56,8 @@ pub const SHORTCUT_GAP: f32 = 20.0;
 pub const SEPARATOR: f32 = 1.0;
 pub const SEPARATOR_MARGIN_Y: f32 = 4.0;
 pub const SEPARATOR_MARGIN_X: f32 = 6.0;
+/// A heading: 6 px above its words, 4 px below, 8 px at the sides.
+pub const HEADING_PADDING: (f32, f32, f32) = (6.0, 4.0, 8.0);
 /// How far a menu keeps from the window's edges.
 pub const WINDOW_MARGIN: f32 = 8.0;
 /// How far a menu opened by the pointer drifts into place.
@@ -90,17 +93,19 @@ pub struct MenuItem {
     pub shortcut: Option<Shortcut>,
     /// Plain text in mono on the right, where a row shows what to type
     /// instead of a key.
-    pub hint: Option<&'static str>,
+    pub hint: Option<SharedString>,
     pub action: MenuAction,
     /// Shown in the muted ink; choosing it does nothing.
     pub muted: bool,
 }
 
-/// A row, or a hairline between groups of rows.
+/// A row, a hairline between groups of rows, or the heading of a group,
+/// which the keys and the pointer pass over as they pass the hairline.
 #[derive(Clone)]
 pub enum MenuEntry {
     Item(MenuItem),
     Separator,
+    Heading(SharedString),
 }
 
 /// What the menu tells whoever opened it.
@@ -263,6 +268,9 @@ pub fn menu_height(entries: &[MenuEntry]) -> f32 {
         .map(|entry| match entry {
             MenuEntry::Item(_) => ROW_HEIGHT,
             MenuEntry::Separator => SEPARATOR + 2.0 * SEPARATOR_MARGIN_Y,
+            MenuEntry::Heading(_) => {
+                HEADING_PADDING.0 + MENU_HEADING.line_height + HEADING_PADDING.1
+            }
         })
         .sum();
     rows + 2.0 * (PADDING + BORDER)
@@ -305,7 +313,7 @@ pub fn row_by_letter(entries: &[MenuEntry], from: Option<usize>, letter: char) -
         .map(|offset| (start + offset) % count)
         .find(|&index| match &entries[index] {
             MenuEntry::Item(item) => !item.muted && item.label.to_lowercase().starts_with(&wanted),
-            MenuEntry::Separator => false,
+            MenuEntry::Separator | MenuEntry::Heading(_) => false,
         })
 }
 
@@ -531,7 +539,8 @@ impl MenuView {
                         Token::TextSecondary
                     }))
             }))
-            .child(item.label.clone())
+            // A label too long for the menu ends in an ellipsis.
+            .child(div().min_w_0().truncate().child(item.label.clone()))
             .children(item.shortcut.map(|shortcut| {
                 trailing().child(menu_keys(
                     &format!("menu-keys-{index}"),
@@ -542,6 +551,7 @@ impl MenuView {
             }))
             .children(
                 item.hint
+                    .clone()
                     .map(|hint| trailing().text_color(colour(shortcut_token)).child(hint)),
             )
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -598,6 +608,18 @@ impl Render for MenuView {
                     .mx(px(SEPARATOR_MARGIN_X))
                     .flex_none()
                     .bg(colour(Token::BorderSubtle))
+                    .into_any_element(),
+                MenuEntry::Heading(words) => MENU_HEADING
+                    .apply(div(), &theme)
+                    .id(("menu-heading", index))
+                    .role(Role::Heading)
+                    .aria_label(words.clone())
+                    .pt(px(HEADING_PADDING.0))
+                    .pb(px(HEADING_PADDING.1))
+                    .px(px(HEADING_PADDING.2))
+                    .flex_none()
+                    .child(MENU_HEADING.text(words))
+                    .test_support()
                     .into_any_element(),
             })
             .collect();

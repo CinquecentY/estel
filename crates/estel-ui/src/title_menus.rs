@@ -72,6 +72,48 @@ fn row(
     })
 }
 
+/// How many projects the story's menu lists.
+pub const MENU_RECENTS: usize = 5;
+
+impl MainWindow {
+    /// The story's menu's list of the projects opened lately: a hairline,
+    /// the heading, then up to `MENU_RECENTS` other projects, newest first,
+    /// each with how long ago it was open. Nothing without another project.
+    fn recent_rows(&self, this: WeakEntity<Self>, cx: &App) -> Vec<MenuEntry> {
+        let own = self.session.read(cx).folder();
+        let same = |a: &Path, b: &Path| match (a.canonicalize(), b.canonicalize()) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => a == b,
+        };
+        let now = estel_io::recent::now();
+        let rows: Vec<MenuEntry> = (self.recents.list.iter())
+            .filter(|entry| !own.is_some_and(|own| same(own, &entry.path)))
+            .take(MENU_RECENTS)
+            .map(|entry| {
+                let folder = entry.path.clone();
+                MenuEntry::Item(MenuItem {
+                    icon: Some("book-open-text"),
+                    label: entry.title.clone().into(),
+                    shortcut: None,
+                    hint: crate::launcher::entry::age_of(&entry.time, &now).map(Into::into),
+                    action: after_close(this.clone(), move |main, window, cx| {
+                        main.open_folder_here(folder.clone(), window, cx)
+                    }),
+                    muted: false,
+                })
+            })
+            .collect();
+        if rows.is_empty() {
+            return rows;
+        }
+        let heading = MenuEntry::Heading(shown::RECENT_PROJECTS.into());
+        [MenuEntry::Separator, heading]
+            .into_iter()
+            .chain(rows)
+            .collect()
+    }
+}
+
 /// Opens the log folder `folder`, made first when it is missing.
 pub(crate) fn open_log_folder_in(
     folder: Option<&Path>,
@@ -209,9 +251,12 @@ impl MainWindow {
                         "x",
                         shown::CLOSE_PROJECT,
                         None,
-                        after_close(this, Self::close_to_launcher),
+                        after_close(this.clone(), Self::close_to_launcher),
                     ),
-                ],
+                ]
+                .into_iter()
+                .chain(self.recent_rows(this, cx))
+                .collect(),
             ),
         };
         let spec = MenuSpec {

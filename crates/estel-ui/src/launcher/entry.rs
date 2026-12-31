@@ -71,6 +71,12 @@ pub(crate) fn short_words(count: u64) -> String {
     }
 }
 
+/// How long ago `time` was at `now`, in the launcher's short form; none
+/// for a time that cannot be read.
+pub(crate) fn age_of(time: &str, now: &str) -> Option<String> {
+    recent::age(time, now).map(age)
+}
+
 /// How long ago, in the launcher's short form: 2h ago.
 fn age(age: recent::Age) -> String {
     use recent::AgeUnit::*;

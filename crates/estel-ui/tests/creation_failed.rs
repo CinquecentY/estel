@@ -26,7 +26,8 @@ fn choose(cx: &mut TestAppContext, win: &Win, label: &str) {
             .iter()
             .filter_map(|entry| match entry {
                 estel_ui::kit::menu::MenuEntry::Item(item) => Some(item.label.to_string()),
-                estel_ui::kit::menu::MenuEntry::Separator => None,
+                estel_ui::kit::menu::MenuEntry::Separator
+                | estel_ui::kit::menu::MenuEntry::Heading(_) => None,
             })
             .collect()
     });
@@ -83,7 +84,8 @@ fn menu_rows(cx: &mut TestAppContext, win: &Win) -> Vec<String> {
             .iter()
             .filter_map(|entry| match entry {
                 estel_ui::kit::menu::MenuEntry::Item(item) => Some(item.label.to_string()),
-                estel_ui::kit::menu::MenuEntry::Separator => None,
+                estel_ui::kit::menu::MenuEntry::Separator
+                | estel_ui::kit::menu::MenuEntry::Heading(_) => None,
             })
             .collect()
     })

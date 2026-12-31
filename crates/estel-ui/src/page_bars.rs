@@ -661,7 +661,7 @@ impl MainWindow {
                     icon: Some(block.icon),
                     label: block.name.into(),
                     shortcut: None,
-                    hint: Some(block.hint),
+                    hint: Some(block.hint.into()),
                     action: std::rc::Rc::new(move |_: &mut Window, cx: &mut App| {
                         page.update(cx, |page, cx| page.run_command(command, cx));
                     }),

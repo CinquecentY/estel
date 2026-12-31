@@ -27,6 +27,17 @@ pub const SECTION_TITLE: TextStyle = TextStyle {
     ink: Token::TextMuted,
 };
 
+/// A heading over a group of a menu's rows ("Recent projects"); the line
+/// is the menu's own, as the design leaves it.
+pub const MENU_HEADING: TextStyle = TextStyle {
+    size: 11.0,
+    weight: 600.0,
+    line_height: 13.0,
+    uppercase: true,
+    tracking_em: 0.04,
+    ink: Token::TextMuted,
+};
+
 /// The title in a dock's header ("Manuscript").
 pub const DOCK_TITLE: TextStyle = TextStyle {
     size: 13.0,
