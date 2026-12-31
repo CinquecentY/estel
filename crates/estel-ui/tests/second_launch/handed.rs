@@ -3,7 +3,8 @@
 //! holds opens as if the last used window had asked for it; a folder that
 //! does not open shows its dialog there. A waiting prompt stands, a busy
 //! Launcher is left as it is, a quit that goes on takes the new window
-//! with it, and a program with no window left does not take it.
+//! with it, and a program that has begun to end, or has no window left,
+//! does not take it.
 
 use std::path::PathBuf;
 
@@ -276,4 +277,38 @@ async fn a_program_with_no_window_left_does_not_take_it(cx: &mut TestAppContext)
     assert_eq!(hand_over(cx, Some(glass.path())), Some(false));
     assert_eq!(hand_over(cx, None), Some(false));
     assert!(windows(cx).is_empty(), "nothing opens");
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Ending {
+    /// `Quit Estel` with nothing to ask about: every window goes.
+    QuitGoesOn,
+    /// The system quits the program.
+    SystemQuit,
+}
+
+#[gpui_kit::test]
+async fn a_program_that_has_begun_to_end_does_not_take_it(cx: &mut TestAppContext) {
+    for ending in [Ending::QuitGoesOn, Ending::SystemQuit] {
+        for handed in [true, false] {
+            let case = format!("{ending:?}, a folder handed over: {handed}");
+            let settings = Settings::new();
+            let glass = project_titled("Glass", "Glass words.");
+            let opened = project_titled("Opened", "Opened words.");
+            let win = open_project(cx, glass.path(), &settings).await;
+            match ending {
+                Ending::QuitGoesOn => {
+                    cx.update_window(win.handle, |_, window, cx| window.press("ctrl-q", cx))
+                        .unwrap();
+                }
+                Ending::SystemQuit => cx.quit(),
+            }
+            let folder = handed.then(|| opened.path());
+            assert_eq!(hand_over(cx, folder), Some(false), "{case}");
+            wait(cx, 200);
+            assert!(windows(cx).is_empty(), "{case}: nothing opens");
+            let lock = opened.path().join(".story/.lock");
+            assert!(!lock.exists(), "{case}: the folder is not opened");
+        }
+    }
 }
