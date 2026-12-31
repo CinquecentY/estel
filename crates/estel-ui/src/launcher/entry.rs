@@ -56,7 +56,7 @@ fn recent_words(count: u64) -> String {
 /// A recent project's count under a tile: the number under 1,000; one
 /// decimal, cut down and without .0, under 50,000; whole thousands, cut
 /// down, from there: 999, 41.3k, 64k, 1,000k.
-fn short_words(count: u64) -> String {
+pub(crate) fn short_words(count: u64) -> String {
     let k = shown::THOUSANDS_SHORT;
     match count {
         0..1_000 => count.to_string(),

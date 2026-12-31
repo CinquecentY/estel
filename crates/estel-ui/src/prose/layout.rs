@@ -149,7 +149,7 @@ impl BlockLayout {
     /// The layout with each row's lift taken to `scale` of what it is, from
     /// 0 to 1, and the rows below moved to follow it. Only the places move:
     /// nothing is wrapped or shaped again.
-    pub(super) fn slid(&self, scale: f32) -> BlockLayout {
+    pub(crate) fn slid(&self, scale: f32) -> BlockLayout {
         let mut slid = self.clone();
         let mut lifted = 0.0;
         for (index, row) in slid.rows.iter_mut().enumerate() {

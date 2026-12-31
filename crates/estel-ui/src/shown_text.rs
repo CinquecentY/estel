@@ -36,6 +36,17 @@ pub const NEW_PROJECT_MORE: &str = "New Project…";
 /// The launcher: its wordmark, its actions and the list of projects.
 pub const WORDMARK: &str = "estel";
 pub const TAGLINE: &str = "Native local fiction studio";
+
+/// The launcher's backdrop: what stands between a project's title and its
+/// scene, and its first page with the outline's lines and the three names
+/// it underlines, each list split at `|`.
+pub const TITLE_SEPARATOR: &str = " · ";
+pub const BACKDROP_HEADER: &str = "Jane Austen · Pride and Prejudice (1813)";
+pub const BACKDROP_TITLE: &str = "Pride and Prejudice";
+pub const BACKDROP_TEXT: &str = "It is a truth universally acknowledged, that a single man in possession of a good fortune, must be in want of a wife.\n\n“My dear Mr. Bennet,” said his lady to him one day, “have you heard that Netherfield Park is let at last?”\n\nMr. Bennet replied that he had not.\n\n“But it is,” returned she; “for Mrs. Long has just been here, and she told me all about it.”";
+pub const BACKDROP_OUTLINE: &str =
+    "Volume I|Chapter 1|Chapter 2|Chapter 3|Chapter 4|Chapter 5|Chapter 6";
+pub const BACKDROP_NAMES: &str = "Mr. Bennet|Netherfield Park|Mrs. Long";
 pub const GET_STARTED: &str = "Get started";
 pub const NEW_PROJECT: &str = "New Project";
 pub const OPEN_PROJECT: &str = "Open Project Folder";
@@ -376,6 +387,12 @@ const ALL: &[&str] = &[
     NEW_PROJECT_MORE,
     WORDMARK,
     TAGLINE,
+    TITLE_SEPARATOR,
+    BACKDROP_HEADER,
+    BACKDROP_TITLE,
+    BACKDROP_TEXT,
+    BACKDROP_OUTLINE,
+    BACKDROP_NAMES,
     GET_STARTED,
     NEW_PROJECT,
     OPEN_PROJECT,

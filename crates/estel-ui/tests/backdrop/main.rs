@@ -14,9 +14,13 @@ mod support;
 
 mod close;
 mod close_kill;
+mod look;
+mod pages;
 mod splash_launch;
 mod splash_pick;
 mod splash_runs;
+mod still;
+mod timeline;
 
 pub use support::{Win, draw, press, with};
 

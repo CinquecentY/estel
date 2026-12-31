@@ -179,6 +179,8 @@ impl ThemeName {
 pub struct Theme {
     name: ThemeName,
     values: &'static [TokenValue; TOKEN_COUNT],
+    /// A token that takes the value of another one here.
+    standing_in: Option<(Token, Token)>,
 }
 
 impl Theme {
@@ -188,7 +190,20 @@ impl Theme {
             ThemeName::WarmLight => &WARM_LIGHT,
             ThemeName::SepiaDark => &SEPIA_DARK,
         };
-        Self { name, values }
+        Self {
+            name,
+            values,
+            standing_in: None,
+        }
+    }
+
+    /// The theme with `token` drawn in the value of `instead`, for a
+    /// surface that sets its text in another colour than the page does.
+    pub fn with(self, token: Token, instead: Token) -> Self {
+        Self {
+            standing_in: Some((token, instead)),
+            ..self
+        }
     }
 
     pub fn name(&self) -> ThemeName {
@@ -196,6 +211,10 @@ impl Theme {
     }
 
     pub fn get(&self, token: Token) -> TokenValue {
+        let token = match self.standing_in {
+            Some((from, to)) if from == token => to,
+            _ => token,
+        };
         self.values[token as usize]
     }
 

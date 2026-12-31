@@ -4,7 +4,7 @@
 
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Global, IntoElement, ParentElement, Rgba, Role, Styled, TestSupportExt, div, px,
+    AnyElement, Global, IntoElement, ParentElement, Role, Styled, TestSupportExt, div, px,
 };
 
 use super::MONO_FONT;
@@ -243,9 +243,10 @@ pub(crate) fn element(splash: Splash, platform: Platform, theme: &Theme) -> AnyE
                     .py(px(TINT_PAD_Y))
                     .rounded(px(TINT_RADIUS))
                     .text_color(colour)
-                    .bg(Rgba {
-                        a: TINT_ALPHA,
-                        ..colour
+                    .bg({
+                        let mut tint = colour;
+                        tint.a = TINT_ALPHA;
+                        tint
                     })
                     .child(text)
                     .into_any_element()

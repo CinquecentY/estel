@@ -3,6 +3,7 @@
 //! as cover tiles. The action rows are built from the parts of the empty
 //! project's page.
 
+pub mod backdrop;
 mod covers;
 pub mod entry;
 pub mod keys;
@@ -90,6 +91,8 @@ pub struct Recents {
     /// Where the current entry, the hovered entry, its `×`, the heading and
     /// the two switch buttons were drawn.
     pub seen: Seen,
+    /// When the backdrop started, and the timer it waits on.
+    pub backdrop: backdrop::Clock,
 }
 
 /// Where the launcher's parts were drawn last.
@@ -104,25 +107,8 @@ pub struct Seen {
 
 impl Recents {
     /// The list kept beside `config`, shown as `config` says; none when
-    /// the window keeps no config. The first window of a program start
-    /// also picks the splash line and notes it in `config`.
-    pub fn read(mut config: Option<&mut ConfigFile>, cx: &mut App) -> Self {
-        if !cx.has_global::<Splash>() {
-            let splash = match config.as_deref_mut() {
-                Some(config) => {
-                    let (done, last) = config.launch();
-                    let splash = splash::decide(done, last, seed());
-                    config.note_launch(match splash {
-                        Splash::Line(at) => Some(at),
-                        Splash::Tagline => None,
-                    });
-                    splash
-                }
-                None => Splash::Tagline,
-            };
-            cx.set_global(splash);
-        }
-        let config = config.as_deref();
+    /// the window keeps no config.
+    pub fn read(config: Option<&ConfigFile>) -> Self {
         let file = config.map(ConfigFile::recent_file);
         let tiles = config.is_some_and(ConfigFile::launcher_tiles);
         let list = file.as_deref().map(recent::read).unwrap_or_default();
@@ -136,8 +122,31 @@ impl Recents {
             hovered: None,
             covers: Covers::default(),
             seen: Seen::default(),
+            backdrop: backdrop::Clock::default(),
         }
     }
+}
+
+/// The splash line of this program start: picked by the first launcher
+/// drawn, which notes it in `config`.
+fn splash(config: Option<&mut ConfigFile>, cx: &mut App) -> Splash {
+    if let Some(splash) = cx.try_global::<Splash>() {
+        return *splash;
+    }
+    let splash = match config {
+        Some(config) => {
+            let (done, last) = config.launch();
+            let splash = splash::decide(done, last, seed());
+            config.note_launch(match splash {
+                Splash::Line(at) => Some(at),
+                Splash::Tagline => None,
+            });
+            splash
+        }
+        None => Splash::Tagline,
+    };
+    cx.set_global(splash);
+    splash
 }
 
 /// A number that differs from one program start to the next.
@@ -398,9 +407,12 @@ impl MainWindow {
                         )
                     }),
             );
+        let (layer, veil) = self.backdrop(&theme, window, cx).unzip();
         let mut column = div()
             .id("launcher-column")
             .test_support()
+            .relative()
+            .children(veil)
             .w(px(LAUNCHER_COLUMN))
             .max_h_full()
             .min_h_0()
@@ -409,13 +421,7 @@ impl MainWindow {
             .gap(px(BLOCK_GAP))
             .child(wordmark(
                 &theme,
-                splash::element(
-                    cx.try_global::<Splash>()
-                        .copied()
-                        .unwrap_or(Splash::Tagline),
-                    platform,
-                    &theme,
-                ),
+                splash::element(splash(self.config.as_mut(), cx), platform, &theme),
             ))
             .child(started);
         if !self.recents.list.is_empty() {
@@ -447,6 +453,7 @@ impl MainWindow {
             .id("window-content")
             .test_support()
             .bg(theme.color(Token::BgSidebar).rgba())
+            .relative()
             .flex_1()
             .min_h_0()
             .w_full()
@@ -454,6 +461,7 @@ impl MainWindow {
             .items_center()
             .justify_center()
             .overflow_hidden()
+            .children(layer)
             .child(column)
             .into_any_element()
     }

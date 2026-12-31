@@ -501,6 +501,7 @@ impl MainWindow {
         // Settings window closes before the project does.
         self.commit_chronology(cx);
         self.close_what_floats(window, cx);
+        self.recents.backdrop = Default::default();
         let parts = crate::page_parts(session, &self.look.clone(), window, cx);
         // A new project gets a tree of its own, as a new window does.
         let folds = parts.session.read(cx).folds().to_vec();
