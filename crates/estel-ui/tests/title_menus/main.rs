@@ -21,6 +21,7 @@ mod about_focus;
 mod about_look;
 mod about_surface;
 mod bar;
+mod give_back;
 mod menus;
 mod outside;
 mod rings;
