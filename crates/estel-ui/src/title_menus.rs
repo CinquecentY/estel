@@ -370,9 +370,8 @@ impl MainWindow {
     }
 
     /// `Quit Estel`, from any window by any way: every window quits.
-    pub(crate) fn quit_estel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn quit_estel(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         // Deferred past every window's update, so that each can be reached.
-        let _ = window;
         cx.defer(quit_all);
     }
 

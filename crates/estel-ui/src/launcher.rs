@@ -15,7 +15,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use estel_assets::icons::{self, Weight};
-use estel_io::recent::{self, Changed, Closed, RecentProject, Snippet};
+use estel_io::recent::{self, Changed, RecentProject, Snippet};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Action, AnyElement, App, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement,
@@ -650,11 +650,11 @@ impl MainWindow {
         };
         let words = Some(session.manuscript_words() as u64);
         self.recents.list = match recent::closed(&file, folder, words, recent::now(), snippet) {
-            Ok(Closed::Written(list)) => {
+            Ok(Changed::Written(list)) => {
                 spread_list(list.clone(), cx);
                 list
             }
-            Ok(Closed::Missing) => Vec::new(),
+            Ok(Changed::Missing) => Vec::new(),
             Ok(left) => {
                 eprintln!("estel: {} is left as it is ({left:?})", file.display());
                 recent::read(&file)

@@ -86,19 +86,6 @@ pub enum Snippet {
     Clear,
 }
 
-/// What a clean close did to the list.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Closed {
-    /// The entry was changed and the list written; the list as written.
-    Written(Vec<RecentProject>),
-    /// The list holds no entry for the project; nothing was written.
-    NotListed,
-    /// There is no list; nothing was written.
-    Missing,
-    /// The list cannot be read; nothing was written.
-    Unreadable,
-}
-
 /// The most a backdrop may take in the list, written out.
 pub const BACKDROP_LIMIT: usize = 4095;
 
@@ -195,15 +182,15 @@ pub fn change(
 /// Changes the entry of the project in `folder`, if the list in `path` still
 /// holds one, to `words` and `time` and the backdrop as `snippet` says, and
 /// writes the list. A list that is missing, cannot be read or no longer
-/// holds the project is left as it is.
+/// holds the project (`Kept`) is left as it is.
 pub fn closed(
     path: &Path,
     folder: &Path,
     words: Option<u64>,
     time: String,
     snippet: Snippet,
-) -> Result<Closed, FileError> {
-    let changed = change(path, |mut list| {
+) -> Result<Changed, FileError> {
+    change(path, |mut list| {
         let entry = list
             .iter_mut()
             .find(|entry| same_folder(&entry.path, folder))?;
@@ -215,12 +202,6 @@ pub fn closed(
             Snippet::Clear => entry.backdrop = None,
         }
         Some(list)
-    })?;
-    Ok(match changed {
-        Changed::Written(list) => Closed::Written(list),
-        Changed::Kept(_) => Closed::NotListed,
-        Changed::Missing => Closed::Missing,
-        Changed::Unreadable => Closed::Unreadable,
     })
 }
 

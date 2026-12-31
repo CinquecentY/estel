@@ -50,16 +50,12 @@ pub struct ProjectLock {
 impl ProjectLock {
     /// Takes the lock on `path`, making the file when it is not there.
     pub fn acquire(path: &Path) -> Result<Self, LockError> {
-        Self::acquire_for(None, path)
+        Self::acquire_checked(None, path, still_named)
     }
 
     /// [`Self::acquire`] for the project at `root`.
     pub fn acquire_in(root: &Path, path: &Path) -> Result<Self, LockError> {
-        Self::acquire_for(Some(root), path)
-    }
-
-    fn acquire_for(root: Option<&Path>, path: &Path) -> Result<Self, LockError> {
-        Self::acquire_checked(root, path, still_named)
+        Self::acquire_checked(Some(root), path, still_named)
     }
 
     /// Takes the lock, then makes sure the path still names the locked

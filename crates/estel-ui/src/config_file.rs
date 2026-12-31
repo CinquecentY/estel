@@ -77,9 +77,7 @@ impl ConfigFile {
     /// Writes `list` as the commands last run from the palette. A failure
     /// is named on standard error only; the list holds for the session.
     pub(crate) fn remember_commands(&mut self, list: Vec<String>) {
-        if let Err(error) = self.change(move |config| config.recent_commands = Some(list.clone())) {
-            eprintln!("estel: {error}");
-        }
+        self.change_or_say(move |config| config.recent_commands = Some(list.clone()));
     }
 
     /// Whether the launcher shows its recent projects as cover tiles.
@@ -91,11 +89,7 @@ impl ConfigFile {
     /// on standard error only; the choice holds for the session.
     pub(crate) fn set_launcher_tiles(&mut self, tiles: bool) {
         let mode = if tiles { TILES } else { ROWS };
-        if let Err(error) =
-            self.change(move |config| config.launcher_view_mode = Some(mode.to_owned()))
-        {
-            eprintln!("estel: {error}");
-        }
+        self.change_or_say(move |config| config.launcher_view_mode = Some(mode.to_owned()));
     }
 
     /// Whether the launcher was shown before, and the place in the pool of
@@ -110,15 +104,12 @@ impl ConfigFile {
     /// Notes that the launcher was shown, with `line` when it showed a line
     /// of the pool. A failure is named on standard error only.
     pub(crate) fn note_launch(&mut self, line: Option<usize>) {
-        let result = self.change(move |config| {
+        self.change_or_say(move |config| {
             config.first_launch_completed = Some(true);
             if let Some(line) = line {
                 config.last_splash_index = i64::try_from(line).ok();
             }
         });
-        if let Err(error) = result {
-            eprintln!("estel: {error}");
-        }
     }
 
     /// The folder the file is in.
@@ -172,22 +163,25 @@ impl ConfigFile {
         Ok(())
     }
 
+    /// [`Self::change`], with a failure named on standard error only.
+    fn change_or_say(&mut self, edit: impl Fn(&mut GlobalConfig) + Send + Sync + 'static) {
+        if let Err(error) = self.change(edit) {
+            eprintln!("estel: {error}");
+        }
+    }
+
     /// Keeps `folder` as the place of the last new project. A failure is
     /// named on standard error only.
     pub(crate) fn set_last_parent_folder(&mut self, folder: &Path) {
         let folder = folder.to_path_buf();
-        if let Err(error) =
-            self.change(move |config| config.last_parent_folder = Some(folder.clone()))
-        {
-            eprintln!("estel: {error}");
-        }
+        self.change_or_say(move |config| config.last_parent_folder = Some(folder.clone()));
     }
 
     /// Writes `place` into the file, keeping the window's other keys. A
     /// failure is named on standard error only.
     pub(crate) fn save(&mut self, place: &WindowPlace) {
         let place = place.clone();
-        let result = self.change(move |config| {
+        self.change_or_say(move |config| {
             let extra = config
                 .window
                 .take()
@@ -198,9 +192,6 @@ impl ConfigFile {
                 ..place.clone()
             });
         });
-        if let Err(error) = result {
-            eprintln!("estel: {error}");
-        }
     }
 
     /// Sets the Global Default `key` to `value` in the file as it is now; the

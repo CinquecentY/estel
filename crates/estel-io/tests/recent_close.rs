@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use estel_io::recent::{
-    self, BACKDROP_LIMIT, Backdrop, Closed, Kind, OutlineLine, RecentProject, Snippet,
+    self, BACKDROP_LIMIT, Backdrop, Changed, Kind, OutlineLine, RecentProject, Snippet,
 };
 use serde_json::{Value, json};
 
@@ -114,7 +114,7 @@ fn alpha_after(alpha_path: &Path, name: &str) -> Value {
     entry
 }
 
-fn close(f: &Folders, folder: &Path, snippet: Snippet) -> Closed {
+fn close(f: &Folders, folder: &Path, snippet: Snippet) -> Changed {
     recent::closed(&f.list, folder, Some(777), "t-close".into(), snippet).unwrap()
 }
 
@@ -130,7 +130,7 @@ fn a_close_changes_only_its_own_entry_and_writes_nothing_when_it_is_gone() {
             alpha_after(&f.alpha, name)
         ]);
         assert_eq!(file_value(&f), expected, "present, {name}");
-        let Closed::Written(list) = closed else {
+        let Changed::Written(list) = closed else {
             panic!("present, {name}: {closed:?}");
         };
         assert_eq!(
@@ -158,9 +158,8 @@ fn a_close_changes_only_its_own_entry_and_writes_nothing_when_it_is_gone() {
         ]);
         put(&f, &only_beta);
         let before = std::fs::read(&f.list).unwrap();
-        assert_eq!(
-            close(&f, &f.alpha, snippet.clone()),
-            Closed::NotListed,
+        assert!(
+            matches!(close(&f, &f.alpha, snippet.clone()), Changed::Kept(_)),
             "removed, {name}"
         );
         assert_eq!(std::fs::read(&f.list).unwrap(), before, "removed, {name}");
@@ -171,7 +170,7 @@ fn a_close_changes_only_its_own_entry_and_writes_nothing_when_it_is_gone() {
         std::fs::write(&f.list, b"[{\"path\": \"Alpha\", \"title\"").unwrap();
         assert_eq!(
             close(&f, &f.alpha, snippet.clone()),
-            Closed::Unreadable,
+            Changed::Unreadable,
             "damaged, {name}"
         );
         assert_eq!(
@@ -184,7 +183,7 @@ fn a_close_changes_only_its_own_entry_and_writes_nothing_when_it_is_gone() {
         let f = folders();
         assert_eq!(
             close(&f, &f.alpha, snippet.clone()),
-            Closed::Missing,
+            Changed::Missing,
             "missing, {name}"
         );
         assert!(!f.list.exists(), "missing, {name}");
@@ -524,7 +523,7 @@ fn a_backdrop_is_measured_as_it_stands_in_the_file() {
     for (name, backdrop, expected) in cases {
         alpha_with(&f, new_backdrop());
         let closed = close(&f, &f.alpha, Snippet::Set(backdrop));
-        assert!(matches!(closed, Closed::Written(_)), "{name}");
+        assert!(matches!(closed, Changed::Written(_)), "{name}");
         let taken = backdrop_bytes_in_file(&f);
         assert!(taken <= BACKDROP_LIMIT, "{name}: {taken} bytes in the file");
         assert_eq!(
