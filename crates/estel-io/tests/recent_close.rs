@@ -273,6 +273,17 @@ fn a_damaged_backdrop_never_costs_the_entry_or_the_list() {
             }),
         ),
     ];
+    // A text made too large by hand is cut as a close cuts it.
+    let mut cases = cases;
+    cases.push((
+        "a huge text",
+        json!({"scene": "S", "text": "a".repeat(5000), "outline": []}),
+        Some(Backdrop {
+            scene: "S".into(),
+            text: String::new(),
+            outline: Vec::new(),
+        }),
+    ));
     for (name, value, expected) in cases {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(recent::FILE_NAME);
@@ -297,15 +308,11 @@ fn keys_inside_a_backdrop_that_estel_does_not_know_are_not_written_back() {
     );
 }
 
-fn written_len(backdrop: &Backdrop) -> usize {
-    serde_json::to_string(backdrop).unwrap().len()
-}
-
 #[test]
 fn a_backdrop_too_large_loses_outline_ends_then_early_paragraphs_then_title_tail() {
-    // Forty lines of 200 characters, the caret's at 30. Each line takes 237
-    // bytes written out (252 for the current one) and the rest 42: sixteen
-    // lines fit, so lines 22 to 37 stay, the farther end going first and the
+    // Forty lines of 200 characters, the caret's at 30. In the file the rest
+    // takes 71 bytes, the first line 298, each further one 292 and the
+    // current one 27 more: thirteen lines fit, so lines 24 to 36 stay, the farther end going first and the
     // later end on a tie.
     let outline: Vec<_> = (0..40)
         .map(|i| {
@@ -318,11 +325,11 @@ fn a_backdrop_too_large_loses_outline_ends_then_early_paragraphs_then_title_tail
         text: "Short.".into(),
         outline,
     };
-    let kept: Vec<String> = (22..=37)
+    let kept: Vec<String> = (24..=36)
         .map(|i| format!("{i:03}{}", "x".repeat(197)))
         .collect();
 
-    // Ten paragraphs of 500 bytes; a blank line is four bytes written out.
+    // Ten paragraphs of 500 bytes; a blank line is four bytes in the file.
     // Eight fit, so the first two go. The outline goes before any paragraph.
     let paragraphs: Vec<String> = (0..10).map(|i| format!("{i}{}", "a".repeat(499))).collect();
     let long_text = Backdrop {
@@ -334,7 +341,7 @@ fn a_backdrop_too_large_loses_outline_ends_then_early_paragraphs_then_title_tail
         ],
     };
 
-    // Quotes take two bytes each written out: one paragraph of 1,500 fits.
+    // Quotes take two bytes each in the file: one paragraph of 1,500 fits.
     let quote = "\"".repeat(1500);
     let quotes = Backdrop {
         scene: "S".into(),
@@ -350,7 +357,7 @@ fn a_backdrop_too_large_loses_outline_ends_then_early_paragraphs_then_title_tail
     };
 
     // A title of 5,000 two-byte letters: the text goes first, then the
-    // title keeps 2,030 whole letters.
+    // title keeps 2,015 whole letters.
     let title = Backdrop {
         scene: "é".repeat(5000),
         text: "t".into(),
@@ -364,7 +371,7 @@ fn a_backdrop_too_large_loses_outline_ends_then_early_paragraphs_then_title_tail
             "outline",
             lines.clone(),
             Backdrop {
-                outline: lines.outline[22..=37].to_vec(),
+                outline: lines.outline[24..=36].to_vec(),
                 ..lines
             },
         ),
@@ -399,20 +406,14 @@ fn a_backdrop_too_large_loses_outline_ends_then_early_paragraphs_then_title_tail
             "title",
             title,
             Backdrop {
-                scene: "é".repeat(2030),
+                scene: "é".repeat(2015),
                 text: String::new(),
                 outline: Vec::new(),
             },
         ),
     ];
     for (name, backdrop, expected) in cases {
-        let fitted = backdrop.fitted();
-        assert!(
-            written_len(&fitted) <= BACKDROP_LIMIT,
-            "{name}: {}",
-            written_len(&fitted)
-        );
-        assert_eq!(fitted, expected, "{name}");
+        assert_eq!(backdrop.fitted(), expected, "{name}");
     }
     let titles: Vec<_> = Backdrop {
         scene: "S".into(),
@@ -448,4 +449,94 @@ fn removing_an_entry_takes_its_backdrop_with_it() {
         "{text}"
     );
     assert_eq!(recent::read(&f.list)[0].title, "Beta");
+}
+
+/// The bytes the backdrop of the list's only entry takes in the file, read
+/// out of the file's text: from after its key to its closing brace.
+fn backdrop_bytes_in_file(f: &Folders) -> usize {
+    let text = std::fs::read_to_string(&f.list).unwrap();
+    let start = text.find("\"backdrop\": ").unwrap() + "\"backdrop\": ".len();
+    let end = start + text[start..].find("\n    }").unwrap() + "\n    }".len();
+    end - start
+}
+
+/// One entry for Alpha with `backdrop`, written as the program writes lists.
+fn alpha_with(f: &Folders, backdrop: Backdrop) {
+    let list = recent::touched(Vec::new(), &f.alpha, "Alpha", None, "t".into());
+    let mut list = list;
+    list[0].backdrop = Some(backdrop);
+    recent::write(&f.list, &list).unwrap();
+}
+
+#[test]
+fn a_backdrop_is_measured_as_it_stands_in_the_file() {
+    let f = folders();
+    let plain = |text: String| Backdrop {
+        scene: "S".into(),
+        text,
+        outline: Vec::new(),
+    };
+    // How much a backdrop with no text takes in the file, uncut.
+    alpha_with(&f, plain(String::new()));
+    let room = BACKDROP_LIMIT - backdrop_bytes_in_file(&f);
+
+    let long_lines: Vec<_> = (0..8)
+        .map(|i| line(Kind::Scene, &format!("{i}{}", "y".repeat(599)), 1, i == 3))
+        .collect();
+    let cases: Vec<(&str, Backdrop, Backdrop)> = vec![
+        (
+            "the largest that fits",
+            plain("a".repeat(room)),
+            plain("a".repeat(room)),
+        ),
+        (
+            "one byte over",
+            plain("a".repeat(room + 1)),
+            plain(String::new()),
+        ),
+        (
+            "eight long outline lines",
+            Backdrop {
+                scene: "S".into(),
+                text: "Short.".into(),
+                outline: long_lines.clone(),
+            },
+            Backdrop {
+                scene: "S".into(),
+                text: "Short.".into(),
+                outline: long_lines[1..=5].to_vec(),
+            },
+        ),
+        (
+            "three-byte letters",
+            Backdrop {
+                scene: "日".repeat(2000),
+                text: "t".into(),
+                outline: Vec::new(),
+            },
+            Backdrop {
+                scene: "日".repeat(1343),
+                text: String::new(),
+                outline: Vec::new(),
+            },
+        ),
+    ];
+    for (name, backdrop, expected) in cases {
+        alpha_with(&f, new_backdrop());
+        let closed = close(&f, &f.alpha, Snippet::Set(backdrop));
+        assert!(matches!(closed, Closed::Written(_)), "{name}");
+        let taken = backdrop_bytes_in_file(&f);
+        assert!(taken <= BACKDROP_LIMIT, "{name}: {taken} bytes in the file");
+        assert_eq!(
+            recent::read(&f.list)[0].backdrop.as_ref(),
+            Some(&expected),
+            "{name}"
+        );
+    }
+    alpha_with(&f, plain("a".repeat(room)));
+    assert_eq!(
+        backdrop_bytes_in_file(&f),
+        BACKDROP_LIMIT,
+        "the largest fills it"
+    );
 }

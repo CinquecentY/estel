@@ -103,34 +103,52 @@ pub enum Closed {
 pub const BACKDROP_LIMIT: usize = 4095;
 
 impl Backdrop {
-    /// The backdrop cut until it takes at most [`BACKDROP_LIMIT`] bytes
-    /// written out: first outline lines from the end farther from the
+    /// The backdrop cut until it takes at most [`BACKDROP_LIMIT`] bytes in
+    /// the list's file: first outline lines from the end farther from the
     /// current one (the later end when both are as far), then paragraphs of
     /// the text from its start, then characters from the end of the scene's
     /// title.
     pub fn fitted(mut self) -> Backdrop {
-        while !self.fits() && !self.outline.is_empty() {
+        while self.over() > 0 && !self.outline.is_empty() {
             let last = self.outline.len() - 1;
             match self.outline.iter().position(|line| line.current) {
                 Some(current) if current > last - current => self.outline.remove(0),
                 _ => self.outline.remove(last),
             };
         }
-        while !self.fits() && !self.text.is_empty() {
+        while self.over() > 0 && !self.text.is_empty() {
             match self.text.find("\n\n") {
                 Some(at) => drop(self.text.drain(..at + 2)),
                 None => self.text.clear(),
             }
         }
-        while !self.fits() {
-            self.scene.pop();
+        while self.over() > 0 && !self.scene.is_empty() {
+            let keep = self.scene.len().saturating_sub(self.over());
+            self.scene.truncate(self.scene.floor_char_boundary(keep));
         }
         self
     }
 
-    fn fits(&self) -> bool {
-        serde_json::to_string(self).is_ok_and(|text| text.len() <= BACKDROP_LIMIT)
+    /// How many bytes more than [`BACKDROP_LIMIT`] the backdrop takes as it
+    /// stands in the list's file, written as [`write`] writes it.
+    fn over(&self) -> usize {
+        #[derive(Serialize)]
+        struct Entry<'a> {
+            backdrop: &'a Backdrop,
+        }
+        const KEY: &str = "\"backdrop\": ";
+        let Ok(text) = list_text(&[Entry { backdrop: self }]) else {
+            return usize::MAX;
+        };
+        let start = text.find(KEY).map_or(0, |at| at + KEY.len());
+        let end = text.rfind("\n  }").unwrap_or(text.len());
+        end.saturating_sub(start).saturating_sub(BACKDROP_LIMIT)
     }
+}
+
+/// A list as its file holds it.
+fn list_text<T: Serialize>(list: &[T]) -> serde_json::Result<String> {
+    serde_json::to_string_pretty(list)
 }
 
 /// Changes the entry of the project in `folder`, if the list in `path` still
@@ -171,7 +189,11 @@ pub fn closed(
 }
 
 fn backdrop_or_none<'de, D: Deserializer<'de>>(value: D) -> Result<Option<Backdrop>, D::Error> {
-    Ok(serde_json::from_value(serde_json::Value::deserialize(value)?).ok())
+    Ok(
+        serde_json::from_value(serde_json::Value::deserialize(value)?)
+            .ok()
+            .map(Backdrop::fitted),
+    )
 }
 
 fn lines_that_read<'de, D: Deserializer<'de>>(value: D) -> Result<Vec<OutlineLine>, D::Error> {
@@ -292,7 +314,7 @@ pub fn write(path: &Path, list: &[RecentProject]) -> Result<(), FileError> {
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder).map_err(fail)?;
     }
-    let text = serde_json::to_string_pretty(list).map_err(|e| fail(std::io::Error::other(e)))?;
+    let text = list_text(list).map_err(|e| fail(std::io::Error::other(e)))?;
     write_atomic(path, &(text + "\n"))
 }
 
