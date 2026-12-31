@@ -48,7 +48,10 @@ fn meet(a: Rect, b: Rect) -> bool {
 /// Every menu opened from a button, with its button's size, how it
 /// anchors and the menu's size: heights at least those of the longest
 /// menu each can show (rows of 28, separators of 9, 10 of frame).
-const MENUS: [(&str, (f32, f32), Shape, (f32, f32)); 7] = [
+/// A menu: its name, its button's size, how it anchors, its size.
+type Menu = (&'static str, (f32, f32), Shape, (f32, f32));
+
+const MENUS: [Menu; 7] = [
     ("block menu", (24.0, 24.0), Shape::Line, (248.0, 206.0)),
     ("··· menu", (24.0, 24.0), Shape::Button, (300.0, 220.0)),
     (
