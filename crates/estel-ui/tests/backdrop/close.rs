@@ -45,7 +45,7 @@ fn other(root: &Path) -> RecentProject {
 
 /// A project of two scenes listed with an old backdrop above another
 /// entry, and its window.
-async fn opened(
+pub(crate) async fn opened(
     cx: &mut TestAppContext,
     project: &tempfile::TempDir,
     settings: &Settings,
@@ -68,11 +68,11 @@ async fn opened(
     open(cx, session, settings, ThemeName::SlateDark).await
 }
 
-fn type_text(cx: &mut TestAppContext, win: &crate::Win, text: &str) {
+pub(crate) fn type_text(cx: &mut TestAppContext, win: &crate::Win, text: &str) {
     with(cx, win, |window, cx| window.input(text, cx));
 }
 
-fn close(cx: &mut TestAppContext, win: &crate::Win) -> bool {
+pub(crate) fn close(cx: &mut TestAppContext, win: &crate::Win) -> bool {
     let closed = VisualTestContext::from_window(win.handle, cx).simulate_close();
     cx.run_until_parked();
     closed

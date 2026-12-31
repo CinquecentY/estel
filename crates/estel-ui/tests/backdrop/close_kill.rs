@@ -1,257 +1,353 @@
-//! A clean close writes the changed scenes, then `workspace.json`, then the
-//! window's place in `config.yaml`, then the project's entry in the recent
-//! list. A program stopped between any two of those writes, or inside the
-//! list's own write, leaves every file whole, old or new, and every typed
-//! word in its scene file or in the journal.
+//! A clean close, by each of its three ways, writes the changed scene, then
+//! `workspace.json`, then the window's place in `config.yaml`, then the
+//! project's entry in the recent list, and lets go of the lock last.
+//! Watched from beside it as it runs, as a program stopped at that moment
+//! would leave them, every file is whole, old or new, and the typed word is
+//! in the scene's file or in the journal, also halfway through the list's
+//! own write.
+//!
+//! The watch only lists folders: a file held open, even to read it, makes
+//! the atomic replace of that file fail on Windows.
 
-use std::path::Path;
-use std::time::Instant;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
+use std::time::SystemTime;
 
-use estel_core::edit::{Cursor, Point, Selection, splice};
-use estel_io::config::{self, GlobalConfig, WindowPlace};
 use estel_io::journal::{LIVE, recovery_dir};
-use estel_io::recent::{self, Backdrop, Kind, OutlineLine, RecentProject};
-use estel_ui::ConfigFile;
-use estel_workspace::shell::ShellState;
-use estel_workspace::tabs::Workspace;
-use estel_workspace::{
-    DocId, DocSelection, Intent, MIRROR_EVERY, PageState, Stamp, WorkspaceSession,
-};
-use gpui_kit::{AppContext, Entity, TestAppContext};
+use estel_io::recent;
+use estel_workspace::MIRROR_EVERY;
+use gpui_kit::TestAppContext;
 
-use crate::tree;
+use crate::close::{close, opened, type_text};
+use crate::{Settings, with};
 
-const SCENES: [(&str, &str); 2] = [
-    ("a.md", "---\nid: a1\ntitle: Alpha\n---\n\nAlpha.\n"),
-    ("b.md", "---\nid: b1\ntitle: Bravo\n---\n\nBravo.\n"),
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Way {
+    Close,
+    Quit,
+    Switch,
+}
+
+/// What reaches the disk, in the order a close must keep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Scene,
+    Workspace,
+    Config,
+    List,
+    Journal,
+    Lock,
+}
+
+/// A file's time and size, as its folder's listing gives them. Every write
+/// is a new file put in place, so a new stamp is a new version.
+type Stamp = Option<(SystemTime, u64)>;
+
+/// Where each watched file is: its folder and its name.
+struct Paths {
+    files: [(PathBuf, &'static str); 6],
+    settings: PathBuf,
+}
+
+impl Paths {
+    fn new(root: &Path, settings: &Settings) -> Self {
+        let folder = settings.0.path().to_path_buf();
+        Self {
+            files: [
+                (root.join("manuscript/Chapter"), "a.md"),
+                (root.join(".story"), "workspace.json"),
+                (folder.clone(), estel_io::config::FILE_NAME),
+                (folder.clone(), recent::FILE_NAME),
+                (recovery_dir(root).join(LIVE), "a1.json"),
+                (root.join(".story"), ".lock"),
+            ],
+            settings: folder,
+        }
+    }
+
+    fn path(&self, step: Step) -> PathBuf {
+        let (folder, name) = &self.files[step as usize];
+        folder.join(name)
+    }
+
+    /// One look: the stamp of every watched file, and the atomic writer's
+    /// own temporary file in the settings folder, when one is there. The
+    /// files are looked at last step first, each in a listing of its own,
+    /// so a step this look sees has every step before it seen too.
+    fn look(&self) -> ([Stamp; 6], Option<String>) {
+        let mut stamps = [None; 6];
+        for (at, (folder, name)) in self.files.iter().enumerate().rev() {
+            stamps[at] = listing(folder).get(*name).copied();
+        }
+        let leftover = listing(&self.settings)
+            .into_keys()
+            .find(|name| estel_io::fs::is_leftover_temp(name));
+        (stamps, leftover)
+    }
+}
+
+fn listing(folder: &Path) -> HashMap<String, (SystemTime, u64)> {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return HashMap::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            // From the listing itself; the file is never opened.
+            let meta = entry.metadata().ok()?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            Some((name, (meta.modified().ok()?, meta.len())))
+        })
+        .collect()
+}
+
+const STEPS: [Step; 6] = [
+    Step::Scene,
+    Step::Workspace,
+    Step::Config,
+    Step::List,
+    Step::Journal,
+    Step::Lock,
 ];
 
-fn old_backdrop() -> Backdrop {
-    Backdrop {
-        scene: "Before".into(),
-        text: "Old words.".into(),
-        outline: vec![OutlineLine {
-            kind: Kind::Scene,
-            title: "01. Before".into(),
-            words: 2,
-            current: true,
-        }],
+/// What a stop at one moment leaves.
+#[derive(Debug, Clone)]
+struct Snapshot {
+    stamps: [Stamp; 6],
+    leftover: Option<String>,
+    /// The steps seen by this look and those before it.
+    after: Vec<Step>,
+}
+
+struct Seen {
+    before: [Stamp; 6],
+    /// Each step, the look that first saw it, and its file's stamp then.
+    steps: Vec<(Step, u64, Stamp)>,
+    snapshots: Vec<Snapshot>,
+}
+
+impl Seen {
+    fn first(&self, step: Step) -> Option<Stamp> {
+        self.steps
+            .iter()
+            .find(|(s, _, _)| *s == step)
+            .map(|(_, _, stamp)| *stamp)
     }
 }
 
-fn type_at_end(session: &Entity<WorkspaceSession>, doc: DocId, cx: &mut TestAppContext) {
-    session.update(cx, |session, cx| {
-        let blocks = session.store().get(doc).unwrap().doc.blocks.clone();
-        let byte = blocks[0].text().len();
-        let edit = splice(
-            &blocks,
-            Selection::caret(Point { index: 0, byte }),
-            " typed",
-            None,
-        )
-        .unwrap();
-        let cursor = Cursor {
-            block: blocks[0].id,
-            byte,
-        };
-        let before = DocSelection {
-            doc,
-            anchor: cursor,
-            head: cursor,
-        };
-        let stamp = Stamp {
-            origin: None,
-            now: Instant::now(),
-        };
-        session
-            .apply_edit(doc, edit, Intent::Atomic, before, stamp, cx)
-            .unwrap();
-    });
+/// Looks at the folders again and again from another thread until told to
+/// stop, noting when each step first shows and what a stop there leaves.
+struct Watch {
+    stop: Arc<AtomicBool>,
+    thread: JoinHandle<Seen>,
 }
 
-/// The journal's text for the scene `id`, when it holds one.
-fn journal(root: &Path, id: &str) -> Option<String> {
-    std::fs::read_to_string(recovery_dir(root).join(LIVE).join(format!("{id}.json"))).ok()
+impl Watch {
+    fn start(paths: Paths) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let told = stop.clone();
+        let before = paths.look().0;
+        let thread = std::thread::spawn(move || {
+            let mut seen = Seen {
+                before,
+                steps: Vec::new(),
+                snapshots: Vec::new(),
+            };
+            let mut look = 0;
+            let mut last = false;
+            while !last {
+                last = told.load(Ordering::SeqCst);
+                look += 1;
+                let (stamps, leftover) = paths.look();
+                let fresh: Vec<Step> = STEPS
+                    .into_iter()
+                    .filter(|step| match step {
+                        // The writer may write the journal's entry again;
+                        // its step is the entry gone.
+                        Step::Journal => stamps[*step as usize].is_none(),
+                        _ => stamps[*step as usize] != before[*step as usize],
+                    })
+                    .filter(|step| !seen.steps.iter().any(|(s, _, _)| s == step))
+                    .collect();
+                let after: Vec<Step> = seen
+                    .steps
+                    .iter()
+                    .map(|(s, _, _)| *s)
+                    .chain(fresh.iter().copied())
+                    .collect();
+                let new_leftover = leftover.is_some()
+                    && !seen
+                        .snapshots
+                        .iter()
+                        .any(|s| s.leftover.is_some() && s.after == after);
+                if !after.contains(&Step::Lock) && (!fresh.is_empty() || new_leftover) {
+                    seen.snapshots.push(Snapshot {
+                        stamps,
+                        leftover,
+                        after,
+                    });
+                }
+                seen.steps.extend(
+                    fresh
+                        .into_iter()
+                        .map(|step| (step, look, stamps[step as usize])),
+                );
+            }
+            seen
+        });
+        Self { stop, thread }
+    }
+
+    fn end(self) -> Seen {
+        self.stop.store(true, Ordering::SeqCst);
+        self.thread.join().unwrap()
+    }
 }
 
-const LEFTOVER: &str = ".estel-save-k1ll3d.tmp";
+/// The steps in the order they reached the disk. Two that one look saw
+/// first together are taken in the order `wanted` gives them, the
+/// journal's entry right after the scene, so only a step seen before one
+/// it must follow breaks the order.
+fn order(seen: &Seen, wanted: &[Step]) -> Vec<Step> {
+    let rank = |step: &Step| match step {
+        Step::Journal => 1,
+        _ => {
+            2 * wanted
+                .iter()
+                .position(|s| s == step)
+                .unwrap_or(usize::MAX / 2)
+        }
+    };
+    let mut steps = seen.steps.clone();
+    steps.sort_by_key(|(step, look, _)| (*look, rank(step)));
+    steps.into_iter().map(|(step, _, _)| step).collect()
+}
+
+/// Runs the close until one look falls inside the list's write: the look
+/// races the writer, so a busy machine may miss it once.
+async fn run(cx: &mut TestAppContext, way: Way) {
+    for _ in 0..5 {
+        if once(cx, way).await {
+            return;
+        }
+    }
+    panic!("{way:?}: no look inside the list's write in five closes");
+}
+
+/// One close by `way`; whether a look fell inside the list's write.
+async fn once(cx: &mut TestAppContext, way: Way) -> bool {
+    let project = tempfile::tempdir().unwrap();
+    let settings = Settings::new();
+    let win = opened(cx, &project, &settings).await;
+    let root = project.path();
+    let other = tempfile::tempdir().unwrap();
+    estel_io::project::write_plain_project(
+        other.path(),
+        "Other",
+        &[("o.md", "---\nid: o1\ntitle: Over\n---\n\nOver.\n")],
+    )
+    .unwrap();
+    let paths = Paths::new(root, &settings);
+    // The typed word reaches the journal first.
+    type_text(cx, &win, "Fresh ");
+    cx.executor().advance_clock(MIRROR_EVERY);
+    cx.run_until_parked();
+    win.view
+        .read_with(cx, |main, cx| main.session().read(cx).wait_for_writes());
+    let journal = std::fs::read_to_string(paths.path(Step::Journal)).unwrap();
+    assert!(journal.contains("Fresh"), "{way:?}: {journal}");
+
+    let watch = Watch::start(Paths::new(root, &settings));
+    match way {
+        Way::Close => assert!(close(cx, &win)),
+        Way::Quit => cx.quit(),
+        Way::Switch => {
+            let folder = other.path().to_path_buf();
+            with(cx, &win, |window, cx| {
+                win.view
+                    .update(cx, |main, cx| main.open_chosen(folder, window, cx));
+            });
+        }
+    }
+    let seen = watch.end();
+
+    // The order.
+    let wanted = match way {
+        Way::Close | Way::Quit => {
+            vec![
+                Step::Scene,
+                Step::Workspace,
+                Step::Config,
+                Step::List,
+                Step::Lock,
+            ]
+        }
+        Way::Switch => vec![Step::Scene, Step::Workspace, Step::List, Step::Lock],
+    };
+    let order = order(&seen, &wanted);
+    let writes: Vec<Step> = order
+        .iter()
+        .copied()
+        .filter(|s| *s != Step::Journal)
+        .collect();
+    assert_eq!(writes, wanted, "{way:?}: {order:?}");
+    let at = |step: Step| order.iter().position(|s| *s == step).unwrap();
+    assert!(
+        at(Step::Scene) < at(Step::Journal) && at(Step::Journal) < at(Step::Lock),
+        "{way:?}: the journal's entry goes once the scene holds its text, and before the lock: {order:?}"
+    );
+
+    // What the close wrote: the word in the scene, and this project's
+    // entry with its new count.
+    let scene = std::fs::read_to_string(paths.path(Step::Scene)).unwrap();
+    assert!(scene.contains("Fresh Alpha."), "{way:?}: {scene}");
+    let list = recent::read(&paths.path(Step::List));
+    let entry = list.iter().find(|e| e.path == root).unwrap();
+    assert_eq!(entry.word_count, Some(3), "{way:?}");
+
+    // Each look: every file whole, old or new, and the word kept.
+    let mut inside_the_list = 0;
+    for look in &seen.snapshots {
+        let steps = &look.after;
+        for step in [Step::Scene, Step::Workspace, Step::Config, Step::List] {
+            let now = look.stamps[step as usize];
+            assert!(
+                now == seen.before[step as usize] || Some(now) == seen.first(step),
+                "{way:?} after {steps:?}: {step:?} is neither old nor new"
+            );
+        }
+        let scene_new = look.stamps[Step::Scene as usize] != seen.before[Step::Scene as usize];
+        // Every entry the journal holds since the typing has the word.
+        let journal_kept = look.stamps[Step::Journal as usize].is_some();
+        assert!(
+            scene_new || journal_kept,
+            "{way:?} after {steps:?}: the word is lost"
+        );
+        let before_list = match way {
+            Way::Switch => true,
+            _ => steps.contains(&Step::Config),
+        };
+        if look.leftover.is_some() && before_list && !steps.contains(&Step::List) {
+            inside_the_list += 1;
+        }
+    }
+    inside_the_list > 0
+}
 
 #[gpui_kit::test]
-async fn a_close_stopped_between_any_two_writes_leaves_whole_files_and_no_lost_word(
-    cx: &mut TestAppContext,
-) {
-    // Five writes: two scenes, workspace.json, config.yaml, the list; so six
-    // places to stop, and a seventh inside the list's own write.
-    for stop in 0..=6 {
-        let project = tempfile::tempdir().unwrap();
-        let root = project.path();
-        estel_io::project::write_plain_project(root, "Glass", &SCENES).unwrap();
-        let settings = tempfile::tempdir().unwrap();
-        let config_path = settings.path().join(config::FILE_NAME);
-        let list_path = settings.path().join(recent::FILE_NAME);
-        let mut config = ConfigFile::read(config_path.clone());
-        config
-            .change(|c| c.window = Some(WindowPlace::new(10.0, 20.0, 1200.0, 800.0, false)))
-            .unwrap();
-        let old_list = vec![
-            RecentProject {
-                path: root.to_path_buf(),
-                title: "Glass".into(),
-                time: "2026-12-30T10:00:00Z".into(),
-                word_count: Some(2),
-                backdrop: Some(old_backdrop()),
-                extra: Default::default(),
-            },
-            RecentProject {
-                path: root.join("elsewhere"),
-                title: "Other".into(),
-                time: "2026-12-29T10:00:00Z".into(),
-                word_count: None,
-                backdrop: None,
-                extra: Default::default(),
-            },
-        ];
-        recent::write(&list_path, &old_list).unwrap();
-        let (session, _) = WorkspaceSession::open_project(root).unwrap();
-        // Opening may tidy the manifest; the close starts from here.
-        let project_before = tree(root);
-        let settings_before = tree(settings.path());
-        let docs = session.store().ids().to_vec();
-        let session = cx.new(|_| session);
-        for doc in &docs {
-            type_at_end(&session, *doc, cx);
-        }
-        cx.executor().advance_clock(MIRROR_EVERY);
-        cx.run_until_parked();
-        session.read_with(cx, |s, _| s.wait_for_writes());
+async fn closing_the_project_keeps_the_order_and_every_look_whole(cx: &mut TestAppContext) {
+    run(cx, Way::Close).await;
+}
 
-        session.update(cx, |session, _| {
-            // Stopped inside the list's write: the four before it are done.
-            let done = if stop == 6 { 4 } else { stop };
-            let mut writes = 0;
-            let step = |writes: &mut usize, write: &mut dyn FnMut()| {
-                if *writes < done {
-                    write();
-                    *writes += 1;
-                }
-            };
-            for doc in &docs {
-                step(&mut writes, &mut || session.save(*doc).unwrap());
-            }
-            step(&mut writes, &mut || {
-                session
-                    .write_workspace(
-                        &Workspace::default(),
-                        |_| PageState::default(),
-                        &ShellState::default(),
-                    )
-                    .unwrap()
-            });
-            step(&mut writes, &mut || {
-                config
-                    .change(|c| c.window = Some(WindowPlace::new(30.0, 40.0, 1300.0, 850.0, true)))
-                    .unwrap()
-            });
-            let snippet = session.backdrop(docs[0], 0);
-            step(&mut writes, &mut || {
-                recent::closed(
-                    &list_path,
-                    root,
-                    Some(4),
-                    "2026-12-31T09:00:00Z".into(),
-                    snippet.clone(),
-                )
-                .unwrap();
-            });
-            if stop == 6 {
-                // Stopped inside the list's write: its temporary file stays.
-                std::fs::write(settings.path().join(LEFTOVER), "[\n  {\n    \"path\"").unwrap();
-            }
-            session.abandon();
-        });
-        drop(session);
+#[gpui_kit::test]
+async fn quitting_keeps_the_order_and_every_look_whole(cx: &mut TestAppContext) {
+    run(cx, Way::Quit).await;
+}
 
-        // The project: each scene whole, old or new, and its typed word in
-        // the file or the journal; workspace.json only from its write on.
-        let project_after = tree(root);
-        for (name, text) in [("a1", "Alpha."), ("b1", "Bravo.")] {
-            let file = format!("manuscript/Chapter/{}.md", &name[..1]);
-            let old = String::from_utf8(project_before[&file].clone()).unwrap();
-            let now = String::from_utf8(project_after[&file].clone()).unwrap();
-            if now == old {
-                let held = journal(root, name).unwrap_or_default();
-                assert!(
-                    held.contains(&format!("{text} typed")),
-                    "stop {stop}, {name}: {held}"
-                );
-            } else {
-                assert_eq!(
-                    now,
-                    old.replace(text, &format!("{text} typed")),
-                    "stop {stop}"
-                );
-            }
-        }
-        let saved = |file: &str| project_after[file] != project_before[file];
-        let inside = stop == 6;
-        let stop = if inside { 4 } else { stop };
-        assert_eq!(saved("manuscript/Chapter/a.md"), stop >= 1, "stop {stop}");
-        assert_eq!(saved("manuscript/Chapter/b.md"), stop >= 2, "stop {stop}");
-        assert_eq!(
-            project_after.contains_key(".story/workspace.json")
-                && project_after.get(".story/workspace.json")
-                    != project_before.get(".story/workspace.json"),
-            stop >= 3,
-            "stop {stop}"
-        );
-        for (file, bytes) in &project_before {
-            if !file.starts_with("manuscript/") && file != ".story/workspace.json" {
-                assert_eq!(project_after.get(file), Some(bytes), "stop {stop}: {file}");
-            }
-        }
-
-        // The settings: config.yaml whole, old or new.
-        let settings_after = tree(settings.path());
-        let config::Read::Readable(read) = GlobalConfig::read(&config_path) else {
-            panic!("stop {stop}: config.yaml reads");
-        };
-        let place = read.window.unwrap();
-        assert_eq!(
-            (place.x, place.maximized),
-            if stop >= 4 {
-                (30.0, true)
-            } else {
-                (10.0, false)
-            }
-        );
-        if stop < 4 {
-            assert_eq!(
-                settings_after["config.yaml"],
-                settings_before["config.yaml"]
-            );
-        }
-
-        // The list: the old bytes until its write is done, then the new
-        // entry; a leftover of a stopped write harms nothing.
-        let list = recent::read(&list_path);
-        if stop == 5 {
-            assert_eq!(list.len(), 2);
-            assert_eq!(list[0].word_count, Some(4));
-            assert_eq!(list[0].time, "2026-12-31T09:00:00Z");
-            let backdrop = list[0].backdrop.as_ref().unwrap();
-            assert_eq!(
-                (&*backdrop.scene, &*backdrop.text),
-                ("Alpha", "Alpha. typed")
-            );
-            assert_eq!(list[1], old_list[1]);
-        } else {
-            assert_eq!(
-                settings_after["recent_projects.json"], settings_before["recent_projects.json"],
-                "stop {stop}"
-            );
-            assert_eq!(list, old_list, "stop {stop}");
-        }
-        assert_eq!(settings_after.contains_key(LEFTOVER), inside, "stop {stop}");
-        assert!(estel_io::fs::is_leftover_temp(LEFTOVER));
-    }
+#[gpui_kit::test]
+async fn switching_projects_keeps_the_order_and_every_look_whole(cx: &mut TestAppContext) {
+    run(cx, Way::Switch).await;
 }
