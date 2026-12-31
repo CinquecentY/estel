@@ -252,13 +252,10 @@ pub fn menu_pose(
 }
 
 /// The tokens of a row: its background (none unless it is highlighted, by
-/// the pointer or a key) and its shortcut's ink.
+/// the pointer or a key) and the ink of its keys and hint, muted in every
+/// state.
 pub fn row_tokens(highlighted: bool) -> (Option<Token>, Token) {
-    if highlighted {
-        (Some(Token::BgActive), Token::TextSecondary)
-    } else {
-        (None, Token::TextMuted)
-    }
+    (highlighted.then_some(Token::BgActive), Token::TextMuted)
 }
 
 /// The height of a menu with these entries.
@@ -915,27 +912,22 @@ mod tests {
     }
 
     #[test]
-    fn a_highlighted_row_is_bg_active_with_its_shortcut_in_the_secondary_ink() {
+    fn a_row_s_hint_and_keys_are_the_muted_ink_at_rest_and_highlighted_in_every_theme() {
         use crate::theme::ThemeName;
-        assert_eq!(
-            row_tokens(true),
-            (Some(Token::BgActive), Token::TextSecondary)
-        );
-        assert_eq!(row_tokens(false), (None, Token::TextMuted));
-        for name in [
-            ThemeName::SlateDark,
-            ThemeName::WarmLight,
-            ThemeName::SepiaDark,
-        ] {
+        let muted = [
+            (ThemeName::SlateDark, (0x8A, 0x94, 0xA5)),
+            (ThemeName::WarmLight, (0x67, 0x60, 0x57)),
+            (ThemeName::SepiaDark, (0xA1, 0x94, 0x85)),
+        ];
+        for (name, rgb) in muted {
             let theme = Theme::new(name);
-            // The row stands out from the menu, and its shortcut from the muted
-            // shortcuts of the others.
-            assert_ne!(theme.color(Token::BgActive), theme.color(Token::BgOverlay));
-            assert_ne!(
-                theme.color(Token::TextSecondary),
-                theme.color(Token::TextMuted)
-            );
+            for lit in [false, true] {
+                let ink = theme.color(row_tokens(lit).1);
+                assert_eq!((ink.red, ink.green, ink.blue), rgb, "{name:?}, lit {lit}");
+            }
         }
+        assert_eq!(row_tokens(true).0, Some(Token::BgActive));
+        assert_eq!(row_tokens(false).0, None);
     }
 
     #[test]
