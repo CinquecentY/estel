@@ -237,13 +237,26 @@ fn running(name: &str) -> Option<(tempfile::TempDir, Channel, Inbox)> {
     }
 }
 
+/// A raw connection to `channel`, asking again while every instance is
+/// taken, as a start does.
+fn connected(channel: &Channel) -> sys::Connection {
+    for _ in 0..BOUND.as_millis() / STEP.as_millis() {
+        match sys::connect(&channel.key) {
+            Ok(connection) => return connection,
+            Err(sys::Reach::Busy) => std::thread::sleep(STEP),
+            Err(other) => panic!("{other:?}"),
+        }
+    }
+    panic!("no connection within the bound");
+}
+
 #[test]
 fn a_start_hands_over_past_a_silent_start_and_one_that_died_midway() {
     let Some((_config, channel, inbox)) = running("silent") else {
         return;
     };
-    let _silent = sys::connect(&channel.key).map_err(|_| "connects").unwrap();
-    let mut dying = sys::connect(&channel.key).map_err(|_| "connects").unwrap();
+    let _silent = connected(&channel);
+    let mut dying = connected(&channel);
     dying.write_all(&[9, 0]).unwrap();
     drop(dying);
     let folder = absolute("Stories/Iron Road");
