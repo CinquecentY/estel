@@ -13,6 +13,7 @@ use gpui_kit::{AppContext, TestAppContext, VisualTestContext, px, size};
 #[path = "../support/mod.rs"]
 mod support;
 
+mod apart;
 mod close;
 mod folders;
 mod quit;
