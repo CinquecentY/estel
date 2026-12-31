@@ -42,7 +42,7 @@ fn values(key: Key) -> (Value, Value) {
     }
 }
 
-fn change(cx: &mut TestAppContext, win: &Win, scope: Scope, key: Key, value: Value) {
+pub(crate) fn change(cx: &mut TestAppContext, win: &Win, scope: Scope, key: Key, value: Value) {
     with(cx, win, |window, cx| {
         win.view.update(cx, |main, cx| {
             main.change_setting(scope, key, value, window, cx)

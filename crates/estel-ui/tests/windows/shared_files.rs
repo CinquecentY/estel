@@ -129,3 +129,43 @@ async fn no_window_writes_over_a_list_that_cannot_be_read(cx: &mut TestAppContex
         );
     }
 }
+
+/// A Global Default that could not be written holds for the run in every
+/// window: a later write by another window keeps it, and writes it too.
+#[gpui_kit::test]
+async fn a_default_that_could_not_be_written_holds_through_another_window_s_write(
+    cx: &mut TestAppContext,
+) {
+    use estel_io::settings::{Key, Toolbar, Value};
+    use estel_ui::settings_state::Scope;
+
+    let settings = Settings::new();
+    std::fs::write(settings.config_file(), "first_launch_completed: true\n").unwrap();
+    let glass = project_titled("Glass", "Alpha.");
+    let iron = project_titled("Iron", "Iron words.");
+    let first = open(cx, session(glass.path()), &settings, ThemeName::SlateDark).await;
+    let second = open(cx, session(iron.path()), &settings, ThemeName::SlateDark).await;
+    let font = Value::Font("JetBrains Mono".into());
+    let toolbar = Value::Toolbar(Toolbar::Off);
+    let Some(refusing) = crate::support::refuse_writes(&settings.config_file()) else {
+        return;
+    };
+    crate::spread::change(cx, &first, Scope::Global, Key::ProseFont, font.clone());
+    drop(refusing);
+    crate::spread::change(
+        cx,
+        &second,
+        Scope::Global,
+        Key::FormattingToolbar,
+        toolbar.clone(),
+    );
+    for (name, win) in [("first", &first), ("second", &second)] {
+        let held = win.view.read_with(cx, |main, cx| {
+            let now = main.effective_settings(cx);
+            (now.get(Key::ProseFont), now.get(Key::FormattingToolbar))
+        });
+        assert_eq!(held, (font.clone(), toolbar.clone()), "the {name} window");
+    }
+    let written = std::fs::read_to_string(settings.config_file()).unwrap();
+    assert!(written.contains("JetBrains Mono"), "{written}");
+}

@@ -3,7 +3,9 @@
 //! through [`ConfigFile::change`]: the window's place, the folder of the last
 //! new project and the writer's Global Defaults.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use estel_io::config::{self, GlobalConfig, WindowPlace, keep_damaged_copy};
 use estel_io::settings::{Key, SettingsMap, Value};
@@ -17,6 +19,14 @@ pub struct ConfigFile {
     /// the first write, which keeps a copy of it beside it first.
     damaged: bool,
 }
+
+/// A change of the config, made again on the file as it is each time.
+type Edit = Arc<dyn Fn(&mut GlobalConfig) + Send + Sync>;
+
+/// The changes of each config file that no write has reached yet, from
+/// every window of the program: each later write makes them again, so they
+/// hold for the run, and the first write that works clears them.
+static UNWRITTEN: Mutex<BTreeMap<PathBuf, Vec<Edit>>> = Mutex::new(BTreeMap::new());
 
 /// How the launcher's choice of view is written.
 const TILES: &str = "tiles";
@@ -67,7 +77,7 @@ impl ConfigFile {
     /// Writes `list` as the commands last run from the palette. A failure
     /// is named on standard error only; the list holds for the session.
     pub(crate) fn remember_commands(&mut self, list: Vec<String>) {
-        if let Err(error) = self.change(|config| config.recent_commands = Some(list)) {
+        if let Err(error) = self.change(move |config| config.recent_commands = Some(list.clone())) {
             eprintln!("estel: {error}");
         }
     }
@@ -81,7 +91,8 @@ impl ConfigFile {
     /// on standard error only; the choice holds for the session.
     pub(crate) fn set_launcher_tiles(&mut self, tiles: bool) {
         let mode = if tiles { TILES } else { ROWS };
-        if let Err(error) = self.change(|config| config.launcher_view_mode = Some(mode.to_owned()))
+        if let Err(error) =
+            self.change(move |config| config.launcher_view_mode = Some(mode.to_owned()))
         {
             eprintln!("estel: {error}");
         }
@@ -99,7 +110,7 @@ impl ConfigFile {
     /// Notes that the launcher was shown, with `line` when it showed a line
     /// of the pool. A failure is named on standard error only.
     pub(crate) fn note_launch(&mut self, line: Option<usize>) {
-        let result = self.change(|config| {
+        let result = self.change(move |config| {
             config.first_launch_completed = Some(true);
             if let Some(line) = line {
                 config.last_splash_index = i64::try_from(line).ok();
@@ -122,11 +133,16 @@ impl ConfigFile {
 
     /// Makes `edit` to the config as the file holds it now, so that what
     /// another window wrote stays, and writes the whole file, keeping every
-    /// key Estel does not know. The edit holds in memory whatever happens.
+    /// key Estel does not know. The edit holds for the run whatever happens:
+    /// until a write works, every later change of the file, by any window,
+    /// makes it again.
     /// Over a file that could not be read, a copy of it is kept first; when
     /// that copy cannot be made, nothing is written and the damaged file
     /// stays where it is. The error says why nothing was written.
-    pub fn change(&mut self, edit: impl FnOnce(&mut GlobalConfig)) -> Result<(), String> {
+    pub fn change(
+        &mut self,
+        edit: impl Fn(&mut GlobalConfig) + Send + Sync + 'static,
+    ) -> Result<(), String> {
         match GlobalConfig::read(&self.path) {
             config::Read::Readable(now) => {
                 self.config = now;
@@ -135,7 +151,12 @@ impl ConfigFile {
             config::Read::Missing => {}
             config::Read::Unreadable(_) => self.damaged = true,
         }
-        edit(&mut self.config);
+        let mut unwritten = UNWRITTEN.lock().unwrap_or_else(PoisonError::into_inner);
+        let edits = unwritten.entry(self.path.clone()).or_default();
+        edits.push(Arc::new(edit));
+        for edit in edits.iter() {
+            edit(&mut self.config);
+        }
         if self.damaged {
             let copy = keep_damaged_copy(&self.path).map_err(|error| error.to_string())?;
             eprintln!(
@@ -146,6 +167,7 @@ impl ConfigFile {
         self.config
             .write(&self.path)
             .map_err(|error| error.to_string())?;
+        edits.clear();
         self.damaged = false;
         Ok(())
     }
@@ -154,7 +176,9 @@ impl ConfigFile {
     /// named on standard error only.
     pub(crate) fn set_last_parent_folder(&mut self, folder: &Path) {
         let folder = folder.to_path_buf();
-        if let Err(error) = self.change(|config| config.last_parent_folder = Some(folder)) {
+        if let Err(error) =
+            self.change(move |config| config.last_parent_folder = Some(folder.clone()))
+        {
             eprintln!("estel: {error}");
         }
     }
@@ -163,13 +187,16 @@ impl ConfigFile {
     /// failure is named on standard error only.
     pub(crate) fn save(&mut self, place: &WindowPlace) {
         let place = place.clone();
-        let result = self.change(|config| {
+        let result = self.change(move |config| {
             let extra = config
                 .window
                 .take()
                 .map(|old| old.extra)
                 .unwrap_or_default();
-            config.window = Some(WindowPlace { extra, ..place });
+            config.window = Some(WindowPlace {
+                extra,
+                ..place.clone()
+            });
         });
         if let Err(error) = result {
             eprintln!("estel: {error}");
@@ -180,11 +207,11 @@ impl ConfigFile {
     /// other defaults stay as the file holds them. The change holds for this
     /// run even when it cannot be written; the caller tells the writer.
     pub(crate) fn save_setting(&mut self, key: Key, value: Value) -> Result<(), String> {
-        self.change(|config| {
+        self.change(move |config| {
             config
                 .settings
                 .get_or_insert_with(SettingsMap::default)
-                .insert(key, value)
+                .insert(key, value.clone())
         })
     }
 }
