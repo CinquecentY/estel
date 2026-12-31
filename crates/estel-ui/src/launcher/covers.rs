@@ -13,6 +13,7 @@ use gpui_kit::{App, Context, Global, PathPromptOptions, RenderImage, Task, WeakE
 use super::recents::{TILE_HEIGHT, TILE_WIDTH};
 use crate::MainWindow;
 use crate::kit::menu::{Area, MenuEntry, MenuItem, MenuSpec, after_close};
+use crate::project_switch::Asker;
 use crate::shown_text as shown;
 
 /// The width of an entry's menu.
@@ -177,7 +178,7 @@ impl MainWindow {
             cx.notify();
             return;
         }
-        self.open_folder_here(folder, window, cx);
+        self.open_folder_here(folder, Asker::Window, window, cx);
     }
 
     /// Takes entry `at` off the list and nothing else: the project's folder
@@ -415,7 +416,7 @@ impl MainWindow {
             };
             let _ = handle.update(cx, |_, window, cx| {
                 let _ = this.update(cx, |main, cx| {
-                    main.open_folder_here(folder, window, cx);
+                    main.open_folder_here(folder, Asker::Window, window, cx);
                     let opened = main.session.read(cx).folder().map(Path::to_path_buf);
                     if opened.is_some_and(|open| open != gone) {
                         main.forget_entry(&gone, cx);

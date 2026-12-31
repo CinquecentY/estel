@@ -15,6 +15,7 @@ use crate::floating_keys::Over;
 use crate::keymap::Shortcut;
 use crate::kit::menu::{Area, MenuAction, MenuEntry, MenuItem, MenuSpec, MenuView, after_close};
 use crate::launcher::covers::hands;
+use crate::project_switch::Asker;
 use crate::save_guard::AfterSave;
 use crate::shown_text as shown;
 use crate::title_bar::{TitleMenu, TitleMenus};
@@ -93,7 +94,7 @@ impl MainWindow {
                     shortcut: None,
                     hint: crate::launcher::entry::age_of(&entry.time, &now).map(Into::into),
                     action: after_close(this.clone(), move |main, window, cx| {
-                        main.open_folder_here(folder.clone(), window, cx)
+                        main.open_folder_here(folder.clone(), Asker::Window, window, cx)
                     }),
                     muted: false,
                 })

@@ -14,10 +14,19 @@ use estel_io::fs::same_folder;
 use gpui_kit::{AnyWindowHandle, App, Context, PathPromptOptions, Window, WindowBounds};
 
 use crate::config_file::ConfigFile;
+use crate::second_launch::{Cue, bring_forward};
 use crate::shown_text as shown;
 use crate::startup::open_project_folder;
 use crate::window_settings::WindowSettings;
 use crate::{MainWindow, opening};
+
+/// Who asks for a folder: a window of this program, or another start
+/// handing its folder over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Asker {
+    Window,
+    SecondLaunch,
+}
 
 /// What a new window takes from the window it is opened from, or from the
 /// program start.
@@ -97,7 +106,9 @@ impl MainWindow {
                 return;
             };
             let _ = handle.update(cx, |_, window, cx| {
-                let _ = this.update(cx, |main, cx| main.open_folder_here(folder, window, cx));
+                let _ = this.update(cx, |main, cx| {
+                    main.open_folder_here(folder, Asker::Window, window, cx)
+                });
             });
         })
         .detach();
@@ -106,15 +117,27 @@ impl MainWindow {
     /// Opens the project in `folder`. This window's own folder: nothing
     /// happens. Another window's: that window comes forward. Otherwise the
     /// project opens and is locked, here when the window shows the
-    /// Launcher and in a new window when it holds a project; a folder that
-    /// does not open shows its dialog over this window, which keeps what it
-    /// holds.
+    /// Launcher and in a new window when it holds a project, or when
+    /// another start asks while the Launcher is busy with a dialog; a
+    /// folder that does not open shows its dialog over this window, which
+    /// keeps what it holds. Asked by another start, this window comes
+    /// forward too, unless another one does.
     pub(crate) fn open_folder_here(
         &mut self,
         folder: PathBuf,
+        asker: Asker,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let cue = Cue::of(asker, window);
+        let handed = asker == Asker::SecondLaunch;
+        // Asked by another start, this window comes forward when it is
+        // where the answer shows.
+        let forward_here = |window: &mut Window| {
+            if handed {
+                window.activate_window();
+            }
+        };
         let open = self.session.read(cx).folder().map(Path::to_path_buf);
         if open
             .as_deref()
@@ -123,23 +146,28 @@ impl MainWindow {
             if self.notice.is_some() {
                 self.close_notice(window, cx);
             }
+            if handed {
+                // After this window's update, which must end before it can
+                // be brought forward.
+                let here = window.window_handle();
+                cx.defer(move |cx| bring_forward(here, cue, cx));
+            }
             return;
         }
         if let Some(holder) = window_holding(&folder, cx) {
             // This window is being dealt with; the other comes forward after.
-            window.defer(cx, move |_, cx| {
-                let _ = holder.update(cx, |_, window, _| window.activate_window());
-            });
+            window.defer(cx, move |_, cx| bring_forward(holder, cue, cx));
             return;
         }
         let session = match open_project_folder(&folder) {
             Ok(session) => session,
             Err(notice) => {
                 self.show_dialog(notice, window, cx);
+                forward_here(window);
                 return;
             }
         };
-        if open.is_some() {
+        if open.is_some() || (handed && !self.may_switch()) {
             let opener = Opener::of(self, window, cx);
             window.defer(cx, move |_, cx| {
                 let opening = crate::open_window_from(cx, opener, session, None);
@@ -159,5 +187,6 @@ impl MainWindow {
         }
         self.install(session, window, cx);
         self.remember_project(cx);
+        forward_here(window);
     }
 }

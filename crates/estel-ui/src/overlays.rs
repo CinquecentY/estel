@@ -16,6 +16,7 @@ use crate::kit::dialog::{AlertDialog, DialogFocus};
 use crate::kit::menu::{Area, MenuEntry, MenuEvent, MenuItem, MenuSpec, MenuView};
 use crate::kit::toast::{ToastContent, ToastEvent, ToastLink, ToastSlot};
 use crate::notice::Notice;
+use crate::project_switch::Asker;
 use crate::prose::pin_menu::PinTarget;
 use crate::prose::view::ProseView;
 use crate::shown_text as shown;
@@ -492,7 +493,7 @@ impl MainWindow {
     /// Opens the project in `folder` here, as a folder chosen in the
     /// system's dialog does.
     pub fn open_chosen(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_folder_here(folder, window, cx);
+        self.open_folder_here(folder, Asker::Window, window, cx);
     }
 
     /// The session of the window is replaced by `session`, as when the

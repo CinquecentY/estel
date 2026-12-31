@@ -32,6 +32,7 @@ mod project_switch;
 pub mod prose;
 pub mod recovery_window;
 pub mod save_guard;
+pub mod second_launch;
 pub mod settings_state;
 pub mod settings_window;
 mod shell;
@@ -730,6 +731,7 @@ pub(crate) fn open_window_from(
                     zen: Default::default(),
                 };
                 main.track_place(window);
+                second_launch::track_use(window, cx);
                 main.watch_page(window, cx);
                 main.opened(cx);
                 match notice {
@@ -871,6 +873,7 @@ fn bind_driver_chords(cx: &mut App) {
 /// bundled fonts and, in a build for the verification driver only, the keys.
 pub fn prepare_app(cx: &mut App) {
     gpui_kit::init(cx);
+    second_launch::prepare(cx);
     install_fonts(cx);
     keys::bind_all(cx);
     #[cfg(feature = "driver")]
@@ -886,8 +889,14 @@ pub fn prepare_app(cx: &mut App) {
 pub fn run() {
     #[cfg(feature = "driver")]
     probe::program_began();
-    estel_io::log::set_folder(log_folder(std::env::var_os("ESTEL_CONFIG_DIR").as_deref()));
     let options = Options::parse(std::env::args().skip(1));
+    let variable = std::env::var_os("ESTEL_CONFIG_DIR");
+    let config = config_folder(variable.clone());
+    let channel = match second_launch::begin(options.folder.as_deref(), config.as_deref()) {
+        second_launch::Begun::HandedOver => return,
+        second_launch::Begun::Runs(channel) => channel,
+    };
+    estel_io::log::set_folder(log_folder(variable.as_deref()));
     for problem in &options.problems {
         eprintln!("estel: {problem}");
     }
@@ -899,15 +908,15 @@ pub fn run() {
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
             prepare_app(cx);
+            second_launch::listen(channel, config.as_deref(), cx);
             cx.set_global(launcher::Hands::system());
             match SystemClipboard::new() {
                 Ok(clipboard) => cx.set_global(ClipboardGlobal(Rc::new(clipboard))),
                 Err(error) => eprintln!("estel: {error}"),
             }
-            let variable = std::env::var_os("ESTEL_CONFIG_DIR");
             let documents = documents_folder(variable.as_deref());
-            let config = config_folder(variable)
-                .map(|folder| ConfigFile::read(folder.join(estel_io::config::FILE_NAME)));
+            let config =
+                config.map(|folder| ConfigFile::read(folder.join(estel_io::config::FILE_NAME)));
             // Without a folder, or with one that does not open, the window
             // shows the launcher.
             let (session, notice) = match opening.finish() {

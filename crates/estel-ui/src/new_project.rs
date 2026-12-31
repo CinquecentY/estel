@@ -22,6 +22,7 @@ use crate::MainWindow;
 use crate::kit::dialog::{self as kit_dialog, ButtonKind, Press, dialog_opacity};
 use crate::kit::{field as kit_field, menu::overlay_shadow, ring};
 use crate::launcher::MONO_FONT;
+use crate::project_switch::Asker;
 use crate::shown_text as shown;
 use crate::theme::{ActiveTheme, Token, tinted};
 
@@ -285,7 +286,7 @@ impl MainWindow {
                     config.set_last_parent_folder(&parent);
                 }
                 self.close_new_project(window, cx);
-                self.open_folder_here(root, window, cx);
+                self.open_folder_here(root, Asker::Window, window, cx);
             }
             Err(error) => {
                 eprintln!("estel: the project was not made: {error}");

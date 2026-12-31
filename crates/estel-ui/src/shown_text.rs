@@ -13,6 +13,9 @@ pub const ESTEL: &str = "Estel";
 /// Where a notice puts the name of a folder.
 pub const FOLDER: &str = "{folder}";
 
+/// Where a cue puts the title of a story.
+pub const TITLE: &str = "{title}";
+
 /// Where a toast puts a number.
 pub const COUNT: &str = "{count}";
 
@@ -25,6 +28,7 @@ pub const NOT_PROJECT_BODY: &str =
     "“{folder}” has no story in it. Start a new project, or choose another folder.";
 pub const ALREADY_OPEN_TITLE: &str = "This project is already open";
 pub const ALREADY_OPEN_BODY: &str = "“{folder}” is open in another Estel window.";
+pub const ALREADY_OPEN_ELSEWHERE: &str = "“{title}” is already open in another window";
 pub const CANNOT_OPEN_TITLE: &str = "This story can’t be opened";
 pub const DAMAGED_BODY: &str =
     "Its reading order can’t be read. The file .story/manifest.yaml was left untouched.";
@@ -405,6 +409,7 @@ const ALL: &[&str] = &[
     NOT_PROJECT_BODY,
     ALREADY_OPEN_TITLE,
     ALREADY_OPEN_BODY,
+    ALREADY_OPEN_ELSEWHERE,
     CANNOT_OPEN_TITLE,
     DAMAGED_BODY,
     UNWRITABLE_BODY,
