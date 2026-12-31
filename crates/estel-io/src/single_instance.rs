@@ -174,6 +174,9 @@ pub fn next(found: Found, waited: Duration) -> Step {
 pub struct Handed {
     /// The folder named, made absolute by the start; `None` for none.
     pub folder: Option<PathBuf>,
+    /// When the listener took the connection: the start's bound runs out
+    /// [`ANSWER_WITHIN`] after it at the latest.
+    pub received: Instant,
     answer: Sender<bool>,
 }
 
@@ -304,7 +307,7 @@ fn listen(mut server: sys::Server) -> Inbox {
         .spawn(move || {
             loop {
                 match server.accept() {
-                    Ok(Some(connection)) => serve(connection, taken.clone()),
+                    Ok(Some(connection)) => serve(connection, Instant::now(), taken.clone()),
                     // That start broke off; the next one may still come.
                     Ok(None) => {}
                     Err(error) => {
@@ -322,7 +325,7 @@ fn listen(mut server: sys::Server) -> Inbox {
 
 /// Reads one message on a thread of its own, so a silent or dying start
 /// never holds up the next; passes it on and writes the answer.
-fn serve(mut connection: sys::Connection, inbox: Inbox) {
+fn serve(mut connection: sys::Connection, received: Instant, inbox: Inbox) {
     let _ = std::thread::Builder::new()
         .name("estel-hand-over-reply".into())
         .spawn(move || {
@@ -333,7 +336,11 @@ fn serve(mut connection: sys::Connection, inbox: Inbox) {
                 return;
             };
             let (answer, answered) = channel();
-            inbox.push(Handed { folder, answer });
+            inbox.push(Handed {
+                folder,
+                received,
+                answer,
+            });
             if let Ok(taken) = answered.recv_timeout(ANSWER_WITHIN) {
                 let _ = connection.write_all(&[u8::from(taken)]);
             }

@@ -5,6 +5,7 @@
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Instant;
 
 use estel_ui::ConfigFile;
 use estel_ui::theme::ThemeName;
@@ -109,10 +110,20 @@ pub fn wait(cx: &mut TestAppContext, millis: u64) {
 
 /// Hands `folder` over as another start does; the answer it got.
 pub fn hand_over(cx: &mut TestAppContext, folder: Option<&Path>) -> Option<bool> {
+    hand_over_received(cx, folder, Instant::now())
+}
+
+/// Hands `folder` over as received by the listener at `received`.
+pub fn hand_over_received(
+    cx: &mut TestAppContext,
+    folder: Option<&Path>,
+    received: Instant,
+) -> Option<bool> {
     let answer = Rc::new(Cell::new(None));
     let told = answer.clone();
     let folder = folder.map(Path::to_path_buf);
-    cx.update(|cx| estel_ui::second_launch::take(folder, move |taken| told.set(Some(taken)), cx));
+    let told = move |taken| told.set(Some(taken));
+    cx.update(|cx| estel_ui::second_launch::take(folder, received, told, cx));
     cx.run_until_parked();
     answer.get()
 }

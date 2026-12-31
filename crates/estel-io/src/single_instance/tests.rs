@@ -143,6 +143,7 @@ fn handed(name: &str) -> Handed {
     let (answer, _) = std::sync::mpsc::channel();
     Handed {
         folder: Some(absolute(name)),
+        received: std::time::Instant::now(),
         answer,
     }
 }

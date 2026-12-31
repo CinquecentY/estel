@@ -4,7 +4,7 @@
 //! focus, the window asks for attention and a cue says why.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use estel_io::single_instance::{self, Channel, Inbox, Start};
 use gpui_kit::{AnyWindowHandle, App, Context, Entity, Global, Window};
@@ -69,8 +69,8 @@ pub(crate) fn listen(channel: Result<Inbox, String>, config: Option<&Path>, cx: 
     cx.spawn(async move |cx| {
         loop {
             let handed = inbox.next().await;
-            let folder = handed.folder.clone();
-            cx.update(|cx| take(folder, |taken| handed.answer(taken), cx));
+            let (folder, received) = (handed.folder.clone(), handed.received);
+            cx.update(|cx| take(folder, received, |taken| handed.answer(taken), cx));
         }
     })
     .detach();
@@ -104,12 +104,18 @@ fn last_used(cx: &App) -> Option<(AnyWindowHandle, Entity<MainWindow>)> {
     (at < windows.len()).then(|| windows.swap_remove(at))
 }
 
-/// Takes a folder, or none, that another start handed over. `answer` is
-/// told first whether the program takes it, before anything opens: not
-/// when no main window is left (the program is ending). Then the last used
-/// window comes forward, or the window holding the folder, or the folder
-/// opens as if asked for from the last used window.
-pub fn take(folder: Option<PathBuf>, answer: impl FnOnce(bool), cx: &mut App) {
+/// Takes a folder, or none, that another start handed over, unless the
+/// listener `received` it so long ago that the start has stopped waiting:
+/// that is dropped unanswered. Otherwise `answer` is told first whether
+/// the program takes it, before anything opens: not when no main window is
+/// left (the program is ending). Then the last used window comes forward,
+/// or the window holding the folder, or the folder opens as if asked for
+/// from the last used window.
+pub fn take(folder: Option<PathBuf>, received: Instant, answer: impl FnOnce(bool), cx: &mut App) {
+    // Its start has stopped waiting and gone on by itself.
+    if received.elapsed() >= single_instance::ANSWER_WITHIN {
+        return;
+    }
     let last = last_used(cx);
     answer(last.is_some());
     let Some((last, main)) = last else {

@@ -7,6 +7,9 @@
 //! does not take it.
 
 use std::path::PathBuf;
+use std::time::Instant;
+
+use estel_io::single_instance;
 
 use estel_ui::shown_text as shown;
 use estel_workspace::WorkspaceSession;
@@ -310,5 +313,29 @@ async fn a_program_that_has_begun_to_end_does_not_take_it(cx: &mut TestAppContex
             let lock = opened.path().join(".story/.lock");
             assert!(!lock.exists(), "{case}: the folder is not opened");
         }
+    }
+}
+
+#[gpui_kit::test]
+async fn a_hand_over_that_waited_past_its_starts_bound_is_dropped(cx: &mut TestAppContext) {
+    let settings = Settings::new();
+    let glass = project_titled("Glass", "Glass words.");
+    let opened = project_titled("Opened", "Opened words.");
+    let win = open_project(cx, glass.path(), &settings).await;
+    let late = Instant::now() - single_instance::ANSWER_WITHIN;
+    for folder in [
+        Some(opened.path().to_path_buf()),
+        Some(glass.path().join("gone")),
+    ] {
+        let case = format!("{folder:?}");
+        assert_eq!(
+            crate::hand_over_received(cx, folder.as_deref(), late),
+            None,
+            "{case}: no answer, the start has gone on"
+        );
+        wait(cx, 200);
+        assert_eq!(windows(cx).len(), 1, "{case}: nothing opens");
+        assert_eq!(notice_title(cx, &win), None, "{case}: no dialog");
+        assert_eq!(folder_of(cx, &win).as_deref(), Some(glass.path()), "{case}");
     }
 }
