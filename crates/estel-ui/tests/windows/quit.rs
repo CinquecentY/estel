@@ -55,7 +55,7 @@ const LATER: &str = "Later";
 pub(crate) struct Writing {
     pub(crate) dir: tempfile::TempDir,
     pub(crate) win: Win,
-    refusing: Option<Restore>,
+    pub(crate) refusing: Option<Restore>,
     /// The words typed in the window.
     pub(crate) words: Vec<&'static str>,
 }
@@ -127,7 +127,7 @@ pub(crate) fn quit_by(cx: &mut TestAppContext, win: &Win, way: Way) {
 }
 
 /// The windows showing the save prompt, by their place in `all`.
-fn asking(cx: &mut TestAppContext, all: &[Writing]) -> Vec<usize> {
+pub(crate) fn asking(cx: &mut TestAppContext, all: &[Writing]) -> Vec<usize> {
     let open = windows(cx);
     for win in &open {
         crate::draw(cx, win);
@@ -144,7 +144,7 @@ fn asking(cx: &mut TestAppContext, all: &[Writing]) -> Vec<usize> {
         .collect()
 }
 
-fn click_answer(cx: &mut TestAppContext, win: &Win, id: &'static str) {
+pub(crate) fn click_answer(cx: &mut TestAppContext, win: &Win, id: &'static str) {
     last_step(cx, win, |window, cx| window.click(id, cx));
     wait(cx, 10);
 }

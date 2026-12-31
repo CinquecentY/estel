@@ -18,6 +18,7 @@ mod close;
 mod folders;
 mod kill;
 mod quit;
+mod retry_prompt;
 mod shared_files;
 mod spread;
 mod story_menu;

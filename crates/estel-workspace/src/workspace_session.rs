@@ -113,7 +113,8 @@ mod story_settings;
 pub use creation::{CreateError, Created, Preview};
 pub use places::{estimate_scene_height, offset_in_scene, place_in_scene};
 pub use recovery::{
-    JOURNAL_CHECK_EVERY, MIRROR_EVERY, RecoveryError, SAVE_LOOK_EVERY, SaveState, damaged_line,
+    JOURNAL_CHECK_EVERY, MIRROR_EVERY, RETRY_EVERY, RecoveryError, SAVE_LOOK_EVERY, SaveState,
+    damaged_line,
 };
 pub use story_settings::{StorySettings, StoryWriteError};
 

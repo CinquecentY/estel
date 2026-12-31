@@ -43,6 +43,9 @@ pub const SAVE_LOOK_EVERY: Duration = Duration::from_millis(20);
 /// be written, and tries again.
 pub const JOURNAL_CHECK_EVERY: Duration = Duration::from_millis(500);
 
+mod retry;
+pub use retry::RETRY_EVERY;
+
 /// Why Restore or Discard did nothing.
 #[derive(Debug, thiserror::Error)]
 pub enum RecoveryError {
@@ -61,6 +64,9 @@ pub struct SaveState {
     pub saving_since: Option<Instant>,
     /// The scenes whose last save failed and that have not saved since.
     pub failed: Vec<DocId>,
+    /// How many times a scene's saves began to fail: a new count is a new
+    /// failure to tell, however often a failing scene is tried again.
+    pub failures: u64,
 }
 
 /// The journal's part of a session.
@@ -72,6 +78,10 @@ pub(super) struct Journal {
     marked: BTreeSet<DocId>,
     timer: Option<Task<()>>,
     failed: BTreeSet<DocId>,
+    /// See [`SaveState::failures`].
+    failures: u64,
+    /// Failed saves are being tried again on a timer.
+    retrying: bool,
     in_flight: usize,
     saving_since: Option<Instant>,
     /// How many saves were sent to the writer in this session.
@@ -105,6 +115,12 @@ impl std::fmt::Debug for Journal {
 }
 
 impl Journal {
+    fn mark_failed(&mut self, doc: DocId) {
+        if self.failed.insert(doc) {
+            self.failures += 1;
+        }
+    }
+
     /// Looks at what a stopped program left, then starts the writer. The
     /// project's lock is held.
     pub(super) fn open(project: &OpenedProject, gate: &WriteGate) -> Self {
@@ -467,7 +483,7 @@ impl WorkspaceSession {
                     answers.push((doc, attempt, saved.path, answer));
                 }
                 Err(error) => {
-                    self.journal.failed.insert(doc);
+                    self.journal.mark_failed(doc);
                     failed.push((doc, error));
                 }
             }
@@ -528,7 +544,7 @@ impl WorkspaceSession {
                 None
             }
             Err(error) => {
-                self.journal.failed.insert(doc);
+                self.journal.mark_failed(doc);
                 Some((doc, error.into()))
             }
         }
@@ -545,6 +561,11 @@ impl WorkspaceSession {
             .copied()
             .filter(|doc| self.is_dirty(*doc))
             .collect();
+        self.save_in_background(dirty, cx);
+    }
+
+    /// [`Self::save_dirty_in_background`] for the changed scenes of `docs`.
+    pub(super) fn save_in_background(&mut self, dirty: Vec<DocId>, cx: &mut Context<Self>) {
         if self.journal.writer.is_none() {
             for (_, error) in self.save_now(&dirty) {
                 eprintln!("estel: {error}");
@@ -553,9 +574,7 @@ impl WorkspaceSession {
         }
         for doc in dirty {
             // A save of this very text is still on its way.
-            let version = self.store.get(doc).map(|open| open.version);
-            let newest = self.journal.newest.get(&doc);
-            if newest.is_some_and(|a| a.running && Some(a.revision) == version) {
+            if self.on_its_way(doc) {
                 continue;
             }
             let prepared = self.store.prepare_save(doc);
@@ -575,7 +594,8 @@ impl WorkspaceSession {
                 }
                 Err(error) => {
                     eprintln!("estel: {error}");
-                    self.journal.failed.insert(doc);
+                    self.journal.mark_failed(doc);
+                    self.keep_trying(cx);
                     cx.notify();
                     continue;
                 }
@@ -597,8 +617,13 @@ impl WorkspaceSession {
                     if session.journal.in_flight == 0 {
                         session.journal.saving_since = None;
                     }
+                    let told = session.journal.failures;
                     if let Some((_, error)) = session.take_reply(reply) {
-                        eprintln!("estel: {error}");
+                        // One line for a failure, not one for each try.
+                        if session.journal.failures != told {
+                            eprintln!("estel: {error}");
+                        }
+                        session.keep_trying(cx);
                     }
                     cx.notify();
                 });
@@ -612,6 +637,7 @@ impl WorkspaceSession {
         SaveState {
             saving_since: self.journal.saving_since,
             failed: self.journal.failed.iter().copied().collect(),
+            failures: self.journal.failures,
         }
     }
 

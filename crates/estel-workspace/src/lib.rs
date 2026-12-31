@@ -30,7 +30,7 @@ pub use lag::{BEHIND_LIMIT, recovery_off};
 pub use multibuffer::{MultibufferState, OVERSCAN_PX, SceneSlot, next_revision};
 pub use workspace_session::{
     ChangeKind, CreateError, Created, EditError, JOURNAL_CHECK_EVERY, MIRROR_EVERY, PageState,
-    Preview, RecoveryError, SAVE_LOOK_EVERY, SaveState, SessionEvent, Stamp, StorySettings,
-    StoryWriteError, WorkspaceSession, damaged_line, estimate_scene_height, offset_in_scene,
-    place_in_scene,
+    Preview, RETRY_EVERY, RecoveryError, SAVE_LOOK_EVERY, SaveState, SessionEvent, Stamp,
+    StorySettings, StoryWriteError, WorkspaceSession, damaged_line, estimate_scene_height,
+    offset_in_scene, place_in_scene,
 };
