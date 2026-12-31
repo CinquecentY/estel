@@ -230,67 +230,89 @@ enum Answer {
     RetryOnceWritable,
 }
 
-/// Close Project with a scene that cannot be saved asks as the window's
-/// close asks: Cancel keeps the project and its text, Close Anyway keeps
-/// the text in the journal and shows the Launcher, Retry Save goes on once
-/// the scene is saved.
+/// Whether `word` is in any file under `folder`.
+fn somewhere_in(folder: &std::path::Path, word: &str) -> bool {
+    tree(folder)
+        .values()
+        .any(|bytes| String::from_utf8_lossy(bytes).contains(word))
+}
+
+/// Close Project and Quit, by every way to each, with a scene that cannot
+/// be saved ask as the window's close asks. Cancel: nothing closes and the
+/// word stays on the page. Close Anyway: the act goes on, the word is in
+/// the journal and nothing of it is in the settings folder. Retry Save:
+/// once the scene can be written, the act goes on and the word is in the
+/// scene's file.
 #[gpui_kit::test]
 async fn a_scene_that_cannot_be_saved_asks_first(cx: &mut TestAppContext) {
-    for answer in [
+    let ways = [
+        (Act::CloseProject, Way::MenuRow),
+        (Act::CloseProject, Way::Palette),
+        (Act::Quit, Way::Key),
+        (Act::Quit, Way::MenuRow),
+        (Act::Quit, Way::Palette),
+    ];
+    let answers = [
         Answer::Cancel,
         Answer::CloseAnyway,
         Answer::RetryOnceWritable,
-    ] {
-        let project = tempfile::tempdir().unwrap();
-        let settings = Settings::new();
-        let win = opened(cx, &project, &settings).await;
-        type_text(cx, &win, "Kept ");
-        let scene = project.path().join("manuscript/Chapter/a.md");
-        let Some(refusing) = refuse_writes(&scene) else {
-            return;
-        };
-        run_command(cx, &win, "close-project");
-        wait(cx, &win, 300);
-        let launcher = |cx: &mut TestAppContext| {
-            win.view
-                .read_with(cx, |main, cx| main.session().read(cx).folder().is_none())
-        };
-        assert!(!launcher(cx), "{answer:?}: the prompt holds the close");
-        match answer {
-            Answer::Cancel => {
-                click(cx, &win, "dialog-cancel");
-                wait(cx, &win, 300);
-                drop(refusing);
-                assert!(!launcher(cx), "{answer:?}: the project stays");
-                let body = win.view.read_with(cx, |main, cx| {
-                    let session = main.session().read(cx);
-                    let doc = session.store().ids()[0];
-                    session.body_now(doc).unwrap()
-                });
-                assert!(body.contains("Kept Alpha."), "{answer:?}: {body}");
-            }
-            Answer::CloseAnyway => {
-                click(cx, &win, "dialog-middle");
-                wait(cx, &win, 300);
-                drop(refusing);
-                assert!(launcher(cx), "{answer:?}: the Launcher shows");
-                let live =
-                    estel_io::journal::recovery_dir(project.path()).join(estel_io::journal::LIVE);
-                let kept = std::fs::read_dir(&live).is_ok_and(|entries| {
-                    entries.flatten().any(|entry| {
-                        std::fs::read_to_string(entry.path())
-                            .is_ok_and(|text| text.contains("Kept Alpha."))
-                    })
-                });
-                assert!(kept, "{answer:?}: the text is in the journal");
-            }
-            Answer::RetryOnceWritable => {
-                drop(refusing);
-                click(cx, &win, "dialog-primary");
-                wait(cx, &win, 300);
-                assert!(launcher(cx), "{answer:?}: the Launcher shows");
-                let text = std::fs::read_to_string(&scene).unwrap();
-                assert!(text.contains("Kept Alpha."), "{answer:?}: {text}");
+    ];
+    for (act, way) in ways {
+        for answer in answers {
+            let name = format!("{act:?} by {way:?}, {answer:?}");
+            let project = tempfile::tempdir().unwrap();
+            let settings = Settings::new();
+            let win = opened(cx, &project, &settings).await;
+            type_text(cx, &win, "Kept ");
+            let scene = project.path().join("manuscript/Chapter/a.md");
+            let Some(refusing) = refuse_writes(&scene) else {
+                return;
+            };
+            ask(cx, &win, act, way);
+            // The act has gone on: the Launcher shows, or the window is gone.
+            let went_on = |cx: &mut TestAppContext| match act {
+                Act::Quit => !window_open(cx, &win),
+                Act::CloseProject => win
+                    .view
+                    .read_with(cx, |main, cx| main.session().read(cx).folder().is_none()),
+            };
+            assert!(window_open(cx, &win), "{name}: the prompt holds the close");
+            assert!(!went_on(cx), "{name}: the prompt holds the close");
+            match answer {
+                Answer::Cancel => {
+                    click(cx, &win, "dialog-cancel");
+                    wait(cx, &win, 300);
+                    drop(refusing);
+                    assert!(!went_on(cx), "{name}: nothing closes");
+                    let body = win.view.read_with(cx, |main, cx| {
+                        let session = main.session().read(cx);
+                        let doc = session.store().ids()[0];
+                        session.body_now(doc).unwrap()
+                    });
+                    assert!(body.contains("Kept Alpha."), "{name}: {body}");
+                    press(cx, &win, "ctrl-s");
+                }
+                Answer::CloseAnyway => {
+                    click(cx, &win, "dialog-middle");
+                    wait(cx, &win, 300);
+                    drop(refusing);
+                    assert!(went_on(cx), "{name}: it goes on");
+                    let live = estel_io::journal::recovery_dir(project.path())
+                        .join(estel_io::journal::LIVE);
+                    assert!(somewhere_in(&live, "Kept Alpha."), "{name}: in the journal");
+                    assert!(
+                        !somewhere_in(settings.0.path(), "Kept"),
+                        "{name}: nothing of it in the settings folder"
+                    );
+                }
+                Answer::RetryOnceWritable => {
+                    drop(refusing);
+                    click(cx, &win, "dialog-primary");
+                    wait(cx, &win, 300);
+                    assert!(went_on(cx), "{name}: it goes on");
+                    let text = std::fs::read_to_string(&scene).unwrap();
+                    assert!(text.contains("Kept Alpha."), "{name}: {text}");
+                }
             }
         }
     }
