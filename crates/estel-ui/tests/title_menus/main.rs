@@ -17,6 +17,7 @@ use gpui_kit::{AppContext, TestAppContext, VisualTestContext, px, size};
 #[path = "../support/mod.rs"]
 mod support;
 
+mod about_focus;
 mod about_look;
 mod about_surface;
 mod bar;

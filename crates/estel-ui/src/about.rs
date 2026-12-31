@@ -189,8 +189,10 @@ impl MainWindow {
         self.overlays.title.about.as_ref()
     }
 
-    /// Opens Licences when it is closed and closes it when it is open.
-    fn toggle_licences(&mut self, cx: &mut Context<Self>) {
+    /// Opens Licences when it is closed and closes it when it is open. The
+    /// focus never stays on the link as it folds away: it goes to the
+    /// Licences row.
+    fn toggle_licences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(about) = self.overlays.title.about.as_mut() else {
             return;
         };
@@ -198,6 +200,9 @@ impl MainWindow {
         let from = about.fold(now);
         about.open = !about.open;
         about.moved = Some((now, from));
+        if !about.open && about.focused(window) == Some(Stop::Link) {
+            window.focus(&about.stops[Stop::Licences.index()], cx);
+        }
         cx.notify();
     }
 
@@ -205,7 +210,7 @@ impl MainWindow {
     fn press_about(&mut self, stop: Stop, window: &mut Window, cx: &mut Context<Self>) {
         match stop {
             Stop::Close => self.close_about(window, cx),
-            Stop::Licences => self.toggle_licences(cx),
+            Stop::Licences => self.toggle_licences(window, cx),
             Stop::Link => self.open_licence_texts(window, cx),
             Stop::LogFolder => self.open_log_folder(window, cx),
         }
