@@ -8,7 +8,7 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 
 use windows::Win32::Foundation::{
-    ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_SUCCESS, HANDLE, HLOCAL, LocalFree,
+    ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, ERROR_SUCCESS, HANDLE, HLOCAL, LocalFree,
 };
 use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
@@ -259,22 +259,26 @@ impl Server {
         Ok(unsafe { OwnedHandle::from_raw_handle(pipe.0) })
     }
 
-    /// Waits for the next start; another instance waits as soon as one
-    /// is taken, so no start waits on the one being served.
-    pub(super) fn accept(&mut self) -> std::io::Result<Connection> {
+    /// Waits for the next start. The next instance is made before this
+    /// one is connected, so a start always finds one free. `None` when the
+    /// start closed before it was taken; an error when no instance is left
+    /// and none can be made, or the system refuses to connect one: then
+    /// the channel cannot go on.
+    pub(super) fn accept(&mut self) -> std::io::Result<Option<Connection>> {
         let pipe = match self.waiting.take() {
             Some(pipe) => pipe,
             None => self.instance(false)?,
         };
+        self.waiting = self.instance(false).ok();
         // SAFETY: `pipe` is an open pipe instance owned here.
         let connected = unsafe { ConnectNamedPipe(HANDLE(pipe.as_raw_handle()), None) };
-        if let Err(error) = connected
-            && error.code() != ERROR_PIPE_CONNECTED.to_hresult()
-        {
-            return Err(std::io::Error::other(error));
+        match connected {
+            Err(error) if error.code() == ERROR_NO_DATA.to_hresult() => Ok(None),
+            Err(error) if error.code() != ERROR_PIPE_CONNECTED.to_hresult() => {
+                Err(std::io::Error::other(error))
+            }
+            _ => Ok(Some(File::from(pipe))),
         }
-        self.waiting = self.instance(false).ok();
-        Ok(File::from(pipe))
     }
 }
 

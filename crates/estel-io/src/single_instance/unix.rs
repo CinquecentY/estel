@@ -105,11 +105,19 @@ impl Server {
     }
 
     /// Waits for the next start; a start that sends nothing is given up
-    /// after the bound.
-    pub(super) fn accept(&mut self) -> std::io::Result<Connection> {
-        let (stream, _) = self.listener.accept()?;
-        stream.set_read_timeout(Some(ANSWER_WITHIN))?;
-        Ok(stream)
+    /// after the bound. `None` when the start broke off before it was
+    /// taken; an error when the socket itself fails, say for want of file
+    /// handles: then the channel cannot go on.
+    pub(super) fn accept(&mut self) -> std::io::Result<Option<Connection>> {
+        let stream = match self.listener.accept() {
+            Ok((stream, _)) => stream,
+            Err(error) if error.kind() == ErrorKind::ConnectionAborted => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        Ok(stream
+            .set_read_timeout(Some(ANSWER_WITHIN))
+            .is_ok()
+            .then_some(stream))
     }
 }
 
@@ -158,7 +166,10 @@ mod tests {
         ));
         let client = connect_in(dir.path(), "left").unwrap();
         drop(client);
-        assert!(first.accept().is_ok(), "the running program's socket stays");
+        assert!(
+            matches!(first.accept(), Ok(Some(_))),
+            "the running program's socket stays"
+        );
     }
 
     #[test]

@@ -307,3 +307,22 @@ fn a_start_that_gets_no_answer_goes_on_without_the_channel() {
     assert!(matches!(outcome, Start::Alone(_)), "{outcome:?}");
     assert_eq!(kept.lock().unwrap().len(), 1, "asked once, then went on");
 }
+
+#[test]
+fn a_start_is_taken_after_many_that_connected_and_closed_at_once() {
+    let Some((_config, channel, inbox)) = running("closed") else {
+        return;
+    };
+    for _ in 0..300 {
+        if let Ok(connection) = sys::connect(&channel.key) {
+            drop(connection);
+        }
+    }
+    let folder = absolute("Stories/Glass");
+    let outcome = start(&channel, Some(folder.clone()));
+    let handed = taken_from(&inbox);
+    assert_eq!(handed.folder, Some(folder));
+    handed.answer(true);
+    let outcome = outcome.recv_timeout(BOUND).expect("the start ends in time");
+    assert!(matches!(outcome, Start::HandedOver), "{outcome:?}");
+}

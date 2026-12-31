@@ -302,7 +302,9 @@ fn listen(mut server: sys::Server) -> Inbox {
         .spawn(move || {
             loop {
                 match server.accept() {
-                    Ok(connection) => serve(connection, taken.clone()),
+                    Ok(Some(connection)) => serve(connection, taken.clone()),
+                    // That start broke off; the next one may still come.
+                    Ok(None) => {}
                     Err(error) => {
                         eprintln!("estel: a second start can no longer be taken: {error}");
                         return;
