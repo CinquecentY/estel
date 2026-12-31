@@ -62,8 +62,32 @@ pub struct GlobalConfig {
     /// never makes the file unreadable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launcher_view_mode: Option<String>,
+    /// The place in the splash pool of the line the launcher showed last.
+    /// A value that is not a whole number is none.
+    #[serde(
+        default,
+        deserialize_with = "whole_or_none",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub last_splash_index: Option<i64>,
+    /// Whether the launcher has been shown once. A value that is not true
+    /// or false is none.
+    #[serde(
+        default,
+        deserialize_with = "yes_no_or_none",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub first_launch_completed: Option<bool>,
     #[serde(flatten)]
     pub extra: Extra,
+}
+
+fn whole_or_none<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<i64>, D::Error> {
+    Ok(serde_json::Value::deserialize(value)?.as_i64())
+}
+
+fn yes_no_or_none<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<bool>, D::Error> {
+    Ok(serde_json::Value::deserialize(value)?.as_bool())
 }
 
 /// How many command ids `recent_commands` keeps.
@@ -104,8 +128,10 @@ impl WindowPlace {
     }
 }
 
-/// The result of reading `config.yaml`.
+/// The result of reading `config.yaml`. It is made once for each read of
+/// the file, so its size does not matter.
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum Read {
     /// The file was read.
     Readable(GlobalConfig),
@@ -282,6 +308,58 @@ pub fn place_on(saved: Option<&WindowPlace>, displays: &[Rect], primary: Rect) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_launch_keys_read_leniently_and_never_damage_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        for (text, index, done) in [
+            (
+                "last_splash_index: 7\nfirst_launch_completed: true\n",
+                Some(7),
+                Some(true),
+            ),
+            (
+                "last_splash_index: -3\nfirst_launch_completed: false\n",
+                Some(-3),
+                Some(false),
+            ),
+            (
+                "last_splash_index: seven\nfirst_launch_completed: 3\n",
+                None,
+                None,
+            ),
+            (
+                "last_splash_index: [1]\nfirst_launch_completed: {a: 1}\n",
+                None,
+                None,
+            ),
+            ("last_splash_index: 2.5\n", None, None),
+            ("future_key: 1\n", None, None),
+        ] {
+            std::fs::write(&path, text).unwrap();
+            let Read::Readable(config) = GlobalConfig::read(&path) else {
+                panic!("readable: {text}");
+            };
+            assert_eq!(config.last_splash_index, index, "{text}");
+            assert_eq!(config.first_launch_completed, done, "{text}");
+        }
+        std::fs::write(&path, "future_key: 1\n").unwrap();
+        let Read::Readable(mut config) = GlobalConfig::read(&path) else {
+            panic!("readable");
+        };
+        config.last_splash_index = Some(4);
+        config.first_launch_completed = Some(true);
+        config.write(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        for line in [
+            "future_key: 1",
+            "last_splash_index: 4",
+            "first_launch_completed: true",
+        ] {
+            assert!(text.contains(line), "{text}");
+        }
+    }
 
     #[test]
     fn recent_commands_round_trip_beside_keys_estel_does_not_know() {

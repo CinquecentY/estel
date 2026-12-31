@@ -3,7 +3,8 @@
 //!
 //! A file that is missing or cannot be read is an empty list, never an
 //! error; it is left as it is until the next project opens, when a fresh
-//! list takes its place.
+//! list takes its place. A clean close never writes such a file, and
+//! changes only the entry of the project it closes.
 
 use std::path::{Path, PathBuf};
 
@@ -30,8 +31,155 @@ pub struct RecentProject {
         skip_serializing_if = "Option::is_none"
     )]
     pub word_count: Option<u64>,
+    /// What the launcher's backdrop shows of the project. One that cannot
+    /// be read is none.
+    #[serde(
+        default,
+        deserialize_with = "backdrop_or_none",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub backdrop: Option<Backdrop>,
     #[serde(flatten)]
     pub extra: Extra,
+}
+
+/// What the launcher's backdrop shows of a project: the title of the scene
+/// that held the caret at the last clean close, some of its text, and the
+/// outline around it. Keys it does not know are not kept.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Backdrop {
+    pub scene: String,
+    pub text: String,
+    /// A line that cannot be read is left out.
+    #[serde(deserialize_with = "lines_that_read")]
+    pub outline: Vec<OutlineLine>,
+}
+
+/// One line of a backdrop's outline. The containers above the scene come
+/// first, so a line's depth follows from the order.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OutlineLine {
+    pub kind: Kind,
+    pub title: String,
+    pub words: u64,
+    /// The scene that held the caret.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub current: bool,
+}
+
+/// What an outline line stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Arc,
+    Chapter,
+    Scene,
+}
+
+/// What a clean close does with an entry's backdrop.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Snippet {
+    Set(Backdrop),
+    /// The scene is still unsaved: the backdrop stays as it was.
+    Keep,
+    /// The project has no scene: the backdrop goes.
+    Clear,
+}
+
+/// What a clean close did to the list.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Closed {
+    /// The entry was changed and the list written; the list as written.
+    Written(Vec<RecentProject>),
+    /// The list holds no entry for the project; nothing was written.
+    NotListed,
+    /// There is no list; nothing was written.
+    Missing,
+    /// The list cannot be read; nothing was written.
+    Unreadable,
+}
+
+/// The most a backdrop may take in the list, written out.
+pub const BACKDROP_LIMIT: usize = 4095;
+
+impl Backdrop {
+    /// The backdrop cut until it takes at most [`BACKDROP_LIMIT`] bytes
+    /// written out: first outline lines from the end farther from the
+    /// current one (the later end when both are as far), then paragraphs of
+    /// the text from its start, then characters from the end of the scene's
+    /// title.
+    pub fn fitted(mut self) -> Backdrop {
+        while !self.fits() && !self.outline.is_empty() {
+            let last = self.outline.len() - 1;
+            match self.outline.iter().position(|line| line.current) {
+                Some(current) if current > last - current => self.outline.remove(0),
+                _ => self.outline.remove(last),
+            };
+        }
+        while !self.fits() && !self.text.is_empty() {
+            match self.text.find("\n\n") {
+                Some(at) => drop(self.text.drain(..at + 2)),
+                None => self.text.clear(),
+            }
+        }
+        while !self.fits() {
+            self.scene.pop();
+        }
+        self
+    }
+
+    fn fits(&self) -> bool {
+        serde_json::to_string(self).is_ok_and(|text| text.len() <= BACKDROP_LIMIT)
+    }
+}
+
+/// Changes the entry of the project in `folder`, if the list in `path` still
+/// holds one, to `words` and `time` and the backdrop as `snippet` says, and
+/// writes the list. A list that is missing, cannot be read or no longer
+/// holds the project is left as it is.
+pub fn closed(
+    path: &Path,
+    folder: &Path,
+    words: Option<u64>,
+    time: String,
+    snippet: Snippet,
+) -> Result<Closed, FileError> {
+    let mut list = match std::fs::read(path) {
+        Ok(bytes) => match serde_json::from_slice::<Vec<RecentProject>>(&bytes) {
+            Ok(list) => list,
+            Err(_) => return Ok(Closed::Unreadable),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Closed::Missing),
+        Err(_) => return Ok(Closed::Unreadable),
+    };
+    let target = resolved(folder);
+    let Some(entry) = list
+        .iter_mut()
+        .find(|entry| resolved(&entry.path) == target)
+    else {
+        return Ok(Closed::NotListed);
+    };
+    entry.word_count = words;
+    entry.time = time;
+    match snippet {
+        Snippet::Set(backdrop) => entry.backdrop = Some(backdrop.fitted()),
+        Snippet::Keep => {}
+        Snippet::Clear => entry.backdrop = None,
+    }
+    write(path, &list)?;
+    Ok(Closed::Written(list))
+}
+
+fn backdrop_or_none<'de, D: Deserializer<'de>>(value: D) -> Result<Option<Backdrop>, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(value)?).ok())
+}
+
+fn lines_that_read<'de, D: Deserializer<'de>>(value: D) -> Result<Vec<OutlineLine>, D::Error> {
+    let lines = Vec::<serde_json::Value>::deserialize(value)?;
+    Ok(lines
+        .into_iter()
+        .filter_map(|line| serde_json::from_value(line).ok())
+        .collect())
 }
 
 fn count_or_none<'de, D: Deserializer<'de>>(value: D) -> Result<Option<u64>, D::Error> {
@@ -54,7 +202,8 @@ fn resolved(path: &Path) -> PathBuf {
 
 /// `list` with the project in `folder` at its top, open `time` with
 /// `words` in its manuscript. The same folder reached by another spelling
-/// is the same entry, kept under the spelling given here.
+/// is the same entry, kept under the spelling given here, with its keys
+/// and its backdrop.
 pub fn touched(
     mut list: Vec<RecentProject>,
     folder: &Path,
@@ -63,12 +212,15 @@ pub fn touched(
     time: String,
 ) -> Vec<RecentProject> {
     let target = resolved(folder);
-    let extra = match list
+    let (extra, backdrop) = match list
         .iter()
         .position(|entry| resolved(&entry.path) == target)
     {
-        Some(at) => list.remove(at).extra,
-        None => Extra::new(),
+        Some(at) => {
+            let entry = list.remove(at);
+            (entry.extra, entry.backdrop)
+        }
+        None => (Extra::new(), None),
     };
     list.insert(
         0,
@@ -77,6 +229,7 @@ pub fn touched(
             title: title.to_owned(),
             time,
             word_count: words,
+            backdrop,
             extra,
         },
     );

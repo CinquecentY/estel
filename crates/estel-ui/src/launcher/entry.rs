@@ -135,6 +135,7 @@ mod tests {
             title: title.into(),
             time: time.into(),
             word_count: words,
+            backdrop: None,
             extra: Default::default(),
         }
     }
