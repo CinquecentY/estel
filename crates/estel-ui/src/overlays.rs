@@ -524,6 +524,7 @@ impl MainWindow {
         self.panes = parts.panes;
         self.autosave = parts.autosave;
         self.shell = parts.shell;
+        window.set_window_title(&crate::shown_text::window_title(parts.title.as_deref()));
         self.title_bar
             .update(cx, |bar, cx| bar.set_title(parts.title, cx));
         self.watch_page(window, cx);

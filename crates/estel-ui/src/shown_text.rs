@@ -10,6 +10,10 @@
 /// The name of the program, as the title bar and the system show it.
 pub const ESTEL: &str = "Estel";
 
+/// The system's title of a project window, for the taskbar and the window
+/// switcher.
+pub const STORY_WINDOW: &str = "{title} – Estel";
+
 /// Where a notice puts the name of a folder.
 pub const FOLDER: &str = "{folder}";
 
@@ -404,6 +408,7 @@ pub const COULDNT_OPEN_LICENCE_TEXTS: &str = "Couldn’t open the licence texts.
 #[cfg(test)]
 const ALL: &[&str] = &[
     ESTEL,
+    STORY_WINDOW,
     NOT_FOUND_TITLE,
     NOT_PROJECT_TITLE,
     NOT_PROJECT_BODY,
@@ -814,6 +819,15 @@ pub fn couldnt_create(kind: estel_io::creation::Kind, title: Option<&str>) -> St
             Kind::Arc => COULDNT_CREATE_ARC,
         }
         .to_owned(),
+    }
+}
+
+/// The system's title of a window showing the story titled `story`, or
+/// the Launcher with none.
+pub fn window_title(story: Option<&str>) -> String {
+    match story.filter(|story| !story.trim().is_empty()) {
+        Some(story) => STORY_WINDOW.replace(TITLE, story),
+        None => ESTEL.to_owned(),
     }
 }
 

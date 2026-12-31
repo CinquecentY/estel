@@ -23,6 +23,7 @@ mod shared_files;
 mod spread;
 mod story_menu;
 mod theme;
+mod titles;
 
 pub use support::{Win, draw, press, with};
 

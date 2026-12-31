@@ -1,4 +1,4 @@
-use super::{ALL, container_count, paste_toast, status_counts, thousands};
+use super::{ALL, container_count, paste_toast, status_counts, thousands, window_title};
 
 #[test]
 fn the_status_bar_reads_manuscript_or_selection_then_scene() {
@@ -183,5 +183,21 @@ fn the_launcher_writes_no_word_of_its_lines_outside_this_module() {
         ] {
             assert!(!code.contains(written), "{file} writes {written}");
         }
+    }
+}
+
+#[test]
+fn a_story_window_is_named_by_its_story_and_the_launcher_by_the_program() {
+    // (the story's title, the window's system title)
+    let table = [
+        (Some("Iron"), "Iron – Estel"),
+        (Some("The Long Quay"), "The Long Quay – Estel"),
+        (Some("Estel"), "Estel – Estel"),
+        (Some(""), "Estel"),
+        (Some("   "), "Estel"),
+        (None, "Estel"),
+    ];
+    for (story, want) in table {
+        assert_eq!(window_title(story), want, "{story:?}");
     }
 }

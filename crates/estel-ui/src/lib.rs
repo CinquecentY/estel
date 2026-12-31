@@ -658,10 +658,12 @@ pub(crate) fn open_window_from(
     let look = settings.look(&effective, cx);
     settings.theme = settings_state::theme_name(effective.theme);
     cx.set_global(ActiveTheme(Theme::new(settings.theme)));
+    let title = shown_text::window_title(session.title());
     gpui_kit::open_window(
-        kit::chrome::window_options(WINDOW_TITLE, bounds),
+        kit::chrome::window_options(&title, bounds),
         cx,
         move |window, cx| {
+            window.set_window_title(&title);
             let view = cx.new(|cx| {
                 let parts = page_parts(session, &look, window, cx);
                 let main = cx.entity().downgrade();
