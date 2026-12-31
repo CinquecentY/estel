@@ -5,7 +5,7 @@
 //!
 //! It runs only on Windows, where an open handle can refuse the replace,
 //! and only when `ESTEL_SWEEP_SECONDS` names how long it may take:
-//! `ESTEL_SWEEP_SECONDS=540 cargo test -p estel-io --test held_sweep -- --nocapture`.
+//! `ESTEL_SWEEP_SECONDS=540 cargo test -p estel-io --test held_sweep -- --ignored --nocapture`.
 
 #![cfg(windows)]
 
@@ -60,12 +60,13 @@ fn leftovers(folder: &Path) -> usize {
 }
 
 #[test]
+#[ignore = "a long sweep: run it with ESTEL_SWEEP_SECONDS set and --ignored"]
 fn a_save_over_a_file_held_at_random_lands_whole_or_leaves_the_old_text_whole() {
     let Some(seconds) = std::env::var("ESTEL_SWEEP_SECONDS")
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
     else {
-        return;
+        panic!("ESTEL_SWEEP_SECONDS names how many seconds the sweep may take");
     };
     let until = Instant::now() + Duration::from_secs(seconds);
     let mut random = Lcg(0x5A7E);

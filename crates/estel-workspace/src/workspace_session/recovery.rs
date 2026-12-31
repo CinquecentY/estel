@@ -593,8 +593,12 @@ impl WorkspaceSession {
                     )
                 }
                 Err(error) => {
-                    eprintln!("estel: {error}");
+                    // One line for a failure, not one for each try.
+                    let told = self.journal.failures;
                     self.journal.mark_failed(doc);
+                    if self.journal.failures != told {
+                        eprintln!("estel: {error}");
+                    }
                     self.keep_trying(cx);
                     cx.notify();
                     continue;

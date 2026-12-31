@@ -10,10 +10,11 @@ use crate::document_store::DocId;
 /// How often a scene whose save failed is saved again by itself.
 pub const RETRY_EVERY: Duration = Duration::from_secs(5);
 
-/// Whether a timed try saves a scene: its last save failed, its text still
-/// differs from the file, and no save of this very text is on its way.
-fn timed_try_due(failed: bool, dirty: bool, running_same_text: bool) -> bool {
-    failed && dirty && !running_same_text
+/// Whether a timed try saves a scene whose last save failed: its text
+/// still differs from the file, and no save of this very text is on its
+/// way.
+fn timed_try_due(dirty: bool, running_same_text: bool) -> bool {
+    dirty && !running_same_text
 }
 
 impl WorkspaceSession {
@@ -52,7 +53,7 @@ impl WorkspaceSession {
         }
         let due = failed
             .into_iter()
-            .filter(|doc| timed_try_due(true, self.is_dirty(*doc), self.on_its_way(*doc)))
+            .filter(|doc| timed_try_due(self.is_dirty(*doc), self.on_its_way(*doc)))
             .collect();
         self.save_in_background(due, cx);
         true

@@ -141,19 +141,23 @@ fn a_file_held_past_the_last_try_keeps_its_old_text_and_the_failure_is_told() {
 }
 
 #[test]
-fn a_read_only_target_keeps_its_old_text() {
+fn a_read_only_target_keeps_its_old_text_and_is_refused_without_the_repeat() {
     let folder = tempfile::tempdir().unwrap();
     let file = folder.path().join("scene.md");
     std::fs::write(&file, "old text").unwrap();
     let mut permissions = std::fs::metadata(&file).unwrap().permissions();
     permissions.set_readonly(true);
     std::fs::set_permissions(&file, permissions.clone()).unwrap();
+    let began = std::time::Instant::now();
     let saved = super::write_atomic(&file, "new text");
+    let took = began.elapsed();
     #[expect(clippy::permissions_set_readonly_false, reason = "the test's own file")]
     permissions.set_readonly(false);
     std::fs::set_permissions(&file, permissions).unwrap();
     if cfg!(windows) {
         assert!(saved.is_err(), "{saved:?}");
+        // The repeat's pauses alone take a second; one try takes far less.
+        assert!(took < Duration::from_millis(400), "tried again: {took:?}");
     }
     assert_eq!(
         std::fs::read_to_string(&file).unwrap(),

@@ -127,3 +127,63 @@ async fn no_timed_try_runs_once_the_project_is_let_go(cx: &mut TestAppContext) {
         "nothing written after the close"
     );
 }
+
+/// Refuses the file, changes the scene and saves it: one failed save.
+fn fail_once(
+    session: &Entity<WorkspaceSession>,
+    file: &Path,
+    words: &str,
+    cx: &mut TestAppContext,
+) {
+    let doc = session.read_with(cx, |s, _| s.store().ids()[0]);
+    refuse(file, true);
+    type_at_end(session, doc, words, cx);
+    session.update(cx, |s, cx| s.save_dirty_in_background(cx));
+    settle_saves(session, cx);
+}
+
+#[gpui_kit::test]
+async fn the_timer_ends_once_nothing_waits_and_starts_again_with_the_next_failure(
+    cx: &mut TestAppContext,
+) {
+    let (dir, session) = project(&[ONE]);
+    let session = cx.new(|_| session);
+    let file = chapter(dir.path()).join("a.md");
+    fail_once(&session, &file, " one", cx);
+    refuse(&file, false);
+    wait(&session, cx, RETRY_EVERY);
+    assert_eq!(failed(&session, cx), 0, "the first timed try landed");
+    // The next beat finds nothing waiting and ends the timer.
+    wait(&session, cx, RETRY_EVERY + RETRY_EVERY / 2);
+    fail_once(&session, &file, " two", cx);
+    refuse(&file, false);
+    // An old timer would try on its own beat, half an interval from now.
+    wait(&session, cx, RETRY_EVERY * 3 / 5);
+    assert_eq!(failed(&session, cx), 1, "no try on the old beat");
+    wait(&session, cx, RETRY_EVERY * 2 / 5);
+    assert_eq!(failed(&session, cx), 0, "a new timer tried it");
+    assert!(text(dir.path(), "a.md").contains("Alpha. one two"));
+    session.update(cx, |s, _| s.release());
+}
+
+#[gpui_kit::test]
+async fn two_failures_while_the_timer_runs_get_one_try_each_interval(cx: &mut TestAppContext) {
+    let (dir, session) = project(&[ONE]);
+    let session = cx.new(|_| session);
+    let file = chapter(dir.path()).join("a.md");
+    fail_once(&session, &file, " one", cx);
+    wait(&session, cx, RETRY_EVERY / 2);
+    // Fails again half an interval later: a second timer would beat there.
+    fail_once(&session, &file, " two", cx);
+    wait(&session, cx, RETRY_EVERY * 3 / 5);
+    refuse(&file, false);
+    wait(&session, cx, RETRY_EVERY * 3 / 5);
+    assert_eq!(
+        failed(&session, cx),
+        1,
+        "no second beat between the first's"
+    );
+    wait(&session, cx, RETRY_EVERY * 3 / 10);
+    assert_eq!(failed(&session, cx), 0, "the one timer's beat landed it");
+    session.update(cx, |s, _| s.release());
+}
