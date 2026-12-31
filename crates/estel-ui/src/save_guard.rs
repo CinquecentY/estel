@@ -14,14 +14,16 @@
 //! prompt says the text is in the journal only when all of it is.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use estel_assets::icons::{self, Weight};
+use estel_workspace::DocId;
 use estel_workspace::overlay::Floating;
 use gpui_kit::base::Placement;
 use gpui_kit::{
-    AnyElement, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Role,
+    AnyElement, App, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Role,
     SharedString, StatefulInteractiveElement, Styled, Task, TestSupportExt, Window, canvas, div,
     px, svg,
 };
@@ -47,6 +49,8 @@ pub enum AfterSave {
     Close,
     /// The project closes and the window shows the Launcher.
     Launcher,
+    /// The program quits: every window closes.
+    Quit,
 }
 
 /// The prompt while it shows.
@@ -130,18 +134,27 @@ impl MainWindow {
         })
     }
 
-    /// `Cancel`: the project stays open as it was.
+    /// `Cancel`: the project stays open as it was; a quit stops, and what
+    /// Close Anyway let go of for it in any window is asked about again.
     pub(crate) fn save_prompt_cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(prompt) = self.save_prompt.take() else {
             return;
         };
+        if prompt.then == AfterSave::Quit {
+            cx.defer(|cx| crate::windows::every_window(cx, |main, _, _| main.quit_anyway = None));
+        }
         self.overlays.controller.close_floating();
+        self.give_back(prompt, window, cx);
+        cx.notify();
+    }
+
+    /// The focus and the ring go back to where they were before `prompt`.
+    fn give_back(&mut self, prompt: SavePrompt, window: &mut Window, cx: &mut Context<Self>) {
         match prompt.give_back {
             Some(focus) => window.focus(&focus, cx),
             None => self.focus_page(window, cx),
         }
         self.keyboard_ring = prompt.ring_before;
-        cx.notify();
     }
 
     /// `Retry Save`: once all is saved, what waited goes on; otherwise the
@@ -153,7 +166,7 @@ impl MainWindow {
         if self.save_changes(cx) {
             if let Some(prompt) = self.save_prompt.take() {
                 self.overlays.controller.close_floating();
-                self.go_on(prompt.then, window, cx);
+                self.go_on(prompt, window, cx);
             }
         } else {
             let kept = self.journal_takes_unsaved(cx);
@@ -170,19 +183,39 @@ impl MainWindow {
     /// journal.
     pub(crate) fn save_prompt_anyway(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(prompt) = self.save_prompt.take() {
+            if prompt.then == AfterSave::Quit {
+                self.quit_anyway = Some(self.unsaved_versions(cx));
+            }
             self.overlays.controller.close_floating();
-            self.go_on(prompt.then, window, cx);
+            self.go_on(prompt, window, cx);
         }
     }
 
-    fn go_on(&mut self, then: AfterSave, window: &mut Window, cx: &mut Context<Self>) {
-        match then {
+    fn go_on(&mut self, prompt: SavePrompt, window: &mut Window, cx: &mut Context<Self>) {
+        match prompt.then {
             AfterSave::Close => {
                 self.close_project(cx);
                 window.remove_window();
             }
             AfterSave::Launcher => self.closed_to_launcher(window, cx),
+            // The window may wait for the quit on another: it is written in
+            // as before.
+            AfterSave::Quit => {
+                self.give_back(prompt, window, cx);
+                cx.defer(crate::title_menus::quit_all);
+            }
         }
+    }
+
+    /// Each scene not saved now, at its version now.
+    pub(crate) fn unsaved_versions(&self, cx: &App) -> HashMap<DocId, u64> {
+        let store = self.session.read(cx).store();
+        let open = |doc: &DocId| store.get(*doc).filter(|open| open.is_dirty());
+        let unsaved = store
+            .ids()
+            .iter()
+            .filter_map(|doc| Some((*doc, open(doc)?.version)));
+        unsaved.collect()
     }
 
     /// The prompt, while it shows.

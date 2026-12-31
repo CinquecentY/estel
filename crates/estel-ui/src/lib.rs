@@ -184,6 +184,9 @@ pub struct MainWindow {
     settings: window_settings::WindowSettings,
     /// What floats over the window: the menu, the toast, the dialog.
     pub overlays: overlays::Overlays,
+    /// What Close Anyway let go of in a quit that waits on another window:
+    /// each scene unsaved then, at its version then.
+    quit_anyway: Option<std::collections::HashMap<estel_workspace::DocId, u64>>,
     /// The day-label picker, while it is open.
     pub picker: Option<chronology_picker::Picker>,
     /// What each pane's story timeline keeps between frames, where its
@@ -709,6 +712,7 @@ pub(crate) fn open_window_from(
                     settings,
                     overlays: overlays::Overlays::new(window, cx),
                     picker: None,
+                    quit_anyway: None,
                     timelines: Default::default(),
                     rail_grab: Default::default(),
                     page_scroll: Default::default(),

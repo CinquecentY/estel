@@ -314,6 +314,12 @@ async fn a_scene_that_cannot_be_saved_asks_first(cx: &mut TestAppContext) {
                     assert!(text.contains("Kept Alpha."), "{name}: {text}");
                 }
             }
+            // A quit reaches every window: none is left for the next case.
+            for (handle, _) in cx.update(|cx| estel_ui::main_windows(cx)) {
+                cx.update_window(handle, |_, window, _| window.remove_window())
+                    .unwrap();
+            }
+            cx.run_until_parked();
         }
     }
 }

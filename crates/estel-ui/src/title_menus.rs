@@ -2,10 +2,14 @@
 //! project's folder, close the project to the Launcher, quit, and open the
 //! log folder and the licence texts outside the program.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use gpui_kit::{Context, FocusHandle, InteractiveElement, WeakEntity, Window};
+use estel_workspace::DocId;
+use gpui_kit::{
+    AnyWindowHandle, App, Context, FocusHandle, InteractiveElement, WeakEntity, Window,
+};
 
 use crate::floating_keys::Over;
 use crate::keymap::Shortcut;
@@ -324,10 +328,39 @@ impl MainWindow {
         self.opened(cx);
     }
 
-    /// `Quit Estel`: the window closes as its close button closes it.
+    /// `Quit Estel`, from any window by any way: every window quits.
     pub(crate) fn quit_estel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let close = self.title_bar.read(cx).close_window();
-        window.defer(cx, move |window, cx| close(window, cx));
+        // Deferred past every window's update, so that each can be reached.
+        let _ = window;
+        cx.defer(quit_all);
+    }
+
+    /// The quit's turn in this window: whether it waits here. A prompt
+    /// showing already now waits for the quit. Otherwise every changed
+    /// scene is saved, and the prompt asks about a scene that cannot be,
+    /// unless Close Anyway let go of it at its version.
+    fn quit_waits_here(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(prompt) = self.save_prompt.as_mut() {
+            prompt.then = AfterSave::Quit;
+            return true;
+        }
+        self.close_what_floats(window, cx);
+        if self.session.read(cx).folder().is_none() {
+            return false;
+        }
+        self.settle_naming_on_close(cx);
+        self.commit_chronology(cx);
+        if self.save_changes(cx) {
+            return false;
+        }
+        let unsaved = self.unsaved_versions(cx);
+        let let_go =
+            |mark: &HashMap<DocId, u64>| unsaved.iter().all(|(d, v)| mark.get(d) == Some(v));
+        if self.quit_anyway.as_ref().is_some_and(let_go) {
+            return false;
+        }
+        self.ask_about_unsaved(AfterSave::Quit, window, cx);
+        true
     }
 
     /// The window's handler of the Quit key.
@@ -341,6 +374,35 @@ impl MainWindow {
                 this.quit_estel(window, cx);
             }
         }))
+    }
+}
+
+/// Quits: every window saves, from the front to the back; the first that
+/// must ask comes forward and the quit waits for its answer. When none must,
+/// every window closes its project and goes; the program ends with the
+/// last window, never before.
+pub(crate) fn quit_all(cx: &mut App) {
+    let mut windows = crate::main_windows(cx);
+    let order = cx
+        .window_stack()
+        .unwrap_or_else(|| cx.active_window().into_iter().collect());
+    // A window the system does not name in its order goes last.
+    let place = |handle: &AnyWindowHandle| order.iter().position(|o| o == handle);
+    windows.sort_by_key(|(handle, _)| place(handle).unwrap_or(usize::MAX));
+    for (handle, main) in &windows {
+        let waits = handle.update(cx, |_, window, cx| {
+            main.update(cx, |main, cx| main.quit_waits_here(window, cx))
+        });
+        if waits.unwrap_or(false) {
+            let _ = handle.update(cx, |_, window, _| window.activate_window());
+            return;
+        }
+    }
+    for (handle, main) in windows {
+        let _ = handle.update(cx, |_, window, cx| {
+            main.update(cx, |main, cx| main.close_project(cx));
+            window.remove_window();
+        });
     }
 }
 

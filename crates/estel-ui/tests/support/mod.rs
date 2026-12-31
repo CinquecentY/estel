@@ -59,6 +59,7 @@ pub fn settle_saves(
 }
 
 /// A main window opened in a test.
+#[derive(Clone)]
 pub struct Win {
     pub handle: AnyWindowHandle,
     pub view: Entity<MainWindow>,
