@@ -22,7 +22,6 @@ use super::place::{Affinity, Granularity, Place, Selection};
 use super::scene_break;
 use super::view::{ProseView, column_width, lay_out_scene};
 use crate::ClipboardGlobal;
-use crate::theme::ActiveTheme;
 
 /// Where the caret is and what the next key or drag starts from.
 #[derive(Default)]
@@ -389,8 +388,7 @@ impl ProseView {
         cx: &App,
         body: impl FnOnce(&LivePage<'_>, &MultibufferState) -> R,
     ) -> Option<R> {
-        let text = self.text.clone()?;
-        let theme = cx.global::<ActiveTheme>().0;
+        let (text, theme) = self.text.clone()?;
         let look = self.look().clone();
         let column = column_width(&text, &look, self.pane.0);
         let ctx = LayoutContext {

@@ -10,11 +10,12 @@ use estel_workspace::{StorySettings, StoryWriteError};
 use gpui_kit::{App, Context, SharedString, Window};
 
 use crate::MainWindow;
+use crate::config_file::ConfigFile;
 use crate::prose::look::{BUNDLED_PROSE_FONTS, ProseLook, font_choices};
 use crate::prose::view::ProseView;
 use crate::settings_state::{self, Scope, Switches};
 use crate::shown_text as shown;
-use crate::theme::{ActiveTheme, Theme};
+use crate::theme::{ActiveTheme, Theme, ThemeName};
 
 /// The settings of one window.
 #[derive(Default)]
@@ -36,6 +37,8 @@ pub struct WindowSettings {
     pub(crate) toolbar: Toolbar,
     /// Typewriter centring in Zen Mode.
     pub(crate) typewriter: bool,
+    /// The theme of this window's settings in effect.
+    pub(crate) theme: ThemeName,
 }
 
 impl WindowSettings {
@@ -115,13 +118,22 @@ impl MainWindow {
     ) {
         match scope {
             Scope::Global => {
-                self.settings.global.insert(key, value);
-                if let Some(config) = self.config.as_mut()
-                    && let Err(error) = config.save_settings(&self.settings.global)
-                {
-                    eprintln!("estel: the settings could not be written: {error}");
-                    self.toast(shown::COULDNT_SAVE_SETTINGS, window, cx);
+                self.settings.global.insert(key, value.clone());
+                if let Some(config) = self.config.as_mut() {
+                    if let Err(error) = config.save_setting(key, value) {
+                        eprintln!("estel: the settings could not be written: {error}");
+                        self.toast(shown::COULDNT_SAVE_SETTINGS, window, cx);
+                    }
+                    if let Some(global) = self.config.as_ref().and_then(ConfigFile::settings) {
+                        self.settings.global = global.clone();
+                    }
                 }
+                let global = self.settings.global.clone();
+                cx.defer(move |cx| {
+                    crate::windows::every_window(cx, |main, window, cx| {
+                        main.take_global(global.clone(), key, window, cx)
+                    })
+                });
             }
             Scope::Story => {
                 if !self.story_settings(cx).is_writable() {
@@ -135,6 +147,21 @@ impl MainWindow {
         }
         self.settings.switches.release(key);
         self.apply_settings(cx);
+    }
+
+    /// The Global Defaults as another window changed `key` in them: they
+    /// hold here too, and the command line's choice of `key` is let go.
+    fn take_global(
+        &mut self,
+        global: SettingsMap,
+        key: Key,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings.global = global;
+        self.settings.switches.release(key);
+        self.apply_settings(cx);
+        self.refresh_fields(window, cx);
     }
 
     /// The story's own value of `key` goes: Global Defaults hold for it
@@ -170,10 +197,8 @@ impl MainWindow {
     /// shows (pages opened later too), and the pause before an autosave.
     pub(crate) fn apply_settings(&mut self, cx: &mut Context<Self>) {
         let settings = self.effective_settings(cx);
-        let theme = settings_state::theme_name(settings.theme);
-        if cx.global::<ActiveTheme>().0.name() != theme {
-            cx.set_global(ActiveTheme(Theme::new(theme)));
-        }
+        self.settings.theme = settings_state::theme_name(settings.theme);
+        self.show_own_theme(cx);
         let look = self.settings.look(&settings, cx);
         if look != self.look {
             self.set_look(look, cx);
@@ -190,6 +215,16 @@ impl MainWindow {
             autosave.update(cx, |autosave, cx| autosave.set_delay(delay, cx));
         }
         cx.notify();
+    }
+
+    /// Makes this window's theme the one the program holds. The program
+    /// holds one theme for every window, so each window sets its own before
+    /// it draws; nothing outside drawing reads it.
+    pub(crate) fn show_own_theme(&self, cx: &mut App) {
+        let theme = self.settings.theme;
+        if cx.global::<ActiveTheme>().0.name() != theme {
+            cx.set_global(ActiveTheme(Theme::new(theme)));
+        }
     }
 
     /// Gives every page of the window its formatting tools and what Zen

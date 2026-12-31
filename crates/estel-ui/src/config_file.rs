@@ -6,7 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use estel_io::config::{self, GlobalConfig, WindowPlace, keep_damaged_copy};
-use estel_io::settings::SettingsMap;
+use estel_io::settings::{Key, SettingsMap, Value};
 
 /// The program's `config.yaml` as this window last read or wrote it.
 #[derive(Clone)]
@@ -176,11 +176,16 @@ impl ConfigFile {
         }
     }
 
-    /// Writes the writer's Global Defaults. The caller tells the writer when
-    /// this fails.
-    pub(crate) fn save_settings(&mut self, settings: &SettingsMap) -> Result<(), String> {
-        let settings = settings.clone();
-        self.change(|config| config.settings = Some(settings))
+    /// Sets the Global Default `key` to `value` in the file as it is now; the
+    /// other defaults stay as the file holds them. The change holds for this
+    /// run even when it cannot be written; the caller tells the writer.
+    pub(crate) fn save_setting(&mut self, key: Key, value: Value) -> Result<(), String> {
+        self.change(|config| {
+            config
+                .settings
+                .get_or_insert_with(SettingsMap::default)
+                .insert(key, value)
+        })
     }
 }
 
@@ -229,7 +234,7 @@ pub(crate) fn documents_folder(variable: Option<&std::ffi::OsStr>) -> Option<Pat
 mod tests {
     use super::{ConfigFile, config_folder, documents_folder, log_folder};
     use estel_io::config::{self, GlobalConfig, Read, WindowPlace};
-    use estel_io::settings::{Key, SettingsMap, Value};
+    use estel_io::settings::{Key, Value};
 
     #[derive(Debug, Clone, Copy)]
     enum Writer {
@@ -248,11 +253,7 @@ mod tests {
                 file.set_last_parent_folder(std::path::Path::new("stories"));
                 Ok(())
             }
-            Writer::Settings => {
-                let mut map = file.settings().cloned().unwrap_or_default();
-                map.insert(Key::FontSize, Value::Number(20.0));
-                file.save_settings(&map)
-            }
+            Writer::Settings => file.save_setting(Key::FontSize, Value::Number(20.0)),
         }
     }
 
@@ -313,9 +314,10 @@ mod tests {
         for n in 1..=1000 {
             std::fs::create_dir(folder.path().join(config::damaged_copy_name(n))).unwrap();
         }
-        let mut map = SettingsMap::default();
-        map.insert(Key::ColumnWidth, Value::Number(60.0));
-        assert!(file.save_settings(&map).is_err());
+        assert!(
+            file.save_setting(Key::ColumnWidth, Value::Number(60.0))
+                .is_err()
+        );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "settings: [\n");
         // The change holds for this run.
         assert_eq!(
@@ -387,11 +389,9 @@ mod tests {
             Part::LauncherView => file.set_launcher_tiles(true),
             Part::Splash => file.note_launch(Some(4)),
             Part::LastFolder => file.set_last_parent_folder(std::path::Path::new("books")),
-            Part::Settings => {
-                let mut map = SettingsMap::default();
-                map.insert(Key::FontSize, Value::Number(21.0));
-                file.save_settings(&map).unwrap();
-            }
+            Part::Settings => file
+                .save_setting(Key::FontSize, Value::Number(21.0))
+                .unwrap(),
             Part::Commands => file.remember_commands(vec!["zen".into()]),
         }
     }

@@ -187,7 +187,7 @@ impl MainWindow {
         let Some(folder) = self.recents.list.get(at).map(|entry| entry.path.clone()) else {
             return;
         };
-        self.forget_entry(&folder);
+        self.forget_entry(&folder, cx);
         let count = self.recents.list.len();
         if count == 0 {
             self.recents.current = None;
@@ -201,7 +201,7 @@ impl MainWindow {
 
     /// Drops the entry of `folder` from the list as the file holds it now
     /// and writes the list. A list that cannot be read is left as it is.
-    fn forget_entry(&mut self, folder: &Path) {
+    fn forget_entry(&mut self, folder: &Path, cx: &mut App) {
         let list = std::mem::take(&mut self.recents.list);
         self.recents.list = recent::removed(list, folder);
         self.recents.covers.forget(folder);
@@ -213,7 +213,10 @@ impl MainWindow {
             return;
         };
         match recent::change(file, |list| Some(recent::removed(list, folder))) {
-            Ok(recent::Changed::Written(list)) => self.recents.list = list,
+            Ok(recent::Changed::Written(list)) => {
+                self.recents.list = list.clone();
+                super::spread_list(list, cx);
+            }
             Ok(_) => eprintln!(
                 "estel: {} cannot be read and is left as it is",
                 file.display()
@@ -415,7 +418,7 @@ impl MainWindow {
                     main.open_folder_here(folder, window, cx);
                     let opened = main.session.read(cx).folder().map(Path::to_path_buf);
                     if opened.is_some_and(|open| open != gone) {
-                        main.forget_entry(&gone);
+                        main.forget_entry(&gone, cx);
                     }
                 });
             });

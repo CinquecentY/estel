@@ -303,9 +303,9 @@ pub struct ProseView {
     /// Where the page is in the window and how big: left, top, width and
     /// height. `None` fills the window.
     pub(super) area: Option<(f32, f32, f32, f32)>,
-    /// The text system of the window, kept for the keys and the pointer, which
-    /// lay scenes out between frames.
-    pub(super) text: Option<std::rc::Rc<WindowTextSystem>>,
+    /// The text system of the window and the theme of the last frame, kept
+    /// for the keys and the pointer, which lay scenes out between frames.
+    pub(super) text: Option<(std::rc::Rc<WindowTextSystem>, Theme)>,
     /// The text an input method is composing, if one is.
     pub(super) composition: Option<super::ime::Composition>,
     /// The result an input method may still send for text the page finished.
@@ -1204,7 +1204,7 @@ impl Render for ProseView {
             window.request_animation_frame();
         }
 
-        self.text = Some(text.clone());
+        self.text = Some((text.clone(), theme));
         self.count_frame();
         self.sync_blink(window, cx);
         if self.reported_caret != self.caret.selection {

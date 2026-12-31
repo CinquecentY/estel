@@ -127,6 +127,35 @@ impl Recents {
     }
 }
 
+impl Recents {
+    /// The list as another window wrote it: the focus stays on the same
+    /// project, and a card or menu whose project left the list goes.
+    pub fn take_list(&mut self, list: Vec<RecentProject>) {
+        let listed = |folder: &PathBuf| list.iter().any(|entry| &entry.path == folder);
+        let current = self.current.and_then(|at| self.list.get(at));
+        self.current = current.and_then(|was| list.iter().position(|e| e.path == was.path));
+        self.card = self.card.take().filter(listed);
+        self.menu_for = self.menu_for.take().filter(listed);
+        self.hovered = None;
+        self.list = list;
+    }
+}
+
+/// Gives every window the list as `file` now holds it, once the window
+/// that wrote it is done.
+pub(crate) fn spread_list(list: Vec<RecentProject>, cx: &mut App) {
+    cx.defer(move |cx| {
+        crate::windows::every_window(cx, |main, _, cx| {
+            let menu = main.recents.menu_for.is_some();
+            main.recents.take_list(list.clone());
+            if menu && main.recents.menu_for.is_none() {
+                main.close_menu(cx);
+            }
+            cx.notify();
+        })
+    });
+}
+
 /// The splash line of this program start, once a window showed the
 /// launcher; the tagline before.
 fn splash(cx: &App) -> Splash {
@@ -555,7 +584,7 @@ impl MainWindow {
 
     /// Puts the project the window now holds at the top of the list of
     /// projects opened lately, with its count, when the window keeps one.
-    pub(crate) fn remember_project(&mut self, cx: &App) {
+    pub(crate) fn remember_project(&mut self, cx: &mut App) {
         let session = self.session.read(cx);
         let words = session.manuscript_words() as u64;
         let (Some(file), Some(folder), Some(title)) = (
@@ -577,7 +606,10 @@ impl MainWindow {
             ))
         };
         match recent::change(&file, touch) {
-            Ok(Changed::Written(list) | Changed::Kept(list)) => self.recents.list = list,
+            Ok(Changed::Written(list) | Changed::Kept(list)) => {
+                self.recents.list = list.clone();
+                spread_list(list, cx);
+            }
             Ok(Changed::Missing) => self.recents.list = Vec::new(),
             Ok(Changed::Unreadable) => {
                 eprintln!(
@@ -606,7 +638,7 @@ impl MainWindow {
     /// Writes the count, the time and the backdrop into the entry of the
     /// project the window holds, as the list on disk has it now. A list that
     /// lost the entry, cannot be read or is missing is left as it is.
-    fn remember_close(&mut self, cx: &App) {
+    fn remember_close(&mut self, cx: &mut App) {
         let session = self.session.read(cx);
         let (Some(file), Some(folder)) = (self.recents.file.clone(), session.folder()) else {
             return;
@@ -617,7 +649,10 @@ impl MainWindow {
         };
         let words = Some(session.manuscript_words() as u64);
         self.recents.list = match recent::closed(&file, folder, words, recent::now(), snippet) {
-            Ok(Closed::Written(list)) => list,
+            Ok(Closed::Written(list)) => {
+                spread_list(list.clone(), cx);
+                list
+            }
             Ok(Closed::Missing) => Vec::new(),
             Ok(left) => {
                 eprintln!("estel: {} is left as it is ({left:?})", file.display());

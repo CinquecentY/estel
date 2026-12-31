@@ -43,6 +43,7 @@ pub mod title_bar;
 pub mod title_menus;
 pub mod tree;
 pub mod window_settings;
+mod windows;
 mod zen;
 
 use std::borrow::Cow;
@@ -83,6 +84,7 @@ pub use notice::Notice;
 pub use options::Options;
 use settings_state::{Scope, Switches};
 use theme::{ActiveTheme, Theme, ThemeName, Token};
+pub use windows::main_windows;
 
 /// The title the system shows for the main window.
 pub const WINDOW_TITLE: &str = shown_text::ESTEL;
@@ -497,6 +499,7 @@ impl Render for MainWindow {
             self.frames += 1;
             probe::frame_began();
         }
+        self.show_own_theme(cx);
         let has_page = self.has_page(cx);
         let has_project = self.has_project(cx);
         let viewport = window.viewport_size().map(f32::from);
@@ -715,8 +718,8 @@ fn open_window_of(
     );
     let effective = settings.effective(session.story_settings());
     let look = settings.look(&effective, cx);
-    let theme = settings_state::theme_name(effective.theme);
-    cx.set_global(ActiveTheme(Theme::new(theme)));
+    settings.theme = settings_state::theme_name(effective.theme);
+    cx.set_global(ActiveTheme(Theme::new(settings.theme)));
     let bounds = config
         .as_ref()
         .and_then(|config| opening::opening_bounds(config, cx));

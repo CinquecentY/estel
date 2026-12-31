@@ -4,16 +4,18 @@
 
 use std::path::{Path, PathBuf};
 
+use estel_ui::ConfigFile;
 use estel_ui::theme::ThemeName;
-use estel_ui::{ConfigFile, MainWindow};
 use estel_workspace::WorkspaceSession;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{AppContext, Entity, TestAppContext, VisualTestContext, WindowHandle, px, size};
+use gpui_kit::{AppContext, TestAppContext, VisualTestContext, px, size};
 
 #[path = "../support/mod.rs"]
 mod support;
 
 mod shared_files;
+mod spread;
+mod theme;
 
 pub use support::{Win, draw, press, with};
 
@@ -78,25 +80,18 @@ pub async fn open(
 }
 
 /// Every main window open now.
-pub fn windows(cx: &mut TestAppContext) -> Vec<WindowHandle<MainWindow>> {
-    cx.update(|cx| {
-        cx.windows()
-            .into_iter()
-            .filter_map(|handle| handle.downcast::<MainWindow>())
-            .collect()
-    })
+pub fn windows(cx: &mut TestAppContext) -> Vec<Win> {
+    cx.update(|cx| estel_ui::main_windows(cx))
+        .into_iter()
+        .map(|(handle, view)| Win { handle, view })
+        .collect()
 }
 
 /// The main window open now that is not one of `known`.
 pub fn new_window(cx: &mut TestAppContext, known: &[&Win]) -> Option<Win> {
-    let handle = windows(cx)
+    let win = windows(cx)
         .into_iter()
-        .find(|handle| known.iter().all(|win| win.handle != (*handle).into()))?;
-    let view: Entity<MainWindow> = cx.update(|cx| handle.entity(cx)).ok()?;
-    let win = Win {
-        handle: handle.into(),
-        view,
-    };
+        .find(|win| known.iter().all(|old| old.handle != win.handle))?;
     draw(cx, &win);
     Some(win)
 }
