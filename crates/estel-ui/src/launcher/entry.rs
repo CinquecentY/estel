@@ -50,7 +50,10 @@ pub fn look(entry: &RecentProject, now: &str) -> Look {
 
 /// A recent project's count in a row: 64,280 words.
 fn recent_words(count: u64) -> String {
-    shown::RECENT_WORDS.replace(shown::COUNT, &shown::thousands(count as usize))
+    match count {
+        1 => shown::RECENT_ONE_WORD.to_owned(),
+        _ => shown::RECENT_WORDS.replace(shown::COUNT, &shown::thousands(count as usize)),
+    }
 }
 
 /// A recent project's count under a tile: the number under 1,000; one
@@ -126,6 +129,8 @@ mod tests {
     fn a_row_writes_the_whole_count() {
         for (words, shown) in [
             (0, "0 words"),
+            (1, "1 word"),
+            (2, "2 words"),
             (999, "999 words"),
             (1_000, "1,000 words"),
             (64_280, "64,280 words"),

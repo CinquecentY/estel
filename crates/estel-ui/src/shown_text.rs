@@ -86,6 +86,7 @@ pub const FOLDER_DID_NOT_OPEN: &str = "Couldn’t open the folder.";
 /// The line of a recent project: “64,280 words · 2h ago” in a row,
 /// “64k · 2h ago” under a tile.
 pub const RECENT_WORDS: &str = "{count} words";
+pub const RECENT_ONE_WORD: &str = "1 word";
 pub const THOUSANDS_SHORT: &str = "k";
 pub const AGO: &str = "ago";
 pub const AGE_MINUTES: &str = "m";
@@ -450,6 +451,7 @@ const ALL: &[&str] = &[
     TRASH_FAILED,
     FOLDER_DID_NOT_OPEN,
     RECENT_WORDS,
+    RECENT_ONE_WORD,
     THOUSANDS_SHORT,
     AGO,
     AGE_MINUTES,
