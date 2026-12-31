@@ -2,6 +2,7 @@
 //! make together. It draws nothing.
 
 mod autosave;
+pub mod backdrop;
 mod document_store;
 mod height_map;
 mod history;
