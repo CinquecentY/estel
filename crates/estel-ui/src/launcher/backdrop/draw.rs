@@ -227,7 +227,7 @@ impl MainWindow {
         };
         let content = content(page, &self.recents.list);
         let at = moment(t, content.fallback);
-        let lines = content.outline.len().min(8);
+        let lines = content.outline.len();
         if reduced || !window.is_visible() {
             self.recents.backdrop.timer = None;
         } else {
@@ -238,23 +238,15 @@ impl MainWindow {
                 }
                 Wait::For(secs) => {
                     let due = now + Duration::from_secs_f32(secs + 0.001);
-                    let same = self
-                        .recents
-                        .backdrop
-                        .timer
-                        .as_ref()
-                        .is_some_and(|(_, at)| *at == due);
-                    if !same {
-                        let wait = due - now;
-                        let task = cx.spawn(async move |this, cx| {
-                            cx.background_executor().timer(wait).await;
-                            let _ = this.update(cx, |main, cx| {
-                                main.recents.backdrop.timer = None;
-                                cx.notify();
-                            });
+                    let wait = due - now;
+                    let task = cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(wait).await;
+                        let _ = this.update(cx, |main, cx| {
+                            main.recents.backdrop.timer = None;
+                            cx.notify();
                         });
-                        self.recents.backdrop.timer = Some((task, due));
-                    }
+                    });
+                    self.recents.backdrop.timer = Some((task, due));
                 }
             }
         }
@@ -498,7 +490,7 @@ fn mix(colour: &mut Rgba, to: Rgba, at: f32) {
 fn outline(content: &Content, at: &Moment, t: f32, theme: &Theme) -> AnyElement {
     let layered = theme.seen_through(Token::BgSidebar, LAYER);
     let colour = |token| layered.color(token).rgba();
-    let lines = &content.outline[..content.outline.len().min(8)];
+    let lines = &content.outline;
     let most = lines
         .iter()
         .filter(|line| line.kind == Kind::Scene)

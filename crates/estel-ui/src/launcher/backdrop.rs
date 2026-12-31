@@ -255,7 +255,12 @@ fn content(page: Page, list: &[RecentProject]) -> Content {
             ),
             title: entry.title.clone(),
             text: backdrop.text.clone(),
-            outline: backdrop.outline.clone(),
+            outline: backdrop
+                .outline
+                .iter()
+                .take(estel_workspace::backdrop::OUTLINE_LINES)
+                .cloned()
+                .collect(),
             fallback: false,
         };
     }
