@@ -325,7 +325,7 @@ impl MainWindow {
             )
             .child(div().flex_1())
             .child({
-                let (close, space) = (close.clone(), close.clone());
+                let close = close.clone();
                 let (layer, leave) = (self.tooltips.clone(), self.tooltips.clone());
                 let viewport = window.viewport_size();
                 let left = (f32::from(viewport.width) - WIDTH) / 2.0;
@@ -371,12 +371,6 @@ impl MainWindow {
                     )
                     .children(close_focused.then(|| ring::found(colour(Token::AccentPrimary), 4.0)))
                     .track_focus(&focus.close)
-                    .on_key_down(move |event, window, cx| {
-                        if event.keystroke.key == "space" {
-                            cx.stop_propagation();
-                            space(window, cx);
-                        }
-                    })
                     .on_click(move |_, window, cx| close(window, cx))
                     .test_support()
             });

@@ -517,14 +517,6 @@ impl MainWindow {
                     ring::found_at(Reach::Outside, colour(Token::AccentPrimary), ROW_RADIUS)
                 }))
                 .track_focus(focus)
-                .on_key_down(cx.listener(
-                    move |this, event: &gpui_kit::KeyDownEvent, window, cx| {
-                        if event.keystroke.key == "space" {
-                            cx.stop_propagation();
-                            this.press_card(index, window, cx);
-                        }
-                    },
-                ))
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.press_card(index, window, cx)),
                 )

@@ -429,7 +429,6 @@ impl MainWindow {
             )
             .child({
                 let choose = press(Self::choose_location);
-                let enter = choose.clone();
                 div()
                     .id("new-project-choose")
                     .role(Role::Button)
@@ -452,12 +451,6 @@ impl MainWindow {
                             .then(|| ring::outside(colour(Token::AccentPrimary), FIELD_RADIUS)),
                     )
                     .track_focus(&dialog.focus.choose)
-                    .on_key_down(move |event, window, cx| {
-                        if event.keystroke.key == "space" {
-                            cx.stop_propagation();
-                            enter(window, cx);
-                        }
-                    })
                     .on_click(move |_, window, cx| choose(window, cx))
                     .test_support()
             });
@@ -529,7 +522,6 @@ impl MainWindow {
             )
             .child({
                 let close = close.clone();
-                let enter = close.clone();
                 div()
                     .id("new-project-close")
                     .role(Role::Button)
@@ -553,12 +545,6 @@ impl MainWindow {
                             .then(|| ring::outside(colour(Token::AccentPrimary), FIELD_RADIUS)),
                     )
                     .track_focus(&dialog.focus.close)
-                    .on_key_down(move |event, window, cx| {
-                        if event.keystroke.key == "space" {
-                            cx.stop_propagation();
-                            enter(window, cx);
-                        }
-                    })
                     .on_click(move |_, window, cx| close(window, cx))
                     .test_support()
             });

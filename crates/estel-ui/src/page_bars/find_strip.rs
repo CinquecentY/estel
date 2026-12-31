@@ -526,7 +526,7 @@ impl MainWindow {
         Some(row.test_support().into_any_element())
     }
 
-    /// A stop that runs on a click, on Enter and on Space.
+    /// A stop that runs on a click, and so on Enter and Space while focused.
     fn stop_base(
         &self,
         pane: usize,
@@ -559,18 +559,11 @@ impl MainWindow {
             if let Some(focus) = &focus {
                 el = el.track_focus(focus);
             }
-            el = el
-                .on_key_down(cx.listener(
-                    move |this, event: &gpui_kit::KeyDownEvent, window, cx| {
-                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                            cx.stop_propagation();
-                            this.press_stop(pane, stop, window, cx);
-                        }
-                    },
-                ))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.press_stop(pane, stop, window, cx);
-                }));
+            // The toolkit turns Enter and Space on the focused stop into
+            // this click.
+            el = el.on_click(cx.listener(move |this, _, window, cx| {
+                this.press_stop(pane, stop, window, cx);
+            }));
         }
         (el, focused)
     }

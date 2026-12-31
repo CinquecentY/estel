@@ -399,14 +399,6 @@ impl Render for PeekView {
                             close_focused
                                 .then(|| ring::found(colour(Token::AccentPrimary), RADIUS)),
                         )
-                        .on_key_down(cx.listener(
-                            |_, event: &gpui_kit::KeyDownEvent, window, cx| {
-                                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                                    cx.stop_propagation();
-                                    window.dispatch_action(Box::new(ClosePeek), cx);
-                                }
-                            },
-                        ))
                         .on_click(|_, window, cx| window.dispatch_action(Box::new(ClosePeek), cx))
                         .test_support(),
                 )

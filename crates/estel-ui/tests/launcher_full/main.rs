@@ -23,6 +23,7 @@ mod keys;
 mod menu;
 mod rows;
 mod safety;
+mod space;
 mod tiles;
 
 pub struct Win {

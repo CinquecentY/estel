@@ -13,6 +13,7 @@ use gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext, VisualTestCo
 
 mod closing;
 mod escape;
+mod keys;
 mod rows;
 mod strip;
 mod tooltips;
