@@ -370,6 +370,12 @@ impl Writer {
     }
 
     fn stop(&mut self, now: bool) {
+        // A test that fails while a write is held must not wait for ever.
+        #[cfg(feature = "driver")]
+        self.change_holds(|holds| {
+            holds.saves = false;
+            holds.journal = false;
+        });
         {
             let mut queue = queue_of(&self.shared);
             if now {

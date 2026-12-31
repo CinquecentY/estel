@@ -52,13 +52,14 @@ pub fn project(files: &[(&str, &str)]) -> (tempfile::TempDir, WorkspaceSession) 
     (dir, session)
 }
 
-/// Types `text` at the end of the first block of `doc`.
+/// Types `text` at the end of the first block of `doc`; the instant the
+/// edit was stamped with.
 pub fn type_at_end(
     session: &Entity<WorkspaceSession>,
     doc: DocId,
     text: &str,
     cx: &mut TestAppContext,
-) {
+) -> Instant {
     session.update(cx, |session, cx| {
         let blocks = session.store().get(doc).unwrap().doc.blocks.clone();
         let byte = blocks[0].text().len();
@@ -82,10 +83,12 @@ pub fn type_at_end(
             origin: None,
             now: Instant::now(),
         };
+        let now = stamp.now;
         session
             .apply_edit(doc, edit, Intent::Atomic, before, stamp, cx)
             .expect("the edit applies");
-    });
+        now
+    })
 }
 
 /// Where the page of the active tab was when the project was last closed.
