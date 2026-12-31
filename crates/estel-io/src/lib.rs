@@ -21,6 +21,7 @@ pub mod reveal;
 pub mod scaffold;
 pub mod session_file;
 pub mod settings;
+pub mod single_instance;
 pub mod story_config;
 pub mod templates;
 pub mod text;
