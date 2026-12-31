@@ -4,6 +4,7 @@
 pub mod chronology;
 pub mod clipboard;
 pub mod config;
+pub mod cover;
 pub mod creation;
 pub mod frontmatter;
 pub mod fs;
@@ -16,6 +17,7 @@ pub mod manifest;
 pub mod paths;
 pub mod project;
 pub mod recent;
+pub mod reveal;
 pub mod scaffold;
 pub mod session_file;
 pub mod settings;

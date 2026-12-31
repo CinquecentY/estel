@@ -57,6 +57,11 @@ pub struct GlobalConfig {
     /// first; ids a build does not know stay in the list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recent_commands: Option<Vec<String>>,
+    /// How the launcher shows recent projects: `tiles`, or rows for any
+    /// other value. Kept as written, so a value a build does not know
+    /// never makes the file unreadable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launcher_view_mode: Option<String>,
     #[serde(flatten)]
     pub extra: Extra,
 }
