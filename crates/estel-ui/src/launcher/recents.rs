@@ -105,6 +105,7 @@ impl MainWindow {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.recents.scroll)
             .test_support();
         let card_at = self.card_index();
         let list = if self.recents.tiles {
@@ -648,6 +649,17 @@ impl MainWindow {
                     }
                     self.recents.current = to;
                     window.focus(&self.launcher.list, cx);
+                }
+                // The entry with the focus comes into view: a row is a child
+                // of the list, a tile sits in its line, with no card above
+                // it once the focus has moved.
+                if let Some(to) = to {
+                    let child = if self.recents.tiles {
+                        to / TILES_PER_LINE
+                    } else {
+                        to
+                    };
+                    self.recents.scroll.scroll_to_item(child);
                 }
                 // Arrows light the ring; Home and End leave it as it is.
                 if matches!(

@@ -93,6 +93,8 @@ pub struct Recents {
     pub seen: Seen,
     /// When the backdrop started, and the timer it waits on.
     pub backdrop: backdrop::Clock,
+    /// Where the list is scrolled to.
+    pub scroll: gpui_kit::ScrollHandle,
 }
 
 /// Where the launcher's parts were drawn last.
@@ -123,6 +125,7 @@ impl Recents {
             covers: Covers::default(),
             seen: Seen::default(),
             backdrop: backdrop::Clock::default(),
+            scroll: gpui_kit::ScrollHandle::new(),
         }
     }
 }

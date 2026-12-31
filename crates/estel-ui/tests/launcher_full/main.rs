@@ -19,6 +19,7 @@ mod actions;
 mod card;
 mod covers;
 mod focus;
+mod in_view;
 mod keys;
 mod menu;
 mod rows;
