@@ -1,14 +1,16 @@
-//! The 36 px bar across the top of the window: the mark, the name, the
-//! story's title, an empty middle that moves the window, the Quick Open
-//! icon of a project window, and the window's three buttons on the right.
+//! The 36 px bar across the top of the window: the mark and the name, which
+//! open the Estel menu, the story's title, which opens the story's menu, an
+//! empty middle that moves the window, the Quick Open icon of a project
+//! window, and the window's three buttons on the right.
 
 use std::rc::Rc;
 
 use estel_assets::icons::{self, Weight};
 use gpui_kit::{
-    App, Context, FontWeight, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
-    TestSupportExt, Window, div, prelude::FluentBuilder, px, svg,
+    AnyElement, App, Bounds, Context, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Render, Role, SharedString,
+    StatefulInteractiveElement, Styled, TestSupportExt, Window, div, prelude::FluentBuilder, px,
+    svg,
 };
 
 use crate::kit::chrome::{Frame, Part};
@@ -47,6 +49,47 @@ const SLOT_DIVIDER_MARGIN: f32 = 8.0;
 
 /// The room between the Quick Open icon and the left-dock toggle.
 const DOCK_TOGGLE_GAP: f32 = 6.0;
+
+/// A menu button: 24 px high with 4 px corners, its fill 8 px beyond its
+/// content on either side, taken back from the bar so nothing moves.
+pub const MENU_BUTTON: f32 = 24.0;
+pub const MENU_BUTTON_PAD: f32 = 8.0;
+const MENU_BUTTON_RADIUS: f32 = 4.0;
+/// The story button's caret and the room before it.
+const CARET: f32 = 12.0;
+const CARET_GAP: f32 = 6.0;
+
+/// The bar's two menus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TitleMenu {
+    Estel,
+    Story,
+}
+
+impl TitleMenu {
+    fn index(self) -> usize {
+        match self {
+            Self::Estel => 0,
+            Self::Story => 1,
+        }
+    }
+}
+
+/// What a press on a menu button runs, told whether a key pressed it.
+pub type PressMenu = Rc<dyn Fn(TitleMenu, bool, &mut Window, &mut App)>;
+
+/// Which of the bar's menus is open now.
+pub type OpenMenu = Rc<dyn Fn(&App) -> Option<TitleMenu>>;
+
+/// The bar's two menu buttons: what a press on one runs, told whether a key
+/// pressed it; which menu is open; whether the window shows its keyboard
+/// ring; and the buttons' focus stops, the Estel button's first.
+pub struct TitleMenus {
+    pub press: PressMenu,
+    pub open: OpenMenu,
+    pub ring: Rc<dyn Fn(&App) -> bool>,
+    pub focus: [FocusHandle; 2],
+}
 
 /// What an icon of the title bar's slot runs, and where its tooltip shows.
 pub struct QuickOpenIcon {
@@ -189,6 +232,9 @@ pub struct TitleBar {
     /// Quick Open is open: the icon shows pressed.
     quick_open_shown: bool,
     dock: Option<DockToggle>,
+    menus: Option<TitleMenus>,
+    /// Where each menu button was drawn last.
+    seen: [tooltip::Seen; 2],
 }
 
 impl TitleBar {
@@ -200,7 +246,86 @@ impl TitleBar {
             quick_open: None,
             quick_open_shown: false,
             dock: None,
+            menus: None,
+            seen: Default::default(),
         }
+    }
+
+    /// Makes the mark and the name, and the story's title, buttons that
+    /// open the bar's two menus.
+    pub fn set_title_menus(&mut self, menus: TitleMenus) {
+        self.menus = Some(menus);
+    }
+
+    /// Where the button of `menu` was drawn last, in window pixels.
+    pub fn drawn(&self, menu: TitleMenu) -> Option<Bounds<Pixels>> {
+        self.seen[menu.index()].get()
+    }
+
+    /// The button of `menu` around `content`: on `--bg-hover` under the
+    /// pointer and `--bg-active` while pressed or while its menu is open,
+    /// with the ring while the keyboard brought the focus to it.
+    fn menu_button(
+        &self,
+        menu: TitleMenu,
+        label: SharedString,
+        content: impl IntoElement,
+        window: &Window,
+        cx: &App,
+    ) -> AnyElement {
+        let theme = cx.global::<ActiveTheme>().0;
+        let colour = |token| theme.color(token).rgba();
+        let id = match menu {
+            TitleMenu::Estel => "title-estel-menu",
+            TitleMenu::Story => "title-story-menu",
+        };
+        let button = div()
+            .id(id)
+            .role(Role::Button)
+            .aria_label(label)
+            .relative()
+            .flex()
+            .items_center()
+            .h(px(MENU_BUTTON))
+            .px(px(MENU_BUTTON_PAD))
+            .mx(px(-MENU_BUTTON_PAD))
+            .rounded(px(MENU_BUTTON_RADIUS))
+            // Only the story's title gives way when the bar is short.
+            .when(menu == TitleMenu::Estel, |button| button.flex_none())
+            .when(menu == TitleMenu::Story, |button| button.min_w_0())
+            .child(content)
+            .child(tooltip::seen_by(&self.seen[menu.index()]));
+        let Some(menus) = &self.menus else {
+            return button.test_support().into_any_element();
+        };
+        let open = (menus.open)(cx) == Some(menu);
+        let focus = &menus.focus[menu.index()];
+        let ringed = (menus.ring)(cx) && focus.is_focused(window);
+        let press = menus.press.clone();
+        button
+            .test_support()
+            .track_focus(focus)
+            .aria_expanded(open)
+            .when(open, |button| button.bg(colour(Token::BgActive)))
+            .when(!open, |button| {
+                button
+                    .hover(|style| style.bg(colour(Token::BgHover)))
+                    .active(|style| style.bg(colour(Token::BgActive)))
+            })
+            .children(
+                ringed.then(|| {
+                    crate::kit::ring::found(colour(Token::AccentPrimary), MENU_BUTTON_RADIUS)
+                }),
+            )
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(move |event, window, cx| {
+                cx.stop_propagation();
+                press(menu, event.is_keyboard(), window, cx);
+            })
+            .into_any_element()
     }
 
     /// Gives the bar its Quick Open icon. It shows while the bar shows a
@@ -212,6 +337,11 @@ impl TitleBar {
     /// Gives the bar its left-dock toggle, beside the Quick Open icon.
     pub fn set_dock_toggle(&mut self, toggle: DockToggle) {
         self.dock = Some(toggle);
+    }
+
+    /// What the bar's own close button runs.
+    pub fn close_window(&self) -> CloseWindow {
+        self.close.clone()
     }
 
     /// Shows the icon pressed while Quick Open is open.
@@ -418,6 +548,13 @@ impl Render for TitleBar {
                     .child(crate::WINDOW_TITLE),
             )
             .test_support();
+        let wordmark = self.menu_button(
+            TitleMenu::Estel,
+            crate::WINDOW_TITLE.into(),
+            wordmark,
+            window,
+            cx,
+        );
         let title = self.title.clone().map(|title| {
             [
                 div()
@@ -428,18 +565,43 @@ impl Render for TitleBar {
                     .bg(theme.color(Token::BorderStrong).rgba())
                     .test_support()
                     .into_any_element(),
-                div()
-                    .id("title-bar-story")
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(px(TEXT_SIZE))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(text)
-                    .child(title)
-                    .test_support()
-                    .into_any_element(),
+                self.menu_button(
+                    TitleMenu::Story,
+                    title.clone(),
+                    div()
+                        .flex()
+                        .items_center()
+                        .min_w_0()
+                        .gap(px(CARET_GAP))
+                        .child(
+                            div()
+                                .id("title-bar-story")
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(px(TEXT_SIZE))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(text)
+                                .child(title)
+                                .test_support(),
+                        )
+                        .child(
+                            div()
+                                .id("title-bar-story-caret")
+                                .flex_none()
+                                .size(px(CARET))
+                                .child(
+                                    svg()
+                                        .path(icons::path("caret-down", Weight::Regular))
+                                        .size(px(CARET))
+                                        .text_color(theme.color(Token::TextSecondary).rgba()),
+                                )
+                                .test_support(),
+                        ),
+                    window,
+                    cx,
+                ),
             ]
         });
         let controls = window.window_controls();

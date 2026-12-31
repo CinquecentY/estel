@@ -173,8 +173,13 @@ pub static COMMANDS: &[Command] = &[
     command!("new-project", shown::NEW_PROJECT_MORE, When::Anywhere, action NewProject),
     command!("open-project-folder", shown::OPEN_PROJECT_MORE, When::Anywhere, action OpenProjectFolder),
     command!("settings", shown::SETTINGS_MORE, When::Anywhere, action OpenSettings),
+    command!("about-estel", shown::ABOUT_ESTEL, When::Anywhere, window MainWindow::open_about),
+    command!("quit-estel", shown::QUIT_ESTEL, When::Anywhere, action Quit),
     command!("quick-open", shown::QUICK_OPEN, When::Project, action QuickOpen),
     command!("save-now", shown::SAVE_NOW, When::Project, action SaveAll),
+    command!("project-settings", shown::PROJECT_SETTINGS_MORE, When::Project, window MainWindow::open_project_settings),
+    command!("show-project-folder", shown::SHOW_PROJECT_FOLDER, When::Project, window MainWindow::show_project_folder),
+    command!("close-project", shown::CLOSE_PROJECT, When::Project, window MainWindow::close_to_launcher),
     command!("open-full-manuscript", shown::OPEN_FULL_MANUSCRIPT, When::Scenes, window MainWindow::open_full_manuscript),
     command!(
         "new-scene",

@@ -40,7 +40,7 @@ fn the_command_rows_group_and_order_as_the_palette_shows_them() {
             "",
             vec![],
             everything,
-            vec!["[All commands]", "Bold", "Bullet List", "Close Other Tabs"],
+            vec!["[All commands]", "About Estel", "Bold", "Bullet List"],
             vec!["[Recently used]"],
         ),
         // Recent first, newest first, at most three, left out below.
@@ -54,6 +54,7 @@ fn the_command_rows_group_and_order_as_the_palette_shows_them() {
                 "Bold",
                 "Undo",
                 "[All commands]",
+                "About Estel",
                 "Bullet List",
             ],
             vec![],
@@ -67,7 +68,7 @@ fn the_command_rows_group_and_order_as_the_palette_shows_them() {
             vec![],
         ),
         // A recent command that cannot act is hidden; on the Launcher only
-        // the three window commands show.
+        // the window commands show.
         (
             "",
             ids(&["save-now", "settings"]),
@@ -76,8 +77,10 @@ fn the_command_rows_group_and_order_as_the_palette_shows_them() {
                 "[Recently used]",
                 "Settings…",
                 "[All commands]",
+                "About Estel",
                 "New Project…",
                 "Open Project Folder…",
+                "Quit Estel",
             ],
             vec!["Save Now", "Bold"],
         ),

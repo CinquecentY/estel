@@ -109,6 +109,7 @@ fn expected() -> Vec<(&'static str, &'static str, Box<dyn Action>, &'static str)
         ("ctrl-n", "cmd-n", Box::new(NewProject), win),
         ("ctrl-o", "cmd-o", Box::new(OpenProjectFolder), win),
         ("ctrl-,", "cmd-,", Box::new(OpenSettings), win),
+        ("ctrl-q", "cmd-q", Box::new(crate::actions::Quit), win),
         ("ctrl-p", "cmd-p", Box::new(QuickOpen), win),
         ("ctrl-shift-p", "cmd-shift-p", Box::new(CommandPalette), win),
         ("ctrl-k", "cmd-k", Box::new(StartChord), win),
@@ -281,6 +282,13 @@ fn every_shown_shortcut_has_its_caps_menu_text_and_spoken_label() {
             "Control Comma",
         ),
         (
+            Shortcut::Quit,
+            WindowsLinux,
+            words(&[&["Ctrl", "Q"]]),
+            text("Ctrl+Q"),
+            "Control Q",
+        ),
+        (
             Shortcut::QuickOpen,
             WindowsLinux,
             words(&[&["Ctrl", "P"]]),
@@ -365,6 +373,13 @@ fn every_shown_shortcut_has_its_caps_menu_text_and_spoken_label() {
             vec![MenuPiece::Icon("command"), MenuPiece::Text(",".into())],
             "Command Comma",
         ),
+        (
+            Shortcut::Quit,
+            Mac,
+            vec![vec![cmd(), Word("Q".into())]],
+            vec![MenuPiece::Icon("command"), MenuPiece::Text("Q".into())],
+            "Command Q",
+        ),
     ];
     let cases = cases.into_iter().chain([
         (
@@ -400,6 +415,7 @@ fn every_shown_shortcut_is_bound_on_both_systems_as_it_shows() {
         Shortcut::NewProject,
         Shortcut::OpenProjectFolder,
         Shortcut::OpenSettings,
+        Shortcut::Quit,
         Shortcut::QuickOpen,
         Shortcut::CommandPalette,
         Shortcut::Find,

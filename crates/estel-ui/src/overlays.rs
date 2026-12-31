@@ -57,6 +57,8 @@ pub struct Overlays {
     dialog_opened: Instant,
     reduced: bool,
     _toast_events: Subscription,
+    /// The title bar's menus and the About window.
+    pub title: crate::title_menus::TitleState,
 }
 
 impl Overlays {
@@ -103,6 +105,7 @@ impl Overlays {
             dialog_opened: Instant::now(),
             reduced: cx.reduce_motion(),
             _toast_events: toast_events,
+            title: crate::title_menus::TitleState::new(cx),
         }
     }
 }
@@ -121,6 +124,7 @@ impl MainWindow {
         );
         self._page_watch = vec![session];
         self.hook_quick_open(cx);
+        self.hook_title_menus(cx);
         let views: Vec<_> = self
             .panes
             .views()
@@ -295,6 +299,7 @@ impl MainWindow {
                 if let Some(action) = action {
                     action(window, cx);
                 }
+                self.title_menu_closed(&menu, chosen, window, cx);
                 cx.notify();
             }
             MenuEvent::Gone => {
@@ -391,6 +396,7 @@ impl MainWindow {
             .children(self.new_project_surface(top, window, cx))
             .children(self.recovery_surface(top, window, cx))
             .children(self.settings_surface(top, window, cx))
+            .children(self.about_surface(top, window, cx))
             .children(self.save_prompt_surface(top, cx))
             .children(self.palette_surface(window, cx))
     }

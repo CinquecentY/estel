@@ -545,10 +545,10 @@ async fn the_editing_commands_act_on_the_page(cx: &mut TestAppContext) {
     assert!(body(cx).contains("Omega."));
 }
 
-/// On the Launcher the palette lists the three commands that act there,
+/// On the Launcher the palette lists the five commands that act there,
 /// with no footer, and either key closes it.
 #[gpui_kit::test]
-async fn on_the_launcher_the_palette_has_three_commands(cx: &mut TestAppContext) {
+async fn on_the_launcher_the_palette_has_five_commands(cx: &mut TestAppContext) {
     for key in ["ctrl-p", "ctrl-shift-p"] {
         let win = open_launcher(cx).await;
         press(cx, &win, key);
@@ -557,8 +557,10 @@ async fn on_the_launcher_the_palette_has_three_commands(cx: &mut TestAppContext)
             rows(cx, &win),
             [
                 shown::ALL_COMMANDS,
+                shown::ABOUT_ESTEL,
                 shown::NEW_PROJECT_MORE,
                 shown::OPEN_PROJECT_MORE,
+                shown::QUIT_ESTEL,
                 shown::SETTINGS_MORE
             ]
         );

@@ -142,6 +142,7 @@ pub async fn launcher_in(cx: &mut TestAppContext, places: &Places, theme: ThemeN
         cx.set_global(Hands {
             bin: record_bin,
             reveal: record_reveal,
+            open: record_reveal,
         })
     });
     handed();
@@ -269,7 +270,12 @@ pub fn stop(cx: &mut TestAppContext, win: &Win) -> &'static str {
         ]
         .into_iter()
         .find(|(_, handle)| handle.is_focused(window))
-        .map_or("elsewhere", |(name, _)| name)
+        .map(|(name, _)| name)
+        .or_else(|| {
+            let bar = window.try_find("title-estel-menu".to_owned())?;
+            (bar.focused() == Some(true)).then_some("estel menu")
+        })
+        .unwrap_or("elsewhere")
     })
 }
 

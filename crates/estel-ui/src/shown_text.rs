@@ -16,6 +16,9 @@ pub const FOLDER: &str = "{folder}";
 /// Where a toast puts a number.
 pub const COUNT: &str = "{count}";
 
+/// Where the About window puts the program's version.
+pub const VERSION_NUMBER: &str = "{version}";
+
 pub const NOT_FOUND_TITLE: &str = "Folder not found";
 pub const NOT_PROJECT_TITLE: &str = "This folder isn’t an Estel project";
 pub const NOT_PROJECT_BODY: &str =
@@ -370,6 +373,29 @@ pub const EDITOR_MENU: &str = "Editor menu";
 pub const ZEN_MODE: &str = "Zen Mode";
 pub const TO_LEAVE: &str = "to leave";
 
+/// The title bar's two menus: the rows not named above.
+pub const ABOUT_ESTEL: &str = "About Estel";
+pub const QUIT_ESTEL: &str = "Quit Estel";
+pub const PROJECT_SETTINGS_MORE: &str = "Project Settings…";
+pub const SHOW_PROJECT_FOLDER: &str = "Show Project Folder";
+pub const CLOSE_PROJECT: &str = "Close Project";
+
+/// The About window: the program's version, the fold of licences with its
+/// groups and their names, its link and row, and what a failed opening says.
+pub const VERSION: &str = "Version {version}";
+pub const LICENCES: &str = "Licences";
+pub const GPL_3_OR_LATER: &str = "GNU GPL 3.0 or later";
+pub const OFL_1_1: &str = "SIL Open Font License 1.1";
+pub const FONT_NAMES: &str = "Inter, Merriweather, JetBrains Mono, Fraunces";
+pub const APACHE_2_0: &str = "Apache License 2.0";
+pub const GPUI_NAMES: &str = "GPUI, GPUI Kit";
+pub const MIT_LICENSE: &str = "MIT License";
+pub const PHOSPHOR_NAMES: &str = "Phosphor Icons";
+pub const OPEN_FULL_LICENCE_TEXTS: &str = "Open Full Licence Texts";
+pub const OPEN_LOG_FOLDER: &str = "Open Log Folder";
+pub const COULDNT_OPEN_LOG_FOLDER: &str = "Couldn’t open the log folder.";
+pub const COULDNT_OPEN_LICENCE_TEXTS: &str = "Couldn’t open the licence texts.";
+
 /// Every constant above.
 #[cfg(test)]
 const ALL: &[&str] = &[
@@ -635,6 +661,24 @@ const ALL: &[&str] = &[
     EDITOR_MENU,
     ZEN_MODE,
     TO_LEAVE,
+    ABOUT_ESTEL,
+    QUIT_ESTEL,
+    PROJECT_SETTINGS_MORE,
+    SHOW_PROJECT_FOLDER,
+    CLOSE_PROJECT,
+    VERSION,
+    LICENCES,
+    GPL_3_OR_LATER,
+    OFL_1_1,
+    FONT_NAMES,
+    APACHE_2_0,
+    GPUI_NAMES,
+    MIT_LICENSE,
+    PHOSPHOR_NAMES,
+    OPEN_FULL_LICENCE_TEXTS,
+    OPEN_LOG_FOLDER,
+    COULDNT_OPEN_LOG_FOLDER,
+    COULDNT_OPEN_LICENCE_TEXTS,
 ];
 
 /// The empty pane's hint, with `keys` written as the keymap shows the key

@@ -37,6 +37,18 @@ const MAY: [(&str, May, &str); 5] = [
     ),
 ];
 
+/// The commands the walk does not run, each with why.
+const NOT_RUN: [(&str, &str); 2] = [
+    (
+        "quit-estel",
+        "it closes the window; the close-ways tests follow it",
+    ),
+    (
+        "close-project",
+        "it closes the project for the Launcher; the close-ways tests follow it",
+    ),
+];
+
 /// What the walk checks after each command.
 #[derive(Debug, Clone, PartialEq)]
 struct Seen {
@@ -142,6 +154,11 @@ async fn every_command_over_zen_mode_leaves_the_chrome_and_the_column_as_they_we
                     command.id
                 ));
             }
+            press(cx, &win, "escape");
+            save(cx, &win);
+            continue;
+        }
+        if NOT_RUN.iter().any(|(id, _)| *id == command.id) {
             press(cx, &win, "escape");
             save(cx, &win);
             continue;

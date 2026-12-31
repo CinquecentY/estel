@@ -46,6 +46,8 @@ pub const LINK_SIZE: f32 = 12.0;
 pub enum AfterSave {
     /// The window closes.
     Close,
+    /// The project closes and the window shows the Launcher.
+    Launcher,
     /// The project in this folder opens in the window.
     Open(PathBuf),
     /// A new project is made, then opens.
@@ -188,6 +190,7 @@ impl MainWindow {
                 self.close_project(cx);
                 window.remove_window();
             }
+            AfterSave::Launcher => self.closed_to_launcher(window, cx),
             AfterSave::Open(folder) => self.open_folder_saved(folder, window, cx),
             AfterSave::Create {
                 parent,

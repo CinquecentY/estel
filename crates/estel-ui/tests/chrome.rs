@@ -201,8 +201,10 @@ async fn the_bar_shows_the_story_title_and_nothing_that_does_not_work_yet(cx: &m
     );
     let known = [
         "title-bar",
+        "title-estel-menu",
         "title-bar-wordmark",
         "title-bar-divider",
+        "title-story-menu",
         "title-bar-story",
         "title-bar-caption",
         "title-bar-buttons",

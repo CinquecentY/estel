@@ -14,6 +14,7 @@ mod support;
 
 mod close;
 mod close_kill;
+mod close_ways;
 mod look;
 mod pages;
 mod splash_launch;

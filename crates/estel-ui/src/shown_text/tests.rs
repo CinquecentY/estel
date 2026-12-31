@@ -160,6 +160,7 @@ fn every_constant_of_the_module_is_in_the_list() {
             line.starts_with("pub const ")
                 && !line.starts_with("pub const FOLDER:")
                 && !line.starts_with("pub const COUNT:")
+                && !line.starts_with("pub const VERSION_NUMBER:")
         })
         .count();
     assert_eq!(declared, ALL.len());

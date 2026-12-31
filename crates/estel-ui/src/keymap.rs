@@ -5,7 +5,7 @@
 
 use gpui_kit::{App, Global, KeyBinding, SharedString};
 
-use crate::actions::{Find, PeekScroll, ToggleZenMode};
+use crate::actions::{Find, PeekScroll, Quit, ToggleZenMode};
 use crate::peek::{PEEK_CONTEXT, PeekStep};
 use crate::prose::nav::Step;
 use crate::tree::{NAME_CONTEXT, StayInNameField};
@@ -34,6 +34,7 @@ pub enum Shortcut {
     NewProject,
     OpenProjectFolder,
     OpenSettings,
+    Quit,
     QuickOpen,
     CommandPalette,
     Find,
@@ -251,6 +252,7 @@ pub static KEYMAP: &[Entry] = &[
         OpenSettings,
         Shortcut::OpenSettings
     ),
+    entry!("ctrl-q", "cmd-q", WINDOW_CONTEXT, Quit, Shortcut::Quit),
     entry!(
         "ctrl-p",
         "cmd-p",

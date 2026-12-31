@@ -3,6 +3,7 @@
 // GPUI's macros name the library `gpui`; this program reaches it as `gpui_kit`.
 extern crate gpui_kit as gpui;
 
+pub mod about;
 mod actions;
 mod assets;
 mod chronology_picker;
@@ -39,6 +40,7 @@ mod startup;
 pub mod tab_strip;
 pub mod theme;
 pub mod title_bar;
+pub mod title_menus;
 pub mod tree;
 pub mod window_settings;
 mod zen;
@@ -616,6 +618,7 @@ impl Render for MainWindow {
         root = root.child(self.tooltips.clone());
         root = self.with_zen_keys(self.with_pane_keys(root, cx), cx);
         root = self.with_palette_keys(self.with_settings_keys(root, cx), cx);
+        root = self.with_quit_key(root, cx);
         root = self.with_overlays(root, window, cx);
         root = root.children(self.chronology_panel(window, cx));
         #[cfg(feature = "driver")]
@@ -956,6 +959,7 @@ pub fn run() {
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
             prepare_app(cx);
+            cx.set_global(launcher::Hands::system());
             match SystemClipboard::new() {
                 Ok(clipboard) => cx.set_global(ClipboardGlobal(Rc::new(clipboard))),
                 Err(error) => eprintln!("estel: {error}"),

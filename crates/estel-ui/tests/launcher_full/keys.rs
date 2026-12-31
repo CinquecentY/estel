@@ -206,8 +206,20 @@ async fn tab_walks_the_launcher_and_the_list_is_one_stop(cx: &mut TestAppContext
     assert_eq!(
         walked,
         [
-            "open", "palette", "settings", "rows", "tiles", "list", "new", "list", "tiles", "rows",
-            "settings", "palette", "open", "new"
+            "open",
+            "palette",
+            "settings",
+            "rows",
+            "tiles",
+            "list",
+            "estel menu",
+            "list",
+            "tiles",
+            "rows",
+            "settings",
+            "palette",
+            "open",
+            "new"
         ]
     );
 }

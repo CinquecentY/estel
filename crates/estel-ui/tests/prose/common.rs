@@ -588,6 +588,19 @@ pub fn traverse(page: &mut super::page::Page) {
     activate(page);
     page.with_window(|window, cx| window.press("escape", cx));
     page.with_window(|window, cx| window.blur(cx));
-    page.with_window(|window, cx| window.press("tab", cx));
-    page.frame();
+    tab_to_page(page);
+}
+
+/// Presses `Tab` from where the focus is until the page has it: the title
+/// bar's two buttons come before it.
+pub fn tab_to_page(page: &mut super::page::Page) {
+    use gpui_kit::test::TestWindowExt;
+    for _ in 0..4 {
+        page.with_window(|window, cx| window.press("tab", cx));
+        page.frame();
+        if page.with_window(|window, _| window.find("prose-editor").focused()) == Some(true) {
+            return;
+        }
+    }
+    panic!("Tab never reached the page");
 }

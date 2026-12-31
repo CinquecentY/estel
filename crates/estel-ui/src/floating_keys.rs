@@ -41,7 +41,8 @@ impl MainWindow {
     /// What floats over the window now.
     pub fn over(&self) -> Over {
         match self.overlays.controller.floating() {
-            Some(Floating::Settings) => Over::Settings,
+            // About takes the window's shortcuts as Settings does.
+            Some(Floating::Settings | Floating::About) => Over::Settings,
             Some(Floating::Palette) => Over::Palette,
             Some(Floating::Dialog) => Over::Answer,
             None if self.overlays.menu.is_some() || self.naming().is_some() => Over::Menu,
@@ -62,6 +63,7 @@ impl MainWindow {
         self.close_menu(cx);
         self.close_palette_now(window, cx);
         self.close_settings_now(window, cx);
+        self.close_about(window, cx);
     }
 }
 

@@ -351,7 +351,11 @@ pub fn run_command(cx: &mut TestAppContext, win: &Win, id: &str) {
 
 /// The commands that show though running them may change nothing, each
 /// with its reason.
-const MAY_CHANGE_NOTHING: [(&str, &str); 4] = [
+const MAY_CHANGE_NOTHING: [(&str, &str); 5] = [
+    (
+        "show-project-folder",
+        "it hands the folder to another program, which a test never starts",
+    ),
     ("paste", "the palette does not look into the clipboard"),
     (
         "paste-as-plain-text",
@@ -367,12 +371,18 @@ const MAY_CHANGE_NOTHING: [(&str, &str); 4] = [
     ),
 ];
 
+/// The commands the walk does not run, each with why.
+const NOT_RUN: [(&str, &str); 1] = [(
+    "quit-estel",
+    "it closes the window; the close-ways tests follow it",
+)];
+
 /// Every command the palette shows changes something when it runs, in
 /// every kind of window, but for the named exceptions.
 #[gpui_kit::test]
 async fn every_shown_command_changes_something(cx: &mut TestAppContext) {
-    for (id, _) in MAY_CHANGE_NOTHING {
-        assert!(COMMANDS.iter().any(|command| command.id == id), "{id}");
+    for (id, _) in MAY_CHANGE_NOTHING.iter().chain(&NOT_RUN) {
+        assert!(COMMANDS.iter().any(|command| command.id == *id), "{id}");
     }
     let mut idle = Vec::new();
     for case in CASES {
@@ -380,6 +390,9 @@ async fn every_shown_command_changes_something(cx: &mut TestAppContext) {
         press(cx, &win, "ctrl-shift-p");
         let shown = shown_ids(cx, &win);
         for id in shown {
+            if NOT_RUN.iter().any(|(named, _)| *named == id) {
+                continue;
+            }
             let win = window_of(cx, case).await;
             let before = seen(cx, &win);
             press(cx, &win, "ctrl-shift-p");

@@ -20,6 +20,8 @@ pub enum Floating {
     Dialog,
     /// The Settings window.
     Settings,
+    /// The About window.
+    About,
     /// Quick Open or the Command Palette: one surface in two modes.
     Palette,
 }
@@ -175,7 +177,12 @@ mod tests {
 
     #[test]
     fn a_floating_surface_closes_the_transient_surface_first() {
-        for kind in [Floating::Dialog, Floating::Settings, Floating::Palette] {
+        for kind in [
+            Floating::Dialog,
+            Floating::Settings,
+            Floating::About,
+            Floating::Palette,
+        ] {
             let mut overlays = OverlayController::new();
             let (menu, _) = overlays
                 .open_transient(Transient::Menu, false, None)

@@ -110,6 +110,11 @@ impl ConfigFile {
     }
 
     /// The list of projects opened lately lives beside this file.
+    /// The folder the file is in.
+    pub(crate) fn folder(&self) -> Option<&std::path::Path> {
+        self.path.parent()
+    }
+
     pub(crate) fn recent_file(&self) -> PathBuf {
         self.path.with_file_name(estel_io::recent::FILE_NAME)
     }

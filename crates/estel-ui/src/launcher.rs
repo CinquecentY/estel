@@ -4,7 +4,7 @@
 //! project's page.
 
 pub mod backdrop;
-mod covers;
+pub(crate) mod covers;
 pub mod entry;
 pub mod keys;
 mod recents;

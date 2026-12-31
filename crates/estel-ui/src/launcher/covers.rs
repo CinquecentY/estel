@@ -67,27 +67,49 @@ impl Covers {
     }
 }
 
-/// What moves a cover into the system's trash and what shows a folder in
-/// the system's file manager; a test puts its own in their place.
+/// What moves a cover into the system's trash, what shows a folder in the
+/// system's file manager and what opens a folder or a file with the
+/// system's program for it. The program sets the system's own at start; a
+/// test puts its own in their place.
 #[derive(Clone, Copy)]
 pub struct Hands {
     pub bin: fn(&Path) -> Result<(), String>,
     pub reveal: fn(&Path) -> std::io::Result<()>,
+    pub open: fn(&Path) -> std::io::Result<()>,
 }
 
 impl Global for Hands {}
 
-impl Default for Hands {
-    fn default() -> Self {
+impl Hands {
+    /// The system's trash, file manager and opener.
+    pub fn system() -> Self {
         Self {
             bin: cover::to_trash,
             reveal: estel_io::reveal::reveal,
+            open: estel_io::reveal::open,
         }
     }
 }
 
-fn hands(cx: &App) -> Hands {
-    cx.try_global::<Hands>().copied().unwrap_or_default()
+/// Hands that touch nothing outside the program and say so.
+const NO_HANDS: Hands = Hands {
+    bin: |_| Err("nothing outside the program is touched".to_owned()),
+    reveal: |_| {
+        Err(std::io::Error::other(
+            "nothing outside the program is touched",
+        ))
+    },
+    open: |_| {
+        Err(std::io::Error::other(
+            "nothing outside the program is touched",
+        ))
+    },
+};
+
+/// The hands the program was given; without any, nothing outside the
+/// program is touched.
+pub(crate) fn hands(cx: &App) -> Hands {
+    cx.try_global::<Hands>().copied().unwrap_or(NO_HANDS)
 }
 
 /// The size, in device pixels, a tile's cover is decoded at.
