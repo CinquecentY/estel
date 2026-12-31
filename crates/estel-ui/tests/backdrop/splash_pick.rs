@@ -1,6 +1,8 @@
 //! Which splash line a program start shows.
 
-use estel_ui::launcher::splash::{Splash, decide, pick, usable};
+use std::collections::BTreeSet;
+
+use estel_ui::launcher::splash::{Splash, decide, pick, seed_of, usable};
 
 const SKIPPED: [&str; 5] = [
     "[IDEA: Add your own marker types in Settings.]",
@@ -97,4 +99,26 @@ fn only_a_completed_first_launch_shows_a_pool_line() {
         }
     }
     assert!(matches!(decide(Some(true), None, 0), Splash::Line(_)));
+}
+
+#[test]
+fn a_clock_that_steps_by_100_ns_still_reaches_every_line() {
+    let usable = usable();
+    let all: BTreeSet<usize> = usable.iter().copied().collect();
+    // Times of a clock that only counts whole 100 ns, near the end of 2026.
+    let start: u128 = 1_798_675_200 * 1_000_000_000;
+    for process in [4, 12_345, u32::MAX] {
+        for last in [None, Some(usable[3] as i64)] {
+            let seen: BTreeSet<usize> = (0..400u128)
+                .filter_map(|step| pick(last, &usable, seed_of(start + step * 100, process)))
+                .collect();
+            assert!(seen.len() > 1, "process {process}, last {last:?}: {seen:?}");
+            let expected: BTreeSet<usize> = all
+                .iter()
+                .copied()
+                .filter(|&at| Some(at as i64) != last)
+                .collect();
+            assert_eq!(seen, expected, "process {process}, last {last:?}");
+        }
+    }
 }

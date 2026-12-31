@@ -151,9 +151,10 @@ fn splash(config: Option<&mut ConfigFile>, cx: &mut App) -> Splash {
 
 /// A number that differs from one program start to the next.
 fn seed() -> u64 {
-    std::time::SystemTime::now()
+    let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.subsec_nanos().into())
+        .map_or(0, |since| since.as_nanos());
+    splash::seed_of(nanos, std::process::id())
 }
 
 /// The keyboard stops of the launcher: its four actions, the two buttons

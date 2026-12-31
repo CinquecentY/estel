@@ -91,6 +91,17 @@ pub fn pick(last: Option<i64>, usable: &[usize], seed: u64) -> Option<usize> {
     Some(choices[(seed % choices.len() as u64) as usize])
 }
 
+/// A seed from the time since the epoch in nanoseconds and the process.
+/// The clock may count only whole 100 ns, so the time is taken in those
+/// steps and mixed with the process until every bit of the seed moves.
+pub fn seed_of(nanos: u128, process: u32) -> u64 {
+    let steps = (nanos / 100) as u64;
+    let mut z = (steps ^ (u64::from(process) << 32)).wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
 /// What this program start shows: the tagline until a first launch is
 /// done, then a line of the pool.
 pub fn decide(first_launch_completed: Option<bool>, last: Option<i64>, seed: u64) -> Splash {
