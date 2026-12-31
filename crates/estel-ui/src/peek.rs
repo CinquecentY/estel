@@ -505,7 +505,7 @@ impl crate::MainWindow {
         let focus = view.read(cx).focus.clone();
         window.focus(&focus, cx);
         self.panes.peek[pane] = Some(Peek { tab, view });
-        self.place_pages(&self.layout.panes.clone(), cx);
+        self.place_pages(&self.layout.panes.clone(), window.scale_factor(), cx);
         cx.notify();
     }
 
@@ -527,7 +527,7 @@ impl crate::MainWindow {
         {
             return;
         }
-        self.place_pages(&self.layout.panes.clone(), cx);
+        self.place_pages(&self.layout.panes.clone(), window.scale_factor(), cx);
         if focus && let Some(page) = self.panes.shown(pane) {
             window.focus(&page.read(cx).focus_handle().clone(), cx);
         }

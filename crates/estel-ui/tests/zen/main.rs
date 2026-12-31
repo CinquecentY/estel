@@ -14,6 +14,8 @@ use gpui_kit::{
 mod acts;
 mod centring;
 mod chrome;
+mod commands;
+mod drawn;
 mod hint;
 mod ink;
 mod place;

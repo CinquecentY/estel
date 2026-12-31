@@ -29,13 +29,34 @@ pub(crate) fn bind_all(cx: &mut App) {
     tab_strip::bind_keys(cx);
     tree::bind_keys(cx);
     crate::peek::bind_keys(cx);
-    cx.intercept_keystrokes(|event, _, _| LAST_WAS_TAB.set(event.keystroke.key == "tab"))
-        .detach();
+    cx.intercept_keystrokes(|event, _, _| {
+        LAST_WAS_TAB.set(event.keystroke.key == "tab");
+        LAST_PRESS_WAS_KEY.set(true);
+    })
+    .detach();
 }
 
 thread_local! {
     /// The last key the windows received was Tab, with or without Shift.
     static LAST_WAS_TAB: Cell<bool> = const { Cell::new(false) };
+    /// The last press the windows received was a key, not the pointer's.
+    static LAST_PRESS_WAS_KEY: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether what runs now was started by a key: the last press the windows
+/// received was a key's, not the pointer's.
+pub(crate) fn last_press_was_key() -> bool {
+    LAST_PRESS_WAS_KEY.get()
+}
+
+/// Every press of the pointer in `window`, wherever it lands, is the last
+/// press from then on. Registered by each page as it is painted.
+pub(crate) fn watch_pointer_presses(window: &mut Window) {
+    window.on_mouse_event(|_: &gpui_kit::MouseDownEvent, phase, _, _| {
+        if phase == gpui_kit::DispatchPhase::Capture {
+            LAST_PRESS_WAS_KEY.set(false);
+        }
+    });
 }
 
 /// Whether focus that moves now came by traversal: the last input was the

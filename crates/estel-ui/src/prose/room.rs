@@ -3,10 +3,6 @@
 //! above and below the text so that the page can grow to the window's
 //! height without moving a line.
 
-use estel_workspace::shell::Rect;
-use gpui_kit::{Bounds, Context, Pixels};
-
-use super::commands::Command;
 use super::typography::Typography;
 use super::view::ProseView;
 
@@ -20,37 +16,6 @@ impl ProseView {
     pub fn set_zen(&mut self, zen: bool, centre: bool) {
         self.tools.zen = zen;
         self.caret.centre = centre;
-    }
-
-    /// Whether the page is drawn apart from its pane.
-    pub fn set_lifted(&mut self, lifted: bool) {
-        self.tools.lifted = lifted;
-    }
-
-    /// The page was drawn at `bounds`. While it is in its pane, how far
-    /// that is from where the window placed it is kept.
-    pub(super) fn record_drawn(&mut self, bounds: Bounds<Pixels>) {
-        let Some((left, top, width, height)) = self.area.filter(|_| !self.tools.lifted) else {
-            return;
-        };
-        self.tools.drawn_shift = (
-            f32::from(bounds.origin.x) - left,
-            f32::from(bounds.origin.y) - top,
-            f32::from(bounds.size.width) - width,
-            f32::from(bounds.size.height) - height,
-        );
-    }
-
-    /// Where the page stands in its pane as drawn, `placed` being where
-    /// the window places it.
-    pub fn drawn(&self, placed: Rect) -> Rect {
-        let (x, y, width, height) = self.tools.drawn_shift;
-        Rect::new(
-            placed.x + x,
-            placed.y + y,
-            placed.width + width,
-            placed.height + height,
-        )
     }
 
     /// Empty room of `above` and `below` pixels round the text, set with
@@ -76,13 +41,5 @@ impl ProseView {
             self.page
                 .set_padding_and_viewport(top, bottom, viewport, f64::from(above));
         }
-    }
-
-    /// Runs `command` for a press of the pointer: the caret's row is kept
-    /// in view as always, never brought to the middle.
-    pub fn run_command_by_pointer(&mut self, command: Command, cx: &mut Context<Self>) {
-        self.caret.pointer = true;
-        self.run_command(command, cx);
-        self.caret.pointer = false;
     }
 }

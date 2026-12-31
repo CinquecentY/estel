@@ -877,7 +877,7 @@ impl ProseView {
             self.caret.goal_x = None;
         }
         let mut kept_place = if changed {
-            let anchor = self.page.anchor();
+            let anchor = self.page.top_place();
             // Every measured height is stale: go back to estimates and
             // measure again right here.
             let estimates: Vec<f64> = self
@@ -897,7 +897,7 @@ impl ProseView {
             None
         };
         if let Some((slot, distance)) = kept_place {
-            self.page.restore_anchor(slot, distance);
+            self.page.put_slot_at(slot, distance);
         }
         let scroll_top = self.page.scroll_top();
         self.page.set_viewport(scroll_top, f64::from(pane_height));

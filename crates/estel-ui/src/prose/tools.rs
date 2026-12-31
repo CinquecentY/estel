@@ -44,13 +44,6 @@ pub struct PageTools {
     tooltips: Option<Entity<TooltipOverlay>>,
     /// Zen Mode is on for the window.
     pub(super) zen: bool,
-    /// The page is drawn apart from its pane: in Zen Mode, and while the
-    /// chrome comes back.
-    pub(super) lifted: bool,
-    /// How far the page was last drawn in its pane from where the window
-    /// placed it (left, top, width, height): the pane's layout lands on
-    /// whole device pixels.
-    pub(super) drawn_shift: (f32, f32, f32, f32),
 }
 
 impl ProseView {
@@ -292,7 +285,7 @@ impl ProseView {
                     tooltip::dismiss(layer, cx);
                 }
             })
-            .on_click(cx.listener(move |this, _, _, cx| this.run_command_by_pointer(command, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.run_command(command, cx)))
             .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
                 this.tools.tip = *hovered;
                 let Some(layer) = &layer else { return };

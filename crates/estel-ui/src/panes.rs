@@ -158,20 +158,27 @@ impl Panes {
 
 /// The rectangle of the page of a pane at `pane`: below its strip and the
 /// bars `bars` says show, and left of the story timeline while `timeline`
-/// shows it. The window lays every part out on whole device pixels.
-pub fn page_rect(pane: Rect, timeline: bool, bars: Bars) -> Rect {
-    let above = crate::page_bars::tools::page_top(bars);
+/// shows it, where the window draws it at `scale`.
+pub fn page_rect(pane: Rect, timeline: bool, bars: Bars, scale: f32) -> Rect {
+    let cut = |length| as_drawn(length, scale);
+    let above = crate::page_bars::tools::page_top(bars, scale);
     let rail = if timeline {
-        crate::prose::timeline::TIMELINE
+        cut(crate::prose::timeline::TIMELINE)
     } else {
         0.0
     };
     Rect::new(
-        pane.x,
-        pane.y + above,
-        (pane.width - rail).max(0.0),
-        (pane.height - above).max(0.0),
+        cut(pane.x),
+        cut(pane.y) + above,
+        (cut(pane.width) - rail).max(0.0),
+        (cut(pane.height) - above).max(0.0),
     )
+}
+
+/// A length as the window draws it at `scale`: cut down to whole device
+/// pixels. A length already on whole device pixels stays as it is.
+pub fn as_drawn(length: f32, scale: f32) -> f32 {
+    (length * scale + 1e-3).floor() / scale
 }
 
 /// A page of the scenes `scope` shows.
@@ -470,24 +477,17 @@ impl MainWindow {
     }
 
     /// Where each pane's page stands: below its strip.
-    pub(crate) fn place_pages(&mut self, panes: &[Rect], cx: &mut App) {
+    pub(crate) fn place_pages(&mut self, panes: &[Rect], scale: f32, cx: &mut App) {
         for (index, rect) in panes.iter().enumerate() {
             if let Some(view) = self.panes.shown(index).cloned() {
-                let page = page_rect(*rect, !self.shell.timeline_collapsed, self.bars(index));
+                let timeline = !self.shell.timeline_collapsed;
+                let page = page_rect(*rect, timeline, self.bars(index), scale);
                 let lifted = self.zen_lifts(index, cx);
                 let grown = lifted && self.zen_grown(cx);
                 let centring = lifted && self.centring();
                 let window_height = self.layout.status_bar.bottom();
-                // Apart from its pane the page stands where the pane drew
-                // it, so that no line moves by a device pixel.
-                let normal = if lifted {
-                    view.read(cx).drawn(page)
-                } else {
-                    page
-                };
-                let (page, above, below) = zen::room(normal, window_height, grown, centring);
+                let (page, above, below) = zen::room(page, window_height, grown, centring);
                 view.update(cx, |view, _| {
-                    view.set_lifted(lifted);
                     view.set_area(page.x, page.y, page.width, page.height);
                     view.set_room(above, below);
                 });

@@ -23,6 +23,8 @@ enum Event {
     Drag,
     Bubble,
     BlockRow,
+    PinPress,
+    PinMenuRow,
     Wheel,
     KeyAfterPress,
 }
@@ -92,6 +94,20 @@ fn wheel(cx: &mut TestAppContext, win: &Win, by: f32) {
     });
 }
 
+/// A point of the page, from its corner, that a press takes to its pin.
+fn pin_point(cx: &mut TestAppContext, win: &Win) -> Option<(f32, f32)> {
+    page(cx, win).read_with(cx, |page, _| {
+        let pin = page.pin_geometry().first()?.clone();
+        let xs = (0..40).map(|dx| pin.x - 10.0 + dx as f32);
+        let points: Vec<(f32, f32)> = xs
+            .flat_map(|x| (0..80).map(move |dy| (x, pin.y - 40.0 + dy as f32)))
+            .collect();
+        points
+            .into_iter()
+            .find(|(x, y)| page.pin_at(*x, *y).is_some())
+    })
+}
+
 fn outcome(cx: &mut TestAppContext, win: &Win, zen: bool, event: Event, place: Place) -> Outcome {
     focus_page(cx, win);
     if zen {
@@ -104,6 +120,9 @@ fn outcome(cx: &mut TestAppContext, win: &Win, zen: bool, event: Event, place: P
         Place::End => press(cx, win, "ctrl-end"),
     }
     type_in(cx, win, " Zqxw");
+    if matches!(event, Event::PinPress | Event::PinMenuRow) {
+        type_in(cx, win, " [TODO: tide] tail");
+    }
     if matches!(event, Event::Bubble) {
         press(cx, win, "shift-left shift-left");
     }
@@ -159,6 +178,27 @@ fn outcome(cx: &mut TestAppContext, win: &Win, zen: bool, event: Event, place: P
             }
             click(cx, win, "format-plus");
             click(cx, win, ("menu-row", 0usize));
+        }
+        Event::PinPress | Event::PinMenuRow => {
+            let Some(at) = pin_point(cx, win) else {
+                return Outcome::NoTools;
+            };
+            let button = if event == Event::PinPress {
+                gpui_kit::MouseButton::Left
+            } else {
+                gpui_kit::MouseButton::Right
+            };
+            let options = gpui_kit::test::ClickOptions::new()
+                .with_button(button)
+                .with_offset(point(px(at.0), px(at.1)));
+            let id = page_element();
+            with(cx, win, |window, cx| {
+                window.click_with_options(id, options, cx)
+            });
+            if event == Event::PinMenuRow {
+                // Its first row: Edit Note.
+                click(cx, win, ("menu-row", 0usize));
+            }
         }
         Event::Wheel => wheel(cx, win, -120.0),
         Event::KeyAfterPress => {
@@ -216,6 +256,8 @@ async fn centring_follows_keys_only_and_only_in_zen_mode_with_centring_on(cx: &m
         Event::Drag,
         Event::Bubble,
         Event::BlockRow,
+        Event::PinPress,
+        Event::PinMenuRow,
         Event::Wheel,
         Event::KeyAfterPress,
     ];

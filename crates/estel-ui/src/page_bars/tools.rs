@@ -39,8 +39,8 @@ pub struct Bars {
 
 /// How far the page starts below the top of its pane: the tab strip, the
 /// breadcrumb, then the formatting bar or Peek's strip when either shows,
-/// then the Find strip when it is open.
-pub fn page_top(bars: Bars) -> f32 {
+/// then the Find strip when it is open, each as drawn at `scale`.
+pub fn page_top(bars: Bars, scale: f32) -> f32 {
     let bar = if tools(bars.mode).bar || bars.peek {
         super::FORMAT_BAR
     } else {
@@ -51,7 +51,10 @@ pub fn page_top(bars: Bars) -> f32 {
     } else {
         0.0
     };
-    crate::panes::STRIP + super::BREADCRUMB + bar + find
+    [crate::panes::STRIP, super::BREADCRUMB, bar, find]
+        .map(|length| crate::panes::as_drawn(length, scale))
+        .iter()
+        .sum()
 }
 
 /// What decides whether the bubble shows over a page that offers it.
@@ -270,7 +273,7 @@ mod tests {
         ];
         for (mode, find, peek, top) in table {
             let bars = Bars { mode, find, peek };
-            assert_eq!(page_top(bars), top, "{bars:?}");
+            assert_eq!(page_top(bars, 1.0), top, "{bars:?}");
         }
     }
 

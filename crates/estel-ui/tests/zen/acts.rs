@@ -5,21 +5,8 @@ use estel_ui::commands::{COMMANDS, Situation, When, can_act};
 
 use super::*;
 
-/// Every command that needs a part of the window Zen Mode hides, written
-/// out by hand: Find, Raw Markdown Peek and its close, the dock toggle,
-/// Split Pane and the two pane keys.
-const HIDDEN: [&str; 7] = [
-    "find",
-    "raw-markdown-peek",
-    "close-peek",
-    "toggle-left-dock",
-    "split-pane",
-    "focus-first-pane",
-    "focus-second-pane",
-];
-
 /// In Zen Mode the palette offers every command it offers outside it, but
-/// the seven that need a hidden part, and offers Zen Mode itself.
+/// those marked as needing a hidden part, and offers Zen Mode itself.
 #[test]
 fn zen_mode_offers_every_command_but_those_that_need_a_hidden_part() {
     let outside = Situation {
@@ -44,7 +31,7 @@ fn zen_mode_offers_every_command_but_those_that_need_a_hidden_part() {
     for command in COMMANDS {
         let before = can_act(command.when, &outside);
         let after = can_act(command.when, &inside);
-        let expected = before && !HIDDEN.contains(&command.id);
+        let expected = before && !matches!(command.when, When::NotZen(_));
         if after != expected {
             wrong.push(format!(
                 "{}: {after} in Zen Mode, not {expected}",

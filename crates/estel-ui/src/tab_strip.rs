@@ -136,8 +136,9 @@ impl MainWindow {
                 div().size_full().children(peek).into_any_element()
             }
             Some(view) if scenes => {
-                let area =
-                    crate::panes::page_rect(rect, !self.shell.timeline_collapsed, self.bars(pane));
+                let timeline = !self.shell.timeline_collapsed;
+                let scale = window.scale_factor();
+                let area = crate::panes::page_rect(rect, timeline, self.bars(pane), scale);
                 let edge = self.page_edge(pane, area, &view, cx);
                 // In Zen Mode the page is drawn apart from the chrome.
                 let view = (!self.zen_lifts(pane, cx)).then_some(view);

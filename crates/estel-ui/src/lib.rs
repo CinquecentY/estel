@@ -354,11 +354,11 @@ impl MainWindow {
 
     /// Lays the shell out for a window `width` by `height` and gives the
     /// page its place.
-    fn lay_out(&mut self, width: f32, height: f32, cx: &mut App) {
+    fn lay_out(&mut self, (width, height): (f32, f32), scale: f32, cx: &mut App) {
         self.shell.split = self.panes.workspace.panes().len() == 2;
         self.layout = solve_shell_layout(width, height, &self.shell);
         let panes = self.layout.panes.clone();
-        self.place_pages(&panes, cx);
+        self.place_pages(&panes, scale, cx);
         self.place_toast(width, cx);
     }
 
@@ -497,10 +497,10 @@ impl Render for MainWindow {
         }
         let has_page = self.has_page(cx);
         let has_project = self.has_project(cx);
-        let viewport = window.viewport_size();
+        let viewport = window.viewport_size().map(f32::from);
         self.follow_scrollbars(cx);
         self.watch_saving(cx);
-        self.lay_out(f32::from(viewport.width), f32::from(viewport.height), cx);
+        self.lay_out((viewport.width, viewport.height), window.scale_factor(), cx);
         let token = if has_page {
             Token::BgCanvas
         } else {

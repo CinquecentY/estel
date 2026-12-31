@@ -1,6 +1,7 @@
 //! What has faded takes nothing: no part of the chrome is pressed, hovered
 //! into a tooltip, scrolled or given the focus, inside the fade or after
-//! it. The page itself still takes the keys.
+//! it, wherever it stood before Zen Mode. The page itself still takes the
+//! keys.
 
 use gpui_kit::{Bounds, Pixels};
 
@@ -33,15 +34,23 @@ struct State {
     floating: bool,
     tooltip: bool,
     zen: bool,
+    /// Where the pages of the other panes are scrolled to.
+    scrolls: Vec<i64>,
 }
 
 fn state(cx: &mut TestAppContext, win: &Win) -> State {
-    let (active_pane, tabs, dock_open) = win.view.read_with(cx, |main, _| {
+    let (active_pane, tabs, dock_open, scrolls) = win.view.read_with(cx, |main, cx| {
         let workspace = &main.panes.workspace;
+        let others = (0..workspace.panes().len()).filter(|pane| *pane != workspace.active_pane());
+        let scrolls = others
+            .filter_map(|pane| main.panes.shown(pane))
+            .map(|page| page.read(cx).page().scroll_top().round() as i64)
+            .collect();
         (
             workspace.active_pane(),
             workspace.panes().iter().map(|pane| pane.active()).collect(),
             main.shell().left.open,
+            scrolls,
         )
     });
     State {
@@ -51,6 +60,7 @@ fn state(cx: &mut TestAppContext, win: &Win) -> State {
         floating: shows(cx, win, "palette") || shows(cx, win, "settings") || shows(cx, win, "menu"),
         tooltip: shows(cx, win, "tooltip"),
         zen: shows(cx, win, "zen-page"),
+        scrolls,
     }
 }
 
@@ -119,16 +129,16 @@ async fn no_part_of_the_chrome_takes_a_press_a_hover_a_wheel_or_the_focus(cx: &m
                             wait(cx, &win, 800);
                         }
                         "wheel" => {
-                            let target = gpui_kit::ElementId::from(part.to_string());
+                            use gpui_kit::InputEvent;
                             let scroll = scroll_top(cx, &win);
                             with(cx, &win, |window, cx| {
-                                if window.try_find(target.clone()).is_some() {
-                                    window.scroll(
-                                        target,
-                                        gpui_kit::ScrollDelta::Pixels(point(px(0.0), px(80.0))),
-                                        cx,
-                                    )
-                                }
+                                let wheel = gpui_kit::ScrollEvent {
+                                    position: centre,
+                                    delta: gpui_kit::ScrollDelta::Pixels(point(px(0.0), px(-80.0))),
+                                    modifiers: window.modifiers(),
+                                    ..Default::default()
+                                };
+                                window.dispatch_event(wheel.to_platform_input(), cx);
                             });
                             if !on_page && scroll_top(cx, &win) != scroll {
                                 wrong

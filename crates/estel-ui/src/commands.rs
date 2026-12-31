@@ -179,7 +179,7 @@ pub static COMMANDS: &[Command] = &[
     command!(
         "new-scene",
         shown::NEW_SCENE,
-        When::Make(Kind::Scene),
+        When::NotZen(&When::Make(Kind::Scene)),
         window | main,
         window,
         cx | main.make_from_palette(Kind::Scene, window, cx)
@@ -187,7 +187,7 @@ pub static COMMANDS: &[Command] = &[
     command!(
         "new-chapter",
         shown::NEW_CHAPTER,
-        When::Make(Kind::Chapter),
+        When::NotZen(&When::Make(Kind::Chapter)),
         window | main,
         window,
         cx | main.make_from_palette(Kind::Chapter, window, cx)
@@ -195,18 +195,18 @@ pub static COMMANDS: &[Command] = &[
     command!(
         "new-arc",
         shown::NEW_ARC,
-        When::Make(Kind::Arc),
+        When::NotZen(&When::Make(Kind::Arc)),
         window | main,
         window,
         cx | main.make_from_palette(Kind::Arc, window, cx)
     ),
     command!("toggle-left-dock", shown::TOGGLE_LEFT_DOCK, When::NotZen(&When::Project), action ToggleLeftDock),
-    command!("filter-manuscript", shown::FILTER_MANUSCRIPT_COMMAND, When::Scenes, window MainWindow::filter_from_palette),
+    command!("filter-manuscript", shown::FILTER_MANUSCRIPT_COMMAND, When::NotZen(&When::Scenes), window MainWindow::filter_from_palette),
     command!("close-tab", shown::CLOSE_TAB, When::Tab, action CloseTab),
     command!(
         "close-other-tabs",
         shown::CLOSE_OTHER_TABS,
-        When::OtherTabs,
+        When::NotZen(&When::OtherTabs),
         window | main,
         window,
         cx | main.on_active_tab(window, cx, |w, pane, index| {
@@ -216,7 +216,7 @@ pub static COMMANDS: &[Command] = &[
     command!(
         "close-tabs-to-the-right",
         shown::CLOSE_TABS_TO_THE_RIGHT,
-        When::TabsRight,
+        When::NotZen(&When::TabsRight),
         window | main,
         window,
         cx | main.on_active_tab(window, cx, |w, pane, index| {
@@ -226,7 +226,7 @@ pub static COMMANDS: &[Command] = &[
     command!(
         "keep-tab-open",
         shown::KEEP_TAB_OPEN,
-        When::PreviewTab,
+        When::NotZen(&When::PreviewTab),
         window | main,
         window,
         cx | main.on_active_tab(window, cx, |w, pane, index| {
@@ -237,7 +237,7 @@ pub static COMMANDS: &[Command] = &[
     command!(
         "open-in-other-pane",
         shown::OPEN_IN_OTHER_PANE,
-        When::Tab,
+        When::NotZen(&When::Tab),
         window | main,
         window,
         cx | main.with_active_tab(|main, pane, index| {
@@ -247,7 +247,7 @@ pub static COMMANDS: &[Command] = &[
     command!(
         "move-to-other-pane",
         shown::MOVE_TO_OTHER_PANE,
-        When::Tab,
+        When::NotZen(&When::Tab),
         window | main,
         window,
         cx | main.with_active_tab(|main, pane, index| {

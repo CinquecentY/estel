@@ -190,14 +190,19 @@ impl MultibufferState {
     /// Puts the window back at `distance` below the top of `slot`, as
     /// [`Self::anchor`] gave them, wherever that scene is now.
     pub fn restore_anchor(&mut self, slot: usize, distance: f64) {
-        if slot < self.slots.len() {
-            self.scroll_top = self.clamp(self.offset(slot) + distance - self.room_above);
-        }
+        self.put_slot_at(slot, distance - self.room_above);
     }
 
-    /// Scrolls so that the window's top, room above included, is
-    /// `distance` below the top of `slot`: for keeping a row where it is
-    /// drawn while the page is laid out again.
+    /// [`Self::anchor`] as [`Self::put_slot_at`] takes it: the room the
+    /// window has added above the page left out.
+    pub fn top_place(&self) -> Option<(usize, f64)> {
+        self.anchor()
+            .map(|(slot, distance)| (slot, distance - self.room_above))
+    }
+
+    /// Scrolls so that the page's own top, without the room the window
+    /// has added above it, is `distance` below the top of `slot`: for
+    /// keeping a row where it is drawn while the page is laid out again.
     pub fn put_slot_at(&mut self, slot: usize, distance: f64) {
         if slot < self.slots.len() {
             self.scroll_top = self.clamp(self.offset(slot) + distance);
@@ -279,32 +284,42 @@ impl MultibufferState {
 mod tests {
     /// Where the page stands is the same whether the window has added room
     /// above it or not, and putting it back there moves nothing: outside
-    /// Zen Mode, in Zen Mode before the page grows, and grown with 126 px
-    /// more room above and a window as much taller.
+    /// Zen Mode, in Zen Mode before the page grows, grown with 126 px more
+    /// room above and a window as much taller, and grown with room below
+    /// for centring too. At the very top, in the middle, at the very end,
+    /// and on an empty page.
     #[test]
     fn the_room_the_window_adds_above_is_not_part_of_where_the_page_stands() {
         use super::*;
-        let mut page = MultibufferState::new((0..3).map(|doc| (DocId(doc), 2000.0)));
-        page.set_padding_and_viewport(40.0, 40.0, 750.0, 0.0);
-        page.scroll_to(2500.0);
-        let outside = page.anchor();
-        // (top padding, viewport, room above)
-        let looks: [(&str, f64, f64, f64); 3] = [
-            ("outside Zen Mode", 40.0, 750.0, 0.0),
-            ("in Zen Mode before growing", 40.0, 750.0, 0.0),
-            ("in Zen Mode grown", 166.0, 876.0, 126.0),
+        // (top padding, bottom padding, viewport, room above)
+        let looks: [(&str, f64, f64, f64, f64); 4] = [
+            ("outside Zen Mode", 40.0, 40.0, 750.0, 0.0),
+            ("in Zen Mode before growing", 40.0, 40.0, 750.0, 0.0),
+            ("in Zen Mode grown", 166.0, 40.0, 876.0, 126.0),
+            ("grown, with room below", 166.0, 478.0, 876.0, 126.0),
         ];
-        for (look, top, viewport, above) in looks {
-            page.set_padding_and_viewport(top, 40.0, viewport, above);
-            assert_eq!(page.anchor(), outside, "{look}");
-            let scroll = page.scroll_top();
-            let (slot, distance) = page.anchor().unwrap();
-            page.restore_anchor(slot, distance);
-            assert_eq!(
-                page.scroll_top(),
-                scroll,
-                "{look}: putting it back moves nothing"
-            );
+        let places = [
+            ("an empty page", 0, 0.0),
+            ("the very top", 3, 0.0),
+            ("the middle", 3, 2500.0),
+            ("the very end", 3, f64::MAX),
+        ];
+        for (place, scenes, scroll) in places {
+            let docs = (0..scenes).map(|doc| (DocId(doc), 2000.0));
+            let mut page = MultibufferState::new(docs);
+            page.set_padding_and_viewport(40.0, 40.0, 750.0, 0.0);
+            page.scroll_to(scroll);
+            let outside = page.anchor();
+            assert_eq!(outside.is_none(), scenes == 0, "{place}");
+            for (look, top, bottom, viewport, above) in looks {
+                page.set_padding_and_viewport(top, bottom, viewport, above);
+                assert_eq!(page.anchor(), outside, "{place}, {look}");
+                let scroll = page.scroll_top();
+                if let Some((slot, distance)) = page.anchor() {
+                    page.restore_anchor(slot, distance);
+                }
+                assert_eq!(page.scroll_top(), scroll, "{place}, {look}: put back");
+            }
         }
     }
 

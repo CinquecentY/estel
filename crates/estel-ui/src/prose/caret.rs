@@ -47,8 +47,6 @@ pub struct Caret {
     /// A key that moves the caret or edits keeps its row in the middle of
     /// the pane: typewriter centring in Zen Mode.
     pub centre: bool,
-    /// What runs now was started with the pointer, which never centres.
-    pub pointer: bool,
 }
 
 /// A format toggled at a caret, waiting for text.
@@ -489,7 +487,8 @@ impl ProseView {
     pub(super) fn show_place(&mut self, place: &Place, cx: &App) {
         let pane_height = f64::from(self.pane.1);
         let margin = f64::from(self.look().typography.caret_margin());
-        let centre = self.caret.centre && !self.caret.pointer;
+        // Only a key centres: whatever the pointer started never does.
+        let centre = self.caret.centre && crate::keys::last_press_was_key();
         // The scenes of the last frame, to see what the lifts were.
         let drawn = if self.lifted {
             std::mem::take(&mut self.laid)

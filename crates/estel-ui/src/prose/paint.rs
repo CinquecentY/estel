@@ -231,6 +231,7 @@ impl ProseCanvasElement {
     /// The page takes the pointer only where it is on top: a surface that
     /// lies over it and stops the pointer keeps the press and the hover.
     fn listen(&self, bounds: Bounds<Pixels>, hitbox: &Hitbox, window: &mut Window) {
+        crate::keys::watch_pointer_presses(window);
         let Some(view) = &self.pointer else { return };
         let origin = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
         let local = move |at: Point<Pixels>| {
@@ -382,10 +383,7 @@ impl Element for ProseCanvasElement {
         if let Some(view) = &self.pointer {
             let origin = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
             let scale = window.scale_factor();
-            view.update(cx, |view, cx| {
-                view.refresh_pane(origin, scale, cx);
-                view.record_drawn(bounds);
-            });
+            view.update(cx, |view, cx| view.refresh_pane(origin, scale, cx));
         }
         if let (Some(view), Some(focus)) = (&self.pointer, &self.input) {
             window.handle_input(focus, ElementInputHandler::new(bounds, view.clone()), cx);

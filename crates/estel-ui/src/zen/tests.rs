@@ -9,6 +9,8 @@ fn ms(n: u64) -> Duration {
 /// reduced motion.
 #[test]
 fn the_chrome_fades_out_over_240_ms_and_in_over_160_ms() {
+    // (since on, since back, reduced, opacity; between for -1), each fade
+    // begun from the end of the other one.
     let table: [(Option<u64>, Option<u64>, bool, f32); 10] = [
         (None, None, false, 1.0),
         (Some(0), None, false, 1.0),
@@ -22,7 +24,8 @@ fn the_chrome_fades_out_over_240_ms_and_in_over_160_ms() {
         (None, Some(0), true, 1.0),
     ];
     for (on, back, reduced, want) in table {
-        let got = chrome_opacity(on.map(ms), back.map(ms), reduced);
+        let from = if on.is_some() { 1.0 } else { 0.0 };
+        let got = chrome_opacity(on.map(ms), back.map(ms), from, reduced);
         if want < 0.0 {
             assert!(got > 0.0 && got < 1.0, "{on:?} {back:?}: {got} is between");
         } else {
@@ -36,6 +39,46 @@ fn the_chrome_fades_out_over_240_ms_and_in_over_160_ms() {
     assert!(grown(Some(ms(240)), false));
     assert!(grown(Some(ms(0)), true));
     assert!(!grown(None, true));
+}
+
+/// Entering half way through the chrome's coming back, or leaving half way
+/// through its going, the new fade starts from the strength the chrome has
+/// and goes on to its end without a jump.
+#[test]
+fn a_fade_begun_during_the_other_goes_on_from_where_the_chrome_is() {
+    let coming_back = chrome_opacity(None, Some(ms(80)), 0.0, false);
+    let going = chrome_opacity(Some(ms(120)), None, 1.0, false);
+    assert!(coming_back > 0.0 && coming_back < 1.0 && going > 0.0 && going < 1.0);
+    let entering = |since| chrome_opacity(Some(ms(since)), None, coming_back, false);
+    let leaving = |since| chrome_opacity(None, Some(ms(since)), going, false);
+    assert!((entering(0) - coming_back).abs() < 1e-6, "{}", entering(0));
+    assert!((leaving(0) - going).abs() < 1e-6, "{}", leaving(0));
+    assert!(entering(16) < coming_back && entering(240) == 0.0);
+    assert!(leaving(16) > going && (leaving(160) - 1.0).abs() < 1e-6);
+}
+
+/// A fade asks for frames from its very first one, the chrome then whole
+/// or gone, to its last; at rest and under reduced motion it asks none.
+#[test]
+fn a_fade_asks_for_every_frame_from_its_first_to_its_last() {
+    let table: [(Option<u64>, Option<u64>, bool, bool); 9] = [
+        (Some(0), None, false, true),
+        (Some(239), None, false, true),
+        (Some(240), None, false, false),
+        (None, Some(0), false, true),
+        (None, Some(159), false, true),
+        (None, Some(160), false, false),
+        (None, None, false, false),
+        (Some(0), None, true, false),
+        (None, Some(0), true, false),
+    ];
+    for (on, back, reduced, want) in table {
+        assert_eq!(
+            fading(on.map(ms), back.map(ms), reduced),
+            want,
+            "{on:?} {back:?} {reduced}"
+        );
+    }
 }
 
 /// The hint is whole for 3 s, fades over the next 600 ms, and is gone at

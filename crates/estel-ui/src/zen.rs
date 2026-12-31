@@ -39,6 +39,9 @@ pub struct ZenState {
     on: Option<Instant>,
     /// When it ended, while the chrome fades back in.
     back: Option<Instant>,
+    /// How strong the chrome was drawn when the fade under way began: a
+    /// fade that starts while the other one runs goes on from there.
+    from: f32,
     reduced: bool,
     /// How many panes the window had when Zen Mode started: when the
     /// active pane closes with its last tab, Zen Mode ends.
@@ -48,10 +51,12 @@ pub struct ZenState {
 }
 
 /// How strong the chrome is drawn: `since_on` since Zen Mode started while
-/// it is on, `since_back` since it ended while the chrome comes back.
+/// it is on, `since_back` since it ended while the chrome comes back, each
+/// fade going on from `from`, the strength it began at.
 pub fn chrome_opacity(
     since_on: Option<Duration>,
     since_back: Option<Duration>,
+    from: f32,
     reduced: bool,
 ) -> f32 {
     let part = |since: Duration, of: Duration| {
@@ -62,10 +67,21 @@ pub fn chrome_opacity(
         }
     };
     match (since_on, since_back) {
-        (Some(since), _) => 1.0 - part(since, FADE_OUT),
-        (None, Some(since)) => part(since, FADE_IN),
+        (Some(since), _) => from * (1.0 - part(since, FADE_OUT)),
+        (None, Some(since)) => from + (1.0 - from) * part(since, FADE_IN),
         (None, None) => 1.0,
     }
+}
+
+/// Whether a fade of the chrome is under way, from its first frame to its
+/// last: the window asks for every frame between.
+pub fn fading(since_on: Option<Duration>, since_back: Option<Duration>, reduced: bool) -> bool {
+    !reduced
+        && match (since_on, since_back) {
+            (Some(since), _) => since < FADE_OUT,
+            (None, Some(since)) => since < FADE_IN,
+            (None, None) => false,
+        }
 }
 
 /// Whether the page has grown to the window's height: once the chrome has
@@ -112,6 +128,12 @@ impl MainWindow {
 
     fn since(at: Option<Instant>, cx: &App) -> Option<Duration> {
         at.map(|at| cx.background_executor().now().saturating_duration_since(at))
+    }
+
+    /// How strong the chrome is drawn now.
+    pub fn chrome_opacity(&self, cx: &App) -> f32 {
+        let (on, back) = (Self::since(self.zen.on, cx), Self::since(self.zen.back, cx));
+        chrome_opacity(on, back, self.zen.from, self.zen.reduced)
     }
 
     /// Whether the active page stands apart from the chrome: while Zen
@@ -174,6 +196,7 @@ impl MainWindow {
         self.zen = ZenState {
             on: Some(now),
             back: None,
+            from: self.chrome_opacity(cx),
             reduced: cx.reduce_motion(),
             panes: self.panes.workspace.panes().len(),
             _hint: Some(cx.spawn(async move |this, cx| {
@@ -190,6 +213,7 @@ impl MainWindow {
         let back = (!reduced).then(|| cx.background_executor().now());
         self.zen = ZenState {
             back,
+            from: self.chrome_opacity(cx),
             reduced,
             ..ZenState::default()
         };
@@ -245,11 +269,11 @@ impl MainWindow {
             return root.children(chrome);
         };
         let (since_on, since_back) = (Self::since(self.zen.on, cx), Self::since(self.zen.back, cx));
-        let opacity = chrome_opacity(since_on, since_back, self.zen.reduced);
+        let opacity = self.chrome_opacity(cx);
         let hint = since_on.map(|since| hint_opacity(since, self.zen.reduced));
         let hint_fading = since_on.is_some_and(|since| since >= HINT_STAYS) && hint > Some(0.0);
         let growing = since_on.is_some() && !self.zen_grown(cx);
-        if (opacity > 0.0 && opacity < 1.0) || hint_fading || growing {
+        if fading(since_on, since_back, self.zen.reduced) || hint_fading || growing {
             window.request_animation_frame();
         }
         let mut root = root;
@@ -325,7 +349,7 @@ impl MainWindow {
                     .text_size(px(HINT_TEXT))
                     .text_color(theme.color(Token::TextMuted).rgba())
                     .child(shown_text::ZEN_MODE)
-                    .child("\u{b7}")
+                    .child(shown_text::COUNT_DOT)
                     .child(crate::kit::keycap::keycaps("zen-hint-keys", &keys, &theme))
                     .child(shown_text::TO_LEAVE),
             )
