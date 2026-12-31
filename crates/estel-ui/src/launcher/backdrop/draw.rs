@@ -259,13 +259,17 @@ impl MainWindow {
             }
         }
         let loop_start = now - Duration::from_secs_f32(t);
-        let page = self.backdrop_page(&content, &at, loop_start, now, theme, window);
+        // Every part is drawn in its colour as seen through the layer, so
+        // parts that overlap never add up; only the fade in and out is an
+        // opacity of the whole.
+        let layered = theme.seen_through(Token::BgSidebar, LAYER);
+        let page = self.backdrop_page(&content, &at, loop_start, now, &layered, window);
         let outline = outline(&content, &at, t, theme);
         let layer = div()
             .absolute()
             .inset_0()
             .overflow_hidden()
-            .opacity(LAYER * at.panels)
+            .opacity(at.panels)
             .child(page)
             .child(outline)
             .into_any_element();
@@ -490,8 +494,10 @@ fn mix(colour: &mut Rgba, to: Rgba, at: f32) {
     colour.a += (to.a - colour.a) * at;
 }
 
+/// The outline, each line seen through the layer and its own slide in.
 fn outline(content: &Content, at: &Moment, t: f32, theme: &Theme) -> AnyElement {
-    let colour = |token| theme.color(token).rgba();
+    let layered = theme.seen_through(Token::BgSidebar, LAYER);
+    let colour = |token| layered.color(token).rgba();
     let lines = &content.outline[..content.outline.len().min(8)];
     let most = lines
         .iter()
@@ -511,13 +517,11 @@ fn outline(content: &Content, at: &Moment, t: f32, theme: &Theme) -> AnyElement 
             usize::from(containers > 1)
         };
         let lit = if line.current { at.lit } else { 0.0 };
+        let seen = theme.seen_through(Token::BgSidebar, LAYER * shown);
+        let colour = |token| seen.color(token).rgba();
         let mut fill = colour(Token::BgSidebar);
         mix(&mut fill, colour(Token::BgActive), lit);
-        // The fade over the end of the title is drawn under the same layer
-        // as the row, so it ends in the colour the row shows through it.
-        let mut faded = colour(Token::BgSidebar);
-        mix(&mut faded, fill, LAYER * at.panels * shown);
-        let mut empty = faded;
+        let mut empty = fill;
         empty.a = 0.0;
         let mark = if scene {
             let mut low = colour(Token::TextMuted);
@@ -566,7 +570,6 @@ fn outline(content: &Content, at: &Moment, t: f32, theme: &Theme) -> AnyElement 
             .pl(px(LINE_INDENT[depth]))
             .rounded(px(RADIUS))
             .when(lit > 0.0, |el| el.bg(fill))
-            .opacity(shown)
             .font_family(crate::UI_FONT)
             .text_size(px(LINE_TEXT))
             .text_color(colour(Token::TextPrimary))
@@ -589,7 +592,7 @@ fn outline(content: &Content, at: &Moment, t: f32, theme: &Theme) -> AnyElement 
                             .bg(linear_gradient(
                                 90.0,
                                 linear_color_stop(empty, 0.0),
-                                linear_color_stop(faded, 1.0),
+                                linear_color_stop(fill, 1.0),
                             )),
                     ),
             )

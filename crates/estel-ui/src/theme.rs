@@ -181,6 +181,9 @@ pub struct Theme {
     values: &'static [TokenValue; TOKEN_COUNT],
     /// A token that takes the value of another one here.
     standing_in: Option<(Token, Token)>,
+    /// Every colour as seen through a layer of this strength laid over
+    /// this colour.
+    seen_through: Option<(Color, f32)>,
 }
 
 impl Theme {
@@ -194,6 +197,7 @@ impl Theme {
             name,
             values,
             standing_in: None,
+            seen_through: None,
         }
     }
 
@@ -202,6 +206,16 @@ impl Theme {
     pub fn with(self, token: Token, instead: Token) -> Self {
         Self {
             standing_in: Some((token, instead)),
+            ..self
+        }
+    }
+
+    /// The theme as seen through a layer of `strength`, from 0 to 1, laid
+    /// over the colour of `under`: what a surface drawn whole and then
+    /// faded as one shows.
+    pub fn seen_through(self, under: Token, strength: f32) -> Self {
+        Self {
+            seen_through: Some((self.color(under), strength)),
             ..self
         }
     }
@@ -215,7 +229,25 @@ impl Theme {
             Some((from, to)) if from == token => to,
             _ => token,
         };
-        self.values[token as usize]
+        let value = self.values[token as usize];
+        let Some((under, strength)) = self.seen_through else {
+            return value;
+        };
+        let mix =
+            |u: u8, o: u8| (f32::from(u) + (f32::from(o) - f32::from(u)) * strength).round() as u8;
+        let seen = |color: Color| Color {
+            red: mix(under.red, color.red),
+            green: mix(under.green, color.green),
+            blue: mix(under.blue, color.blue),
+            alpha: color.alpha,
+        };
+        match value {
+            TokenValue::Color(color) => TokenValue::Color(seen(color)),
+            TokenValue::Shadow(shadow) => TokenValue::Shadow(Shadow {
+                color: seen(shadow.color),
+                ..shadow
+            }),
+        }
     }
 
     /// The colour of a token. For the shadow token it is the shadow's colour.
