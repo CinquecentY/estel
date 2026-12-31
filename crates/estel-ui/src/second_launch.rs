@@ -146,54 +146,93 @@ impl Cue {
     }
 }
 
-/// Brings `target` forward; when the system has not given it the focus
-/// after [`CUE_AFTER`], it asks for attention and shows `cue`. Nothing
-/// shows when the focus works.
+/// What shows once a window was asked forward: whether it asks for
+/// attention, and the cue that says why.
+#[derive(Debug, PartialEq, Eq)]
+struct Shown {
+    attention: bool,
+    cue: Said,
+}
+
+/// The cue after the attention request.
+#[derive(Debug, PartialEq, Eq)]
+enum Said {
+    Nothing,
+    /// A toast in the window that asked.
+    Toast(String),
+    /// The system's notification.
+    Notification(String),
+}
+
+/// What shows for a request from `asker`, on Linux or not, when the
+/// target is `active` after [`CUE_AFTER`] and holds the story `title`.
+fn what_shows(asker: Asker, linux: bool, active: bool, title: Option<&str>) -> Shown {
+    if active {
+        return Shown {
+            attention: false,
+            cue: Said::Nothing,
+        };
+    }
+    let text = shown::ALREADY_OPEN_ELSEWHERE.replace(shown::TITLE, title.unwrap_or(shown::ESTEL));
+    let cue = match asker {
+        Asker::Window => Said::Toast(text),
+        // Windows flashes the taskbar button and has no notification as
+        // the cue.
+        Asker::SecondLaunch if linux => Said::Notification(text),
+        Asker::SecondLaunch => Said::Nothing,
+    };
+    Shown {
+        attention: true,
+        cue,
+    }
+}
+
+/// Brings `target` forward; after [`CUE_AFTER`] it shows what [`what_shows`]
+/// gives for whether the system has given it the focus.
 pub(crate) fn bring_forward(target: AnyWindowHandle, cue: Cue, cx: &mut App) {
     let _ = target.update(cx, |_, window, _| window.activate_window());
     cx.spawn(async move |cx| {
         cx.background_executor().timer(CUE_AFTER).await;
         cx.update(|cx| {
-            let refused = target
-                .update(cx, |_, window, _| !window.is_window_active())
-                .unwrap_or(false);
-            if refused {
-                show_cue(target, cue, cx);
+            let Ok(active) = target.update(cx, |_, window, _| window.is_window_active()) else {
+                return;
+            };
+            let title = main_of(target, cx)
+                .and_then(|main| main.read(cx).session.read(cx).title().map(str::to_owned));
+            let asker = match cue {
+                Cue::InWindow(_) => Asker::Window,
+                Cue::SecondLaunch => Asker::SecondLaunch,
+            };
+            let shown = what_shows(asker, cfg!(target_os = "linux"), active, title.as_deref());
+            if shown.attention {
+                let _ = target.update(cx, |_, window, _| window.request_attention());
+            }
+            match (shown.cue, cue) {
+                (Said::Toast(text), Cue::InWindow(asker)) => {
+                    if let Some(main) = main_of(asker, cx) {
+                        let _ = asker.update(cx, |_, window, cx| {
+                            main.update(cx, |main, cx| main.toast(&text, window, cx))
+                        });
+                    }
+                }
+                (Said::Notification(text), _) => notify(target, text, cx),
+                _ => {}
             }
         });
     })
     .detach();
 }
 
-/// Asks for attention to `target` and shows `cue`, naming its story.
-fn show_cue(target: AnyWindowHandle, cue: Cue, cx: &mut App) {
-    let _ = target.update(cx, |_, window, _| window.request_attention());
-    let windows = main_windows(cx);
-    let main_of = |handle: AnyWindowHandle| {
-        windows
-            .iter()
-            .find(|(window, _)| *window == handle)
-            .map(|(_, main)| main.clone())
-    };
-    let title = main_of(target)
-        .and_then(|main| main.read(cx).session.read(cx).title().map(str::to_owned))
-        .unwrap_or_else(|| shown::ESTEL.to_owned());
-    let text = shown::ALREADY_OPEN_ELSEWHERE.replace(shown::TITLE, &title);
-    match cue {
-        Cue::InWindow(asker) => {
-            if let Some(main) = main_of(asker) {
-                let _ = asker.update(cx, |_, window, cx| {
-                    main.update(cx, |main, cx| main.toast(&text, window, cx))
-                });
-            }
-        }
-        Cue::SecondLaunch => notify(target, text, cx),
-    }
+/// The main window in `handle`, if it is one.
+fn main_of(handle: AnyWindowHandle, cx: &App) -> Option<Entity<MainWindow>> {
+    main_windows(cx)
+        .into_iter()
+        .find(|(window, _)| *window == handle)
+        .map(|(_, main)| main)
 }
 
 /// The system's notification as the cue, gone once `target` has the
-/// focus. Only Linux: Windows flashes the taskbar button.
-#[cfg(target_os = "linux")]
+/// focus.
 fn notify(target: AnyWindowHandle, text: String, cx: &mut App) {
     const TAG: &str = "estel-already-open";
     cx.show_system_notification(gpui_kit::SystemNotification {
@@ -202,11 +241,7 @@ fn notify(target: AnyWindowHandle, text: String, cx: &mut App) {
         body: gpui_kit::SharedString::default(),
         actions: Vec::new(),
     });
-    let main = main_windows(cx)
-        .into_iter()
-        .find(|(window, _)| *window == target)
-        .map(|(_, main)| main);
-    if let Some(main) = main {
+    if let Some(main) = main_of(target, cx) {
         let _ = target.update(cx, |_, window, cx| {
             main.update(cx, |_, cx| {
                 cx.observe_window_activation(window, |_, window, cx| {
@@ -220,12 +255,77 @@ fn notify(target: AnyWindowHandle, text: String, cx: &mut App) {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
-fn notify(_target: AnyWindowHandle, _text: String, _cx: &mut App) {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_focus_always_asks_for_attention_and_says_why_where_the_system_can() {
+        let iron = "“Iron” is already open in another window";
+        let estel = "“Estel” is already open in another window";
+        let calm = || Shown {
+            attention: false,
+            cue: Said::Nothing,
+        };
+        let asks = |cue| Shown {
+            attention: true,
+            cue,
+        };
+        let rows = [
+            // (asker, Linux, active after the wait, story, what shows)
+            (Asker::Window, false, true, Some("Iron"), calm()),
+            (Asker::Window, true, true, Some("Iron"), calm()),
+            (Asker::SecondLaunch, false, true, Some("Iron"), calm()),
+            (Asker::SecondLaunch, true, true, None, calm()),
+            (
+                Asker::Window,
+                false,
+                false,
+                Some("Iron"),
+                asks(Said::Toast(iron.into())),
+            ),
+            (
+                Asker::Window,
+                true,
+                false,
+                Some("Iron"),
+                asks(Said::Toast(iron.into())),
+            ),
+            (
+                Asker::Window,
+                false,
+                false,
+                None,
+                asks(Said::Toast(estel.into())),
+            ),
+            (
+                Asker::SecondLaunch,
+                false,
+                false,
+                Some("Iron"),
+                asks(Said::Nothing),
+            ),
+            (Asker::SecondLaunch, false, false, None, asks(Said::Nothing)),
+            (
+                Asker::SecondLaunch,
+                true,
+                false,
+                Some("Iron"),
+                asks(Said::Notification(iron.into())),
+            ),
+            (
+                Asker::SecondLaunch,
+                true,
+                false,
+                None,
+                asks(Said::Notification(estel.into())),
+            ),
+        ];
+        for (asker, linux, active, title, expected) in rows {
+            let case = format!("{asker:?}, Linux {linux}, active {active}, {title:?}");
+            assert_eq!(what_shows(asker, linux, active, title), expected, "{case}");
+        }
+    }
 
     #[test]
     fn the_cue_names_the_story_in_typographic_quotes_without_a_full_stop() {
