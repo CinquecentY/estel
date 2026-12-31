@@ -380,11 +380,8 @@ mod tests {
         use std::io::{Error, ErrorKind};
         let gone = || Err(Error::from(ErrorKind::NotFound));
         let refused = || Err(Error::from(ErrorKind::PermissionDenied));
-        let cases: [(
-            std::io::Result<(u64, u64)>,
-            std::io::Result<(u64, u64)>,
-            Named,
-        ); 6] = [
+        type Ids = std::io::Result<(u64, u64)>;
+        let cases: [(Ids, Ids, Named); 6] = [
             (Ok((1, 7)), Ok((1, 7)), Named::Same),
             (Ok((1, 7)), Ok((1, 8)), Named::Other),
             (Ok((1, 7)), Ok((2, 7)), Named::Other),
