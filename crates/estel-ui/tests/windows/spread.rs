@@ -150,13 +150,20 @@ enum Change {
     Opened,
     Closed,
     Removed,
+    /// Removed while the other window shows the card of that entry.
+    RemovedWhileShown,
 }
 
 /// A window that writes the list gives every other window the list as
 /// written.
 #[gpui_kit::test]
 async fn the_recent_list_as_written_reaches_every_window(cx: &mut TestAppContext) {
-    for change in [Change::Opened, Change::Closed, Change::Removed] {
+    for change in [
+        Change::Opened,
+        Change::Closed,
+        Change::Removed,
+        Change::RemovedWhileShown,
+    ] {
         let settings = Settings::new();
         let first = project_titled("First", "Alpha.");
         let second = project_titled("Second", "Beta.");
@@ -178,14 +185,21 @@ async fn the_recent_list_as_written_reaches_every_window(cx: &mut TestAppContext
             ThemeName::SlateDark,
         )
         .await;
+        let at = recent::read(&settings.list_file())
+            .iter()
+            .position(|e| e.path == gone)
+            .unwrap();
+        if let Change::RemovedWhileShown = change {
+            crate::support::click(cx, &watcher, ("launcher-recent", at));
+            assert!(
+                crate::support::shows(cx, &watcher, "launcher-card"),
+                "the other window shows the entry's card"
+            );
+        }
         match change {
             Change::Opened => choose(cx, &launcher, second.path()),
             Change::Closed => assert!(close(cx, &writing)),
-            Change::Removed => {
-                let at = recent::read(&settings.list_file())
-                    .iter()
-                    .position(|e| e.path == gone)
-                    .unwrap();
+            Change::Removed | Change::RemovedWhileShown => {
                 crate::support::click(cx, &launcher, ("launcher-recent", at));
                 crate::support::click(cx, &launcher, "launcher-card-remove");
             }
@@ -197,6 +211,10 @@ async fn the_recent_list_as_written_reaches_every_window(cx: &mut TestAppContext
             titles_shown(cx, &watcher),
             on_disk,
             "{change:?}: the window that wrote nothing shows the list as written"
+        );
+        assert!(
+            !crate::support::shows(cx, &watcher, "launcher-card"),
+            "{change:?}: no card of an entry that left the list"
         );
     }
 }
