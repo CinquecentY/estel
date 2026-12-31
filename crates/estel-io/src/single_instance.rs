@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Poll, Waker};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(unix)]
 #[path = "single_instance/unix.rs"]
@@ -126,9 +126,12 @@ pub enum Found {
     /// The running program answered: it took the message, or it did not
     /// (it is ending).
     Answered { taken: bool },
-    /// Connected, and no answer came within [`ANSWER_WITHIN`], or the
-    /// connection broke.
+    /// Connected, and no answer came within [`ANSWER_WITHIN`] while the
+    /// connection stayed open: the program is hung.
     NoAnswer,
+    /// The connection broke, or the other side closed it before it
+    /// answered: the program is ending.
+    Closed,
     /// Nobody holds the channel and this start made it.
     Made,
     /// The channel can be neither reached nor made now: a program is just
@@ -151,7 +154,7 @@ pub enum Step {
     GoOn,
 }
 
-/// What comes after `found`, when the start has asked for `waited` so far.
+/// What comes after `found`, when the start has been asking for `waited`.
 pub fn next(found: Found, waited: Duration) -> Step {
     let again = if waited + STEP <= RETRY_FOR {
         Step::Retry
@@ -160,7 +163,7 @@ pub fn next(found: Found, waited: Duration) -> Step {
     };
     match found {
         Found::Answered { taken: true } => Step::End,
-        Found::Answered { taken: false } | Found::Busy => again,
+        Found::Answered { taken: false } | Found::Closed | Found::Busy => again,
         Found::Made => Step::Listen,
         Found::NoAnswer | Found::NotOurs => Step::GoOn,
     }
@@ -238,9 +241,10 @@ pub enum Start {
 /// no file of the settings folder.
 pub fn hand_over_or_listen(channel: &Channel, folder: Option<&Path>) -> Start {
     let message = encode(folder);
-    let mut waited = Duration::ZERO;
+    let began = Instant::now();
     loop {
         let (found, made) = ask(channel, &message);
+        let waited = began.elapsed();
         match next(found, waited) {
             Step::End => return Start::HandedOver,
             Step::Listen => match made {
@@ -248,10 +252,7 @@ pub fn hand_over_or_listen(channel: &Channel, folder: Option<&Path>) -> Start {
                 None => return Start::Alone("the channel was not kept".into()),
             },
             Step::GoOn => return Start::Alone(format!("{found:?} after {waited:?}")),
-            Step::Retry => {
-                std::thread::sleep(STEP);
-                waited += STEP;
-            }
+            Step::Retry => std::thread::sleep(STEP),
         }
     }
 }
@@ -289,6 +290,7 @@ fn exchange(mut connection: sys::Connection, message: Vec<u8>) -> Found {
     match answer.recv_timeout(ANSWER_WITHIN) {
         Ok(Ok(1)) => Found::Answered { taken: true },
         Ok(Ok(0)) => Found::Answered { taken: false },
+        Ok(Err(_)) => Found::Closed,
         _ => Found::NoAnswer,
     }
 }
