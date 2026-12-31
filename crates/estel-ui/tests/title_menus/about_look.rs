@@ -151,3 +151,67 @@ async fn about_draws_the_petals_and_the_bar_the_three_bars(cx: &mut TestAppConte
         "the bar's mark: {bar:?}"
     );
 }
+
+/// The fill painted exactly over `at`, if any.
+fn fill_over(cx: &mut TestAppContext, win: &Win, at: Place) -> Vec<gpui_kit::Background> {
+    with(cx, win, |window, _| {
+        let scale = window.scale_factor();
+        window
+            .painted_quads()
+            .iter()
+            .filter(|quad| {
+                let b = quad.bounds;
+                (b.origin.x.0 / scale - at.0).abs() < 0.6
+                    && (b.origin.y.0 / scale - at.1).abs() < 0.6
+                    && (b.size.width.0 / scale - at.2).abs() < 0.6
+                    && (b.size.height.0 / scale - at.3).abs() < 0.6
+            })
+            .map(|quad| quad.background)
+            .collect()
+    })
+}
+
+/// In every theme, About's close button shows a fill under the pointer and
+/// another while pressed, each unlike the card it stands on.
+#[gpui_kit::test]
+async fn the_close_button_shows_hover_and_pressed_unlike_the_card(cx: &mut TestAppContext) {
+    use estel_ui::theme::{ActiveTheme, Theme, Token};
+    let mut wrong = Vec::new();
+    for theme in [
+        ThemeName::SlateDark,
+        ThemeName::WarmLight,
+        ThemeName::SepiaDark,
+    ] {
+        let (win, _dir) = about_at(cx, 1440.0, 900.0).await;
+        cx.update(|cx| cx.set_global(ActiveTheme(Theme::new(theme))));
+        draw(cx, &win);
+        let card = gpui_kit::fill(
+            gpui_kit::Bounds::default(),
+            gpui_kit::Hsla::from(Theme::new(theme).color(Token::BgOverlay).rgba()),
+        )
+        .background;
+        let close = place(cx, &win, "about-close").unwrap();
+        let at = gpui_kit::point(px(close.0 + close.2 / 2.0), px(close.1 + close.3 / 2.0));
+        let mut visual = VisualTestContext::from_window(win.handle, cx);
+        visual.simulate_mouse_move(at, None, gpui_kit::Modifiers::default());
+        draw(cx, &win);
+        let hover = fill_over(cx, &win, close);
+        if hover.is_empty() || hover.iter().any(|fill| *fill == card) {
+            wrong.push(format!("{theme:?}: hover {hover:?}"));
+        }
+        let mut visual = VisualTestContext::from_window(win.handle, cx);
+        visual.simulate_event(gpui_kit::MouseDownEvent {
+            button: gpui_kit::MouseButton::Left,
+            position: at,
+            modifiers: gpui_kit::Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        });
+        draw(cx, &win);
+        let pressed = fill_over(cx, &win, close);
+        if pressed.is_empty() || pressed.iter().any(|fill| *fill == card) || pressed == hover {
+            wrong.push(format!("{theme:?}: pressed {pressed:?}, hover {hover:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

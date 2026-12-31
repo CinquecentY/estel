@@ -365,7 +365,10 @@ impl MainWindow {
             .items_center()
             .justify_center()
             .rounded(px(CLOSE_RADIUS))
-            .hover(|style| style.bg(colour(Token::BgHover)))
+            // On the card, as About's rows: the plain hover fill is the
+            // card's own in the dark themes.
+            .hover(|style| style.bg(colour(Token::BgOverlayHover)))
+            .active(|style| style.bg(colour(Token::BgActive)))
             .child(
                 svg()
                     .path(icons::path("x", Weight::Regular))
