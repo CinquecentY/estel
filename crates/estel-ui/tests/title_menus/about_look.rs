@@ -196,7 +196,7 @@ async fn the_close_button_shows_hover_and_pressed_unlike_the_card(cx: &mut TestA
         visual.simulate_mouse_move(at, None, gpui_kit::Modifiers::default());
         draw(cx, &win);
         let hover = fill_over(cx, &win, close);
-        if hover.is_empty() || hover.iter().any(|fill| *fill == card) {
+        if hover.is_empty() || hover.contains(&card) {
             wrong.push(format!("{theme:?}: hover {hover:?}"));
         }
         let mut visual = VisualTestContext::from_window(win.handle, cx);
@@ -209,7 +209,7 @@ async fn the_close_button_shows_hover_and_pressed_unlike_the_card(cx: &mut TestA
         });
         draw(cx, &win);
         let pressed = fill_over(cx, &win, close);
-        if pressed.is_empty() || pressed.iter().any(|fill| *fill == card) || pressed == hover {
+        if pressed.is_empty() || pressed.contains(&card) || pressed == hover {
             wrong.push(format!("{theme:?}: pressed {pressed:?}, hover {hover:?}"));
         }
     }
