@@ -579,6 +579,10 @@ impl MainWindow {
     /// stops it.
     pub(crate) fn let_go(&mut self, cx: &mut Context<Self>) {
         if !self.session.read(cx).is_released() {
+            // Unsaved text goes to the journal before anything else is
+            // written; letting go sends it again, which changes nothing.
+            self.session
+                .update(cx, |session, _| session.mirror_unsaved());
             self.remember_close(cx);
         }
         self.session.update(cx, |session, _| session.release());
