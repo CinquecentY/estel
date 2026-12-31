@@ -2,6 +2,7 @@
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use thiserror::Error;
 
@@ -29,8 +30,10 @@ pub fn read_text(path: &Path) -> Result<String, FileError> {
 }
 
 /// Replaces `path` in one step: the text goes to a temporary file in the same
-/// folder, is flushed to disk, and is then renamed over the target. If any
-/// step fails the target is as it was and the temporary file is removed.
+/// folder, is flushed to disk, and is then renamed over the target. A rename
+/// refused while another program holds the target is tried again for about
+/// a second. If any step fails the target is as it was and the temporary
+/// file is removed.
 pub fn write_atomic(path: &Path, contents: impl AsRef<[u8]>) -> Result<(), FileError> {
     let fail = |source| FileError::Write {
         path: path.to_path_buf(),
@@ -52,14 +55,77 @@ pub fn write_atomic(path: &Path, contents: impl AsRef<[u8]>) -> Result<(), FileE
         .and_then(|()| temporary.as_file().sync_all())
         .map_err(fail)?;
     // The temporary file starts private; give the file its old permissions.
+    let mut read_only = false;
     if let Ok(existing) = std::fs::metadata(path) {
+        read_only = existing.permissions().readonly();
         temporary
             .as_file()
             .set_permissions(existing.permissions())
             .map_err(fail)?;
     }
-    temporary.persist(path).map_err(|error| fail(error.error))?;
-    Ok(())
+    // Only the replace is tried again, with the same finished file: the
+    // target is always either all old or all new.
+    let mut tries = 0;
+    loop {
+        let refused = match temporary.persist(path) {
+            Ok(_) => return Ok(()),
+            Err(refused) => refused,
+        };
+        match again(refusal_of(&refused.error), read_only, tries) {
+            Some(pause) => std::thread::sleep(pause),
+            // Dropping the file given back removes it.
+            None => return Err(fail(refused.error)),
+        }
+        temporary = refused.file;
+        tries += 1;
+    }
+}
+
+/// Why the system refused to put a finished file in place of another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refusal {
+    /// Another program has the file open without sharing it.
+    Sharing,
+    /// Another program holds a lock on part of the file.
+    Lock,
+    /// Access denied: a read-only file, or one another program holds open.
+    Denied,
+    Other,
+}
+
+/// The pauses between tries of a refused replace, about a second in all.
+const PAUSES: [Duration; 5] = [
+    Duration::from_millis(50),
+    Duration::from_millis(100),
+    Duration::from_millis(150),
+    Duration::from_millis(250),
+    Duration::from_millis(450),
+];
+
+/// What `error` means; only Windows refuses to replace a file another
+/// program holds, so elsewhere every refusal is [`Refusal::Other`].
+fn refusal_of(error: &io::Error) -> Refusal {
+    if !cfg!(windows) {
+        return Refusal::Other;
+    }
+    match error.raw_os_error() {
+        Some(32) => Refusal::Sharing,
+        Some(33) => Refusal::Lock,
+        Some(5) => Refusal::Denied,
+        _ => Refusal::Other,
+    }
+}
+
+/// After `tries` refused tries, the pause before the next one; `None` to
+/// report the refusal. Only a refusal that can pass by itself is tried
+/// again: never a read-only target.
+fn again(refusal: Refusal, read_only: bool, tries: usize) -> Option<Duration> {
+    let passes = match refusal {
+        Refusal::Sharing | Refusal::Lock => true,
+        Refusal::Denied => !read_only,
+        Refusal::Other => false,
+    };
+    PAUSES.get(tries).copied().filter(|_| passes)
 }
 
 /// Writes a new file at `path` in one step, as [`write_atomic`] does, but
@@ -264,6 +330,9 @@ pub(crate) fn link_for_test(at: &Path, to: &Path) {
         assert!(made.status.success(), "a junction is needed here");
     }
 }
+
+#[cfg(test)]
+mod retry_tests;
 
 #[cfg(test)]
 mod tests {
