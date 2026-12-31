@@ -939,34 +939,6 @@ pub fn prepare_app(cx: &mut App) {
     }
 }
 
-/// How long every scene save is held back in a driver build, from
-/// `ESTEL_SLOW_WRITES_MS`: a stand-in for a slow disk. Never in the
-/// program people use.
-#[cfg(feature = "driver")]
-fn slow_writes() -> Option<std::time::Duration> {
-    let millis: u64 = std::env::var("ESTEL_SLOW_WRITES_MS").ok()?.parse().ok()?;
-    Some(std::time::Duration::from_millis(millis))
-}
-
-/// Opens the project in `folder`, or says why it does not open. Nothing in
-/// a folder that does not open is changed.
-pub(crate) fn open_project_folder(folder: &std::path::Path) -> Result<WorkspaceSession, Notice> {
-    match WorkspaceSession::open_project(folder) {
-        Ok((session, skipped)) => {
-            #[cfg(feature = "driver")]
-            session.slow_saves(slow_writes());
-            for file in skipped {
-                eprintln!("estel: {}", file.reason);
-            }
-            Ok(session)
-        }
-        Err(error) => {
-            eprintln!("estel: {error}");
-            Err(Notice::of(&error))
-        }
-    }
-}
-
 /// Starts the program and returns when the last window has closed.
 pub fn run() {
     #[cfg(feature = "driver")]

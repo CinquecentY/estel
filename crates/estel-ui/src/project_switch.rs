@@ -14,9 +14,10 @@ use std::path::PathBuf;
 
 use gpui_kit::{Context, PathPromptOptions, Window};
 
+use crate::MainWindow;
 use crate::save_guard::AfterSave;
 use crate::shown_text as shown;
-use crate::{MainWindow, open_project_folder};
+use crate::startup::open_project_folder;
 
 impl MainWindow {
     /// Whether the window's shortcuts for New Project and Open Project
