@@ -49,3 +49,24 @@ async fn the_typewriter_switch_sits_after_smart_typography_and_writes_its_scope(
     );
     assert!(shows(cx, &win, "settings-dot-typewriter_centering"));
 }
+
+/// Another program holds the settings file past the repeat: the switch
+/// still says the settings could not be saved.
+#[cfg(windows)]
+#[gpui_kit::test]
+async fn a_switch_whose_write_is_held_off_says_it_could_not_be_saved(cx: &mut TestAppContext) {
+    use std::os::windows::fs::OpenOptionsExt;
+    let win = open(cx, "settings:\n  font_size: 18\n", None).await;
+    press(cx, &win, "ctrl-,");
+    click(cx, &win, "settings-category-editor");
+    let config = win.settings.path().join("config.yaml");
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&config)
+        .unwrap();
+    click(cx, &win, "settings-typewriter");
+    let said = toast(cx, &win);
+    drop(held);
+    assert_eq!(said.as_deref(), Some(shown::COULDNT_SAVE_SETTINGS));
+}
