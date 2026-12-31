@@ -285,9 +285,7 @@ async fn a_recent_project_that_is_gone_gets_its_card_in_the_launcher(cx: &mut Te
 }
 
 #[gpui_kit::test]
-async fn an_unreadable_list_is_an_empty_list_and_stays_until_a_project_opens(
-    cx: &mut TestAppContext,
-) {
+async fn an_unreadable_list_is_an_empty_list_and_is_never_written_over(cx: &mut TestAppContext) {
     let places = Places::new();
     std::fs::write(places.recent_file(), "{ not a list").unwrap();
     let win = launcher(cx, &places).await;
@@ -301,9 +299,11 @@ async fn an_unreadable_list_is_an_empty_list_and_stays_until_a_project_opens(
         win.view
             .update(cx, |main, cx| main.open_chosen(a.clone(), window, cx));
     });
-    let list = estel_io::recent::read(&places.recent_file());
-    assert_eq!(list.len(), 1);
-    assert_eq!(list[0].title, "Alpha");
+    assert_eq!(
+        std::fs::read(places.recent_file()).unwrap(),
+        b"{ not a list",
+        "opening a project leaves the list as it is"
+    );
 }
 
 #[gpui_kit::test]

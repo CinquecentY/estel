@@ -199,7 +199,8 @@ impl MainWindow {
         cx.notify();
     }
 
-    /// Drops the entry of `folder` from the list and writes the list.
+    /// Drops the entry of `folder` from the list as the file holds it now
+    /// and writes the list. A list that cannot be read is left as it is.
     fn forget_entry(&mut self, folder: &Path) {
         let list = std::mem::take(&mut self.recents.list);
         self.recents.list = recent::removed(list, folder);
@@ -208,10 +209,16 @@ impl MainWindow {
             self.recents.card = None;
         }
         self.recents.hovered = None;
-        if let Some(file) = &self.recents.file
-            && let Err(error) = recent::write(file, &self.recents.list)
-        {
-            eprintln!("estel: {error}");
+        let Some(file) = &self.recents.file else {
+            return;
+        };
+        match recent::change(file, |list| Some(recent::removed(list, folder))) {
+            Ok(recent::Changed::Written(list)) => self.recents.list = list,
+            Ok(_) => eprintln!(
+                "estel: {} cannot be read and is left as it is",
+                file.display()
+            ),
+            Err(error) => eprintln!("estel: {error}"),
         }
     }
 

@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use estel_io::config::{self, GlobalConfig, WindowPlace, keep_damaged_copy};
 use estel_io::settings::SettingsMap;
 
-/// The program's `config.yaml` as it was read when the window opened.
+/// The program's `config.yaml` as this window last read or wrote it.
+#[derive(Clone)]
 pub struct ConfigFile {
     path: PathBuf,
     config: GlobalConfig,
@@ -119,12 +120,21 @@ impl ConfigFile {
         self.path.with_file_name(estel_io::recent::FILE_NAME)
     }
 
-    /// Makes `edit` to the config and writes the whole file, keeping every
+    /// Makes `edit` to the config as the file holds it now, so that what
+    /// another window wrote stays, and writes the whole file, keeping every
     /// key Estel does not know. The edit holds in memory whatever happens.
     /// Over a file that could not be read, a copy of it is kept first; when
     /// that copy cannot be made, nothing is written and the damaged file
     /// stays where it is. The error says why nothing was written.
     pub fn change(&mut self, edit: impl FnOnce(&mut GlobalConfig)) -> Result<(), String> {
+        match GlobalConfig::read(&self.path) {
+            config::Read::Readable(now) => {
+                self.config = now;
+                self.damaged = false;
+            }
+            config::Read::Missing => {}
+            config::Read::Unreadable(_) => self.damaged = true,
+        }
         edit(&mut self.config);
         if self.damaged {
             let copy = keep_damaged_copy(&self.path).map_err(|error| error.to_string())?;
@@ -349,5 +359,99 @@ mod tests {
         assert_eq!(config_folder(Some("".into())), system);
         let logs = estel_io::config::system_log_folder();
         assert_eq!(log_folder(None), logs);
+    }
+
+    /// What each writer of the file changes, and how to see it on disk.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Part {
+        Place,
+        LauncherView,
+        Splash,
+        LastFolder,
+        Settings,
+        Commands,
+    }
+
+    const PARTS: [Part; 6] = [
+        Part::Place,
+        Part::LauncherView,
+        Part::Splash,
+        Part::LastFolder,
+        Part::Settings,
+        Part::Commands,
+    ];
+
+    fn change_part(file: &mut ConfigFile, part: Part) {
+        match part {
+            Part::Place => file.save(&WindowPlace::new(5.0, 6.0, 1200.0, 800.0, false)),
+            Part::LauncherView => file.set_launcher_tiles(true),
+            Part::Splash => file.note_launch(Some(4)),
+            Part::LastFolder => file.set_last_parent_folder(std::path::Path::new("books")),
+            Part::Settings => {
+                let mut map = SettingsMap::default();
+                map.insert(Key::FontSize, Value::Number(21.0));
+                file.save_settings(&map).unwrap();
+            }
+            Part::Commands => file.remember_commands(vec!["zen".into()]),
+        }
+    }
+
+    fn holds(config: &GlobalConfig, part: Part) -> bool {
+        match part {
+            Part::Place => config.window.as_ref().is_some_and(|w| w.width == 1200.0),
+            Part::LauncherView => config.launcher_view_mode.as_deref() == Some("tiles"),
+            Part::Splash => config.last_splash_index == Some(4),
+            Part::LastFolder => config.last_parent_folder.is_some(),
+            Part::Settings => config
+                .settings
+                .as_ref()
+                .is_some_and(|s| s.get(Key::FontSize) == Some(&Value::Number(21.0))),
+            Part::Commands => config.recent_commands.is_some(),
+        }
+    }
+
+    /// Two windows hold the file each; whatever each changes, in either
+    /// order, both changes are on disk, from a readable, missing or damaged
+    /// file, and a damaged file is copied once.
+    #[test]
+    fn two_windows_writing_the_config_keep_each_other_s_changes() {
+        for start in [Some("sky: blue\n"), None, Some("settings: [\n")] {
+            for first in PARTS {
+                for second in PARTS {
+                    let folder = tempfile::tempdir().unwrap();
+                    let path = folder.path().join(config::FILE_NAME);
+                    if let Some(text) = start {
+                        std::fs::write(&path, text).unwrap();
+                    }
+                    let mut one = ConfigFile::read(path.clone());
+                    let mut two = ConfigFile::read(path.clone());
+                    change_part(&mut one, first);
+                    change_part(&mut two, second);
+                    let Read::Readable(read) = GlobalConfig::read(&path) else {
+                        panic!("{start:?} {first:?} {second:?}: the file reads");
+                    };
+                    let case = format!("{start:?} {first:?} then {second:?}");
+                    assert!(holds(&read, first), "{case}: the first change");
+                    assert!(holds(&read, second), "{case}: the second change");
+                    for other in PARTS {
+                        if other != first && other != second {
+                            assert!(!holds(&read, other), "{case}: {other:?} untouched");
+                        }
+                    }
+                    if start == Some("sky: blue\n") {
+                        assert_eq!(read.extra["sky"], "blue", "{case}");
+                    }
+                    let copies = std::fs::read_dir(folder.path())
+                        .unwrap()
+                        .filter(|e| {
+                            let name = e.as_ref().unwrap().file_name();
+                            name.to_string_lossy().starts_with("config.damaged")
+                        })
+                        .count();
+                    let damaged = start == Some("settings: [\n");
+                    assert_eq!(copies, usize::from(damaged), "{case}: copies");
+                }
+            }
+        }
     }
 }

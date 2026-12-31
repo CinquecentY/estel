@@ -15,7 +15,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use estel_assets::icons::{self, Weight};
-use estel_io::recent::{self, Closed, RecentProject, Snippet};
+use estel_io::recent::{self, Changed, Closed, RecentProject, Snippet};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Action, AnyElement, App, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement,
@@ -565,12 +565,27 @@ impl MainWindow {
         ) else {
             return;
         };
-        let list = std::mem::take(&mut self.recents.list);
-        self.recents.list = recent::touched(list, &folder, &title, Some(words), recent::now());
         self.recents.current = None;
         self.recents.card = None;
-        if let Err(error) = recent::write(&file, &self.recents.list) {
-            eprintln!("estel: {error}");
+        let touch = |list| {
+            Some(recent::touched(
+                list,
+                &folder,
+                &title,
+                Some(words),
+                recent::now(),
+            ))
+        };
+        match recent::change(&file, touch) {
+            Ok(Changed::Written(list) | Changed::Kept(list)) => self.recents.list = list,
+            Ok(Changed::Missing) => self.recents.list = Vec::new(),
+            Ok(Changed::Unreadable) => {
+                eprintln!(
+                    "estel: {} cannot be read and is left as it is",
+                    file.display()
+                );
+            }
+            Err(error) => eprintln!("estel: {error}"),
         }
     }
 

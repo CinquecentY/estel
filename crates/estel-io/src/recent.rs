@@ -151,6 +151,45 @@ fn list_text<T: Serialize>(list: &[T]) -> serde_json::Result<String> {
     serde_json::to_string_pretty(list)
 }
 
+/// What a change of the list did.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Changed {
+    /// The list as written.
+    Written(Vec<RecentProject>),
+    /// Nothing to change; the list as it is.
+    Kept(Vec<RecentProject>),
+    /// There is no list and nothing to add; nothing was written.
+    Missing,
+    /// The list cannot be read; nothing was written.
+    Unreadable,
+}
+
+/// The one way the list is written: `edit` gets the list as the file holds
+/// it now (empty when there is none), so what another window wrote stays,
+/// and gives the list to write, or none when nothing changes. A list that
+/// cannot be read is never written over.
+pub fn change(
+    path: &Path,
+    edit: impl FnOnce(Vec<RecentProject>) -> Option<Vec<RecentProject>>,
+) -> Result<Changed, FileError> {
+    let (list, missing) = match std::fs::read(path) {
+        Ok(bytes) => match serde_json::from_slice::<Vec<RecentProject>>(&bytes) {
+            Ok(list) => (list, false),
+            Err(_) => return Ok(Changed::Unreadable),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (Vec::new(), true),
+        Err(_) => return Ok(Changed::Unreadable),
+    };
+    let kept = (!missing).then(|| list.clone());
+    match edit(list) {
+        Some(list) => {
+            write(path, &list)?;
+            Ok(Changed::Written(list))
+        }
+        None => Ok(kept.map_or(Changed::Missing, Changed::Kept)),
+    }
+}
+
 /// Changes the entry of the project in `folder`, if the list in `path` still
 /// holds one, to `words` and `time` and the backdrop as `snippet` says, and
 /// writes the list. A list that is missing, cannot be read or no longer
@@ -162,30 +201,26 @@ pub fn closed(
     time: String,
     snippet: Snippet,
 ) -> Result<Closed, FileError> {
-    let mut list = match std::fs::read(path) {
-        Ok(bytes) => match serde_json::from_slice::<Vec<RecentProject>>(&bytes) {
-            Ok(list) => list,
-            Err(_) => return Ok(Closed::Unreadable),
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Closed::Missing),
-        Err(_) => return Ok(Closed::Unreadable),
-    };
     let target = resolved(folder);
-    let Some(entry) = list
-        .iter_mut()
-        .find(|entry| resolved(&entry.path) == target)
-    else {
-        return Ok(Closed::NotListed);
-    };
-    entry.word_count = words;
-    entry.time = time;
-    match snippet {
-        Snippet::Set(backdrop) => entry.backdrop = Some(backdrop.fitted()),
-        Snippet::Keep => {}
-        Snippet::Clear => entry.backdrop = None,
-    }
-    write(path, &list)?;
-    Ok(Closed::Written(list))
+    let changed = change(path, |mut list| {
+        let entry = list
+            .iter_mut()
+            .find(|entry| resolved(&entry.path) == target)?;
+        entry.word_count = words;
+        entry.time = time;
+        match snippet {
+            Snippet::Set(backdrop) => entry.backdrop = Some(backdrop.fitted()),
+            Snippet::Keep => {}
+            Snippet::Clear => entry.backdrop = None,
+        }
+        Some(list)
+    })?;
+    Ok(match changed {
+        Changed::Written(list) => Closed::Written(list),
+        Changed::Kept(_) => Closed::NotListed,
+        Changed::Missing => Closed::Missing,
+        Changed::Unreadable => Closed::Unreadable,
+    })
 }
 
 fn backdrop_or_none<'de, D: Deserializer<'de>>(value: D) -> Result<Option<Backdrop>, D::Error> {
