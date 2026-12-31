@@ -35,6 +35,7 @@ pub const NEW_PROJECT_MORE: &str = "New Project…";
 
 /// The launcher: its wordmark, its actions and the list of projects.
 pub const WORDMARK: &str = "estel";
+pub const TAGLINE: &str = "Native local fiction studio";
 pub const GET_STARTED: &str = "Get started";
 pub const NEW_PROJECT: &str = "New Project";
 pub const OPEN_PROJECT: &str = "Open Project Folder";
@@ -374,6 +375,7 @@ const ALL: &[&str] = &[
     CHOOSE_ANOTHER,
     NEW_PROJECT_MORE,
     WORDMARK,
+    TAGLINE,
     GET_STARTED,
     NEW_PROJECT,
     OPEN_PROJECT,

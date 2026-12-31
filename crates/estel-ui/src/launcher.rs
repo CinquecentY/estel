@@ -7,6 +7,7 @@ mod covers;
 pub mod entry;
 pub mod keys;
 mod recents;
+pub mod splash;
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -68,6 +69,7 @@ pub const SWITCH_ICON: f32 = 14.0;
 
 /// What a row does when pressed.
 pub use crate::kit::dialog::Press;
+use splash::Splash;
 
 /// The projects opened lately, the file they are kept in, when the window
 /// keeps one, and how the launcher shows them now.
@@ -102,8 +104,25 @@ pub struct Seen {
 
 impl Recents {
     /// The list kept beside `config`, shown as `config` says; none when
-    /// the window keeps no config.
-    pub fn read(config: Option<&ConfigFile>) -> Self {
+    /// the window keeps no config. The first window of a program start
+    /// also picks the splash line and notes it in `config`.
+    pub fn read(mut config: Option<&mut ConfigFile>, cx: &mut App) -> Self {
+        if !cx.has_global::<Splash>() {
+            let splash = match config.as_deref_mut() {
+                Some(config) => {
+                    let (done, last) = config.launch();
+                    let splash = splash::decide(done, last, seed());
+                    config.note_launch(match splash {
+                        Splash::Line(at) => Some(at),
+                        Splash::Tagline => None,
+                    });
+                    splash
+                }
+                None => Splash::Tagline,
+            };
+            cx.set_global(splash);
+        }
+        let config = config.as_deref();
         let file = config.map(ConfigFile::recent_file);
         let tiles = config.is_some_and(ConfigFile::launcher_tiles);
         let list = file.as_deref().map(recent::read).unwrap_or_default();
@@ -119,6 +138,13 @@ impl Recents {
             seen: Seen::default(),
         }
     }
+}
+
+/// A number that differs from one program start to the next.
+fn seed() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.subsec_nanos().into())
 }
 
 /// The keyboard stops of the launcher: its four actions, the two buttons
@@ -267,7 +293,7 @@ pub fn row(
 }
 
 /// The mark and "estel" in the display face.
-fn wordmark(theme: &Theme) -> AnyElement {
+fn wordmark(theme: &Theme, line: AnyElement) -> AnyElement {
     div()
         .flex()
         .items_center()
@@ -276,15 +302,22 @@ fn wordmark(theme: &Theme) -> AnyElement {
         .child(div().size(px(MARK)).child(crate::mark::mark(MARK, theme)))
         .child(
             div()
-                .id("launcher-wordmark")
-                .role(Role::Heading)
-                .aria_label(shown::WORDMARK)
-                .font_family(crate::prose::typography::opening::DISPLAY_FONT)
-                .text_size(px(WORDMARK))
-                .line_height(px(WORDMARK))
-                .text_color(theme.color(Token::TextPrimary).rgba())
-                .child(shown::WORDMARK)
-                .test_support(),
+                .flex()
+                .flex_col()
+                .gap(px(splash::SPLASH_GAP))
+                .child(
+                    div()
+                        .id("launcher-wordmark")
+                        .role(Role::Heading)
+                        .aria_label(shown::WORDMARK)
+                        .font_family(crate::prose::typography::opening::DISPLAY_FONT)
+                        .text_size(px(WORDMARK))
+                        .line_height(px(WORDMARK))
+                        .text_color(theme.color(Token::TextPrimary).rgba())
+                        .child(shown::WORDMARK)
+                        .test_support(),
+                )
+                .child(line),
         )
         .into_any_element()
 }
@@ -374,7 +407,16 @@ impl MainWindow {
             .flex()
             .flex_col()
             .gap(px(BLOCK_GAP))
-            .child(wordmark(&theme))
+            .child(wordmark(
+                &theme,
+                splash::element(
+                    cx.try_global::<Splash>()
+                        .copied()
+                        .unwrap_or(Splash::Tagline),
+                    platform,
+                    &theme,
+                ),
+            ))
             .child(started);
         if !self.recents.list.is_empty() {
             let switch = self.view_switch(&theme, window, cx);

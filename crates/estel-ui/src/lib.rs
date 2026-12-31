@@ -703,7 +703,7 @@ fn open_window_of(
     switches: Switches,
     session: WorkspaceSession,
     notice: Option<Notice>,
-    config: Option<ConfigFile>,
+    mut config: Option<ConfigFile>,
     documents: Option<PathBuf>,
 ) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<MainWindow>)>> {
     let mut settings = window_settings::WindowSettings::new(
@@ -758,7 +758,7 @@ fn open_window_of(
                     edge_grab: None,
                     edge_dragged: false,
                     edge_click: None,
-                    recents: launcher::Recents::read(config.as_ref()),
+                    recents: launcher::Recents::read(config.as_mut(), cx),
                     launcher: launcher::LauncherFocus::new(cx),
                     documents,
                     new_project: None,

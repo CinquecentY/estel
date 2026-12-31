@@ -14,6 +14,9 @@ mod support;
 
 mod close;
 mod close_kill;
+mod splash_launch;
+mod splash_pick;
+mod splash_runs;
 
 pub use support::{Win, draw, press, with};
 

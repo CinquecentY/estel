@@ -86,6 +86,29 @@ impl ConfigFile {
         }
     }
 
+    /// Whether the launcher was shown before, and the place in the pool of
+    /// the splash line it showed last.
+    pub fn launch(&self) -> (Option<bool>, Option<i64>) {
+        (
+            self.config.first_launch_completed,
+            self.config.last_splash_index,
+        )
+    }
+
+    /// Notes that the launcher was shown, with `line` when it showed a line
+    /// of the pool. A failure is named on standard error only.
+    pub(crate) fn note_launch(&mut self, line: Option<usize>) {
+        let result = self.change(|config| {
+            config.first_launch_completed = Some(true);
+            if let Some(line) = line {
+                config.last_splash_index = i64::try_from(line).ok();
+            }
+        });
+        if let Err(error) = result {
+            eprintln!("estel: {error}");
+        }
+    }
+
     /// The list of projects opened lately lives beside this file.
     pub(crate) fn recent_file(&self) -> PathBuf {
         self.path.with_file_name(estel_io::recent::FILE_NAME)
