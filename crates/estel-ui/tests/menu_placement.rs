@@ -45,36 +45,67 @@ fn meet(a: Rect, b: Rect) -> bool {
     a.0 < b.0 + b.2 && b.0 < a.0 + a.2 && a.1 < b.1 + b.3 && b.1 < a.1 + a.3
 }
 
+/// Every menu opened from a button, with its button's size, how it
+/// anchors and the menu's size: heights at least those of the longest
+/// menu each can show (rows of 28, separators of 9, 10 of frame).
+const MENUS: [(&str, (f32, f32), Shape, (f32, f32)); 7] = [
+    ("block menu", (24.0, 24.0), Shape::Line, (248.0, 206.0)),
+    ("··· menu", (24.0, 24.0), Shape::Button, (300.0, 220.0)),
+    (
+        "Estel menu",
+        (70.0, 28.0),
+        Shape::ToBarBottom,
+        (272.0, 260.0),
+    ),
+    (
+        "story menu",
+        (120.0, 28.0),
+        Shape::ToBarBottom,
+        (272.0, 200.0),
+    ),
+    (
+        "style dropdown",
+        (104.0, 22.0),
+        Shape::Button,
+        (180.0, 200.0),
+    ),
+    ("entry menu", (96.0, 144.0), Shape::Ringed, (220.0, 220.0)),
+    ("header +", (20.0, 20.0), Shape::Button, (200.0, 100.0)),
+];
+
+/// In the smallest window the program allows, every menu fits whole on
+/// one side of its button wherever the button stands.
+#[test]
+fn in_the_smallest_window_every_menu_fits_whole_beside_its_button() {
+    let window = (1024.0, 680.0);
+    let mut faults = Vec::new();
+    for (name, (w, h), shape, size) in MENUS {
+        let lowest = match shape {
+            Shape::ToBarBottom => 4.0,
+            _ => window.1 - h,
+        };
+        let mut y = 0.0;
+        while y <= lowest {
+            let button = (400.0, y, w, h);
+            let area = anchor(button, shape);
+            let placed = place_menu(area, size, window);
+            let menu = (placed.x, placed.y, size.0, size.1);
+            let inside = placed.y >= 0.0 && placed.y + size.1 <= window.1;
+            if meet(menu, button) || !inside {
+                faults.push(format!("{name}: button at {y}: menu {menu:?}"));
+                break;
+            }
+            y += 1.0;
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
 #[test]
 fn a_menu_from_a_button_never_covers_the_button_at_any_edge_of_the_window() {
-    // (menu, its button's size, how it anchors, the menu's size)
-    let menus = [
-        ("block menu", (24.0, 24.0), Shape::Line, (248.0, 206.0)),
-        ("··· menu", (24.0, 24.0), Shape::Button, (300.0, 130.0)),
-        (
-            "Estel menu",
-            (70.0, 28.0),
-            Shape::ToBarBottom,
-            (272.0, 158.0),
-        ),
-        (
-            "story menu",
-            (120.0, 28.0),
-            Shape::ToBarBottom,
-            (272.0, 120.0),
-        ),
-        (
-            "style dropdown",
-            (104.0, 22.0),
-            Shape::Button,
-            (180.0, 170.0),
-        ),
-        ("entry menu", (160.0, 200.0), Shape::Ringed, (220.0, 190.0)),
-        ("header +", (20.0, 20.0), Shape::Button, (200.0, 100.0)),
-    ];
     let wide = (1440.0, 900.0);
     let mut faults = Vec::new();
-    for (name, (w, h), shape, size) in menus {
+    for (name, (w, h), shape, size) in MENUS {
         // (where, the button's place, the window)
         let mut places = vec![
             ("top left", (0.0, 4.0), wide),
