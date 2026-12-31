@@ -3,14 +3,18 @@
 //! folder, take it off the list.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use estel_io::{cover, recent};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Global, PathPromptOptions, RenderImage, Task, WeakEntity, Window};
+use gpui_kit::{
+    App, Context, Global, PathPromptOptions, RenderImage, Task, WeakEntity, Window, px,
+};
 
-use super::recents::{TILE_HEIGHT, TILE_WIDTH};
+use super::keys::TILES_PER_LINE;
+use super::recents::{TILE_GAP, TILE_HEIGHT, TILE_WIDTH};
 use crate::MainWindow;
 use crate::kit::menu::{Area, MenuEntry, MenuItem, MenuSpec, after_close};
 use crate::project_switch::Asker;
@@ -62,9 +66,17 @@ impl Covers {
         }
     }
 
-    /// Whether the covers of every entry are decoded or being decoded.
+    /// Whether the covers near the view are decoded or being decoded.
     pub fn settled(&self) -> bool {
         self.loading.is_none()
+    }
+
+    /// Lets every cover go, and the batch being decoded: a window that
+    /// shows a project draws none.
+    pub fn let_go(&mut self) {
+        if !self.images.is_empty() || self.loading.is_some() {
+            *self = Self::default();
+        }
     }
 }
 
@@ -113,6 +125,19 @@ pub(crate) fn hands(cx: &App) -> Hands {
     cx.try_global::<Hands>().copied().unwrap_or(NO_HANDS)
 }
 
+/// How many lines of tiles above and below the view keep their covers.
+pub const NEAR_LINES: usize = 2;
+
+/// The entries of a list of `count` tiles whose covers are wanted: the
+/// lines in a view `view` high, scrolled `scrolled` down a list whose lines
+/// stand `pitch` apart, and the near lines round them.
+pub fn wanted(scrolled: f32, view: f32, pitch: f32, count: usize) -> Range<usize> {
+    let line = |down: f32| (down / pitch.max(1.0)).max(0.0) as usize;
+    let first = line(scrolled).saturating_sub(NEAR_LINES);
+    let last = line(scrolled + view) + NEAR_LINES;
+    (first * TILES_PER_LINE).min(count)..((last + 1) * TILES_PER_LINE).min(count)
+}
+
 /// The size, in device pixels, a tile's cover is decoded at.
 pub fn decoded_size(scale: f32) -> (u32, u32) {
     (
@@ -122,10 +147,11 @@ pub fn decoded_size(scale: f32) -> (u32, u32) {
 }
 
 impl MainWindow {
-    /// Starts decoding the covers not yet read, when the list shows tiles.
+    /// When the list shows tiles, lets the covers far from its view go and
+    /// starts decoding those near it not yet read.
     pub(super) fn want_covers(&mut self, window: &Window, cx: &mut Context<Self>) {
         let covers = &mut self.recents.covers;
-        if !self.recents.tiles || covers.loading.is_some() {
+        if !self.recents.tiles {
             return;
         }
         let scale = window.scale_factor();
@@ -133,9 +159,34 @@ impl MainWindow {
             covers.scale = scale;
             covers.images.clear();
         }
-        let missing: Vec<PathBuf> = self
-            .recents
-            .list
+        // Before the list is first laid out, the window's height stands in
+        // for its view and the cover's for a line.
+        let scroll = &self.recents.scroll;
+        let (view, pitch) = match scroll.bounds_for_item(0) {
+            Some(line) if scroll.bounds().size.height > px(0.0) => {
+                (scroll.bounds().size.height, line.size.height + px(TILE_GAP))
+            }
+            _ => (window.viewport_size().height, px(TILE_HEIGHT + TILE_GAP)),
+        };
+        let entries = &self.recents.list[wanted(
+            f32::from(-scroll.offset().y),
+            f32::from(view),
+            f32::from(pitch),
+            self.recents.list.len(),
+        )];
+        // Covers far from the view are let go, and with them their place in
+        // the toolkit's atlas.
+        let near: HashSet<&Path> = entries.iter().map(|entry| entry.path.as_path()).collect();
+        covers
+            .images
+            .retain(|folder, _| near.contains(folder.as_path()));
+        covers
+            .asked
+            .retain(|folder| near.contains(folder.as_path()));
+        if covers.loading.is_some() {
+            return;
+        }
+        let missing: Vec<PathBuf> = entries
             .iter()
             .map(|entry| entry.path.clone())
             .filter(|path| !covers.images.contains_key(path))
@@ -439,6 +490,37 @@ fn cover_failure(error: &cover::CoverError) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_lines_in_and_near_the_view_want_their_covers() {
+        let near = NEAR_LINES * TILES_PER_LINE;
+        // scrolled, view, pitch, count: the entries wanted.
+        let table: [(f32, f32, f32, usize, Range<usize>); 8] = [
+            (0.0, 600.0, 200.0, 200, 0..(3 + 1) * TILES_PER_LINE + near),
+            (199.0, 600.0, 200.0, 200, 0..(3 + 1) * TILES_PER_LINE + near),
+            (
+                1_000.0,
+                600.0,
+                200.0,
+                200,
+                5 * TILES_PER_LINE - near..(8 + 1) * TILES_PER_LINE + near,
+            ),
+            (7_400.0, 600.0, 200.0, 200, 37 * TILES_PER_LINE - near..200),
+            (0.0, 600.0, 200.0, 3, 0..3),
+            (0.0, 600.0, 200.0, 0, 0..0),
+            // Scrolled past the end, as a list that just shrank can be.
+            (90_000.0, 600.0, 200.0, 12, 12..12),
+            // Before the list is laid out its lines are taken as one apart.
+            (0.0, 10.0, 0.0, 200, 0..(10 + 1) * TILES_PER_LINE + near),
+        ];
+        for (scrolled, view, pitch, count, entries) in table {
+            assert_eq!(
+                wanted(scrolled, view, pitch, count),
+                entries,
+                "scrolled {scrolled}, view {view}, pitch {pitch}, count {count}"
+            );
+        }
+    }
 
     #[test]
     fn a_cover_forgotten_while_its_batch_decodes_is_read_again() {

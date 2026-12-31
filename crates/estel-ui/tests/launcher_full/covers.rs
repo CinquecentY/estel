@@ -139,10 +139,103 @@ async fn two_hundred_entries_with_covers_draw_and_decode_in_time(cx: &mut TestAp
         frames.push(began.elapsed());
     }
     frames.sort();
-    assert!(shows(cx, &win, ("launcher-cover", 199usize)));
+    assert!(shows(cx, &win, ("launcher-cover", 0usize)));
     println!(
-        "200 entries, 200 covers: window open, list read, every cover decoded \
-         and drawn {opened:?}; a frame after: median {:?}, slowest {:?}",
+        "200 entries, 200 covers: window open, list read, the covers in view \
+         decoded and drawn {opened:?}; a frame after: median {:?}, slowest {:?}",
         frames[10], frames[19]
+    );
+}
+
+/// The entries whose covers the launcher holds now, in list order.
+fn held(cx: &mut TestAppContext, win: &Win, folders: &[PathBuf]) -> Vec<usize> {
+    win.view.read_with(cx, |main, _| {
+        let covers = &main.launcher_recents().covers;
+        (0..folders.len())
+            .filter(|&at| covers.image(&folders[at]).is_some())
+            .collect()
+    })
+}
+
+/// The entries drawn inside the list's visible part.
+fn in_view(cx: &mut TestAppContext, win: &Win, count: usize) -> Vec<usize> {
+    let list = bounds(cx, win, "launcher-recents");
+    (0..count)
+        .filter(|&at| {
+            let tile = bounds(cx, win, entry(at));
+            tile.bottom() > list.top() && tile.top() < list.bottom()
+        })
+        .collect()
+}
+
+#[gpui_kit::test]
+async fn only_the_covers_in_and_near_the_view_are_held(cx: &mut TestAppContext) {
+    let places = Places::new().showing(View::Tiles);
+    let pictures = tempfile::tempdir().unwrap();
+    let source = pictures.path().join("cover.png");
+    picture(&source, 40, 60);
+    let folders: Vec<PathBuf> = (0..200)
+        .map(|at| {
+            let folder = places.project(&format!("P{at:03}"), &format!("Project {at}"));
+            estel_io::cover::set(&folder, &source).unwrap();
+            folder
+        })
+        .collect();
+    let entries: Vec<(&Path, &str, Option<u64>)> = folders
+        .iter()
+        .map(|folder| (folder.as_path(), "Story", Some(1_000)))
+        .collect();
+    places.list(&entries);
+    let win = launcher(cx, &places).await;
+    VisualTestContext::from_window(win.handle, cx)
+        .simulate_resize(gpui_kit::size(gpui_kit::px(1024.0), gpui_kit::px(680.0)));
+    settle(cx, &win);
+    settle(cx, &win);
+    focus_entry(cx, &win, 0);
+    for (keys, first, last) in [("", 0, 199), ("end", 199, 0), ("home", 0, 199)] {
+        if !keys.is_empty() {
+            press(cx, &win, keys);
+        }
+        settle(cx, &win);
+        settle(cx, &win);
+        let (held, seen) = (held(cx, &win, &folders), in_view(cx, &win, 200));
+        assert!(!seen.is_empty(), "{keys}: some tiles are in view");
+        for at in &seen {
+            assert!(held.contains(at), "{keys}: {at} is in view: {held:?}");
+            assert!(shows(cx, &win, ("launcher-cover", *at)), "{keys}: {at}");
+        }
+        assert!(held.contains(&first), "{keys}: {first} is held");
+        assert!(!held.contains(&last), "{keys}: {last} is let go: {held:?}");
+        assert!(
+            held.len() < 200 / 2,
+            "{keys}: {} of 200 covers held",
+            held.len()
+        );
+        assert_eq!(
+            held.last().map(|end| end + 1 - held[0]),
+            Some(held.len()),
+            "{keys}: the held covers are one run: {held:?}"
+        );
+    }
+}
+
+#[gpui_kit::test]
+async fn a_project_opened_from_the_launcher_lets_its_covers_go(cx: &mut TestAppContext) {
+    let places = Places::new().showing(View::Tiles);
+    let pictures = tempfile::tempdir().unwrap();
+    let source = pictures.path().join("cover.png");
+    picture(&source, 40, 60);
+    let a = places.project("A", "Alpha");
+    estel_io::cover::set(&a, &source).unwrap();
+    places.list(&[(&a, "Alpha", None)]);
+    let win = launcher(cx, &places).await;
+    settle(cx, &win);
+    assert!(shows(cx, &win, ("launcher-cover", 0usize)));
+    click(cx, &win, entry(0));
+    settle(cx, &win);
+    assert!(!shows(cx, &win, "launcher-column"), "Alpha opened");
+    assert_eq!(
+        held(cx, &win, std::slice::from_ref(&a)),
+        Vec::<usize>::new()
     );
 }

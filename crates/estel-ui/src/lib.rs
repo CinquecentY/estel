@@ -593,6 +593,7 @@ impl Render for MainWindow {
             .bg(background);
         let mut chrome = vec![self.title_bar.clone().into_any_element()];
         if has_project {
+            self.recents.covers.let_go();
             let layout = self.layout.clone();
             let mut panes = Vec::new();
             if self.has_no_scene(cx) {

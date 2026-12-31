@@ -660,6 +660,9 @@ impl MainWindow {
                         to
                     };
                     self.recents.scroll.scroll_to_item(child);
+                    // The scroll lands as the frame is laid out; the next
+                    // one asks for the covers it brought into view.
+                    cx.on_next_frame(window, |_, _, cx| cx.notify());
                 }
                 // Arrows light the ring; Home and End leave it as it is.
                 if matches!(
