@@ -408,7 +408,7 @@ async fn a_close_that_cannot_save_keeps_the_lock_until_the_window_really_closes(
         view.read_with(cx, |main, _| {
             main.save_prompt
                 .as_ref()
-                .map(|prompt| (prompt.failed, prompt.then.clone()))
+                .map(|prompt| (prompt.failed, prompt.then))
         })
     };
     let asked = prompt(cx);

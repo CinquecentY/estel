@@ -157,3 +157,17 @@ pub fn first_text(cx: &mut TestAppContext, win: &Win) -> String {
         session.body_now(doc).unwrap()
     })
 }
+
+/// Close Project, as its command runs it.
+pub fn close_project(cx: &mut TestAppContext, win: &Win) {
+    let command = estel_ui::commands::COMMANDS
+        .iter()
+        .find(|command| command.id == "close-project")
+        .expect("Close Project is a command");
+    let estel_ui::commands::Run::Window(run) = command.run else {
+        unreachable!("Close Project is a step of the window")
+    };
+    with(cx, win, |window, cx| {
+        win.view.update(cx, |main, cx| run(main, window, cx))
+    });
+}

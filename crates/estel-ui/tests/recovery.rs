@@ -273,9 +273,8 @@ async fn saving_is_said_only_once_a_write_has_run_for_a_second(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
-async fn opening_another_project_with_a_scene_unsaved_asks_first(cx: &mut TestAppContext) {
+async fn closing_the_project_with_a_scene_unsaved_asks_first(cx: &mut TestAppContext) {
     let dir = project(&[ONE]);
-    let other = project(&[TWO]);
     let (session, _) = WorkspaceSession::open_project(dir.path()).unwrap();
     let win = open(cx, session, ThemeName::SlateDark).await;
     with(cx, &win, |window, cx| window.input("Kept ", cx));
@@ -283,19 +282,10 @@ async fn opening_another_project_with_a_scene_unsaved_asks_first(cx: &mut TestAp
     let Some(_refusing) = refuse_writes(&scene) else {
         return;
     };
-    let other_path = other.path().to_path_buf();
-    with(cx, &win, |window, cx| {
-        win.view.update(cx, |main, cx| {
-            main.open_chosen(other_path.clone(), window, cx)
-        });
-    });
+    support::close_project(cx, &win);
     let heading = label(cx, &win, "dialog-title");
     assert_eq!(heading.as_deref(), Some("Estel couldn’t save 1 file."));
-    assert!(
-        !other.path().join(".story/.lock").exists(),
-        "nothing opened"
-    );
-    // Cancel: nothing opens.
+    // Cancel: the project stays.
     press(cx, &win, "escape");
     let folder = |cx: &mut TestAppContext| {
         win.view.read_with(cx, |main, cx| {
@@ -304,15 +294,10 @@ async fn opening_another_project_with_a_scene_unsaved_asks_first(cx: &mut TestAp
     };
     assert_eq!(folder(cx).as_deref(), Some(dir.path()));
     assert!(shows(cx, &win, "status-save-failed"));
-    // Close Anyway: the other project opens; the text stays in the journal.
-    let other_path = other.path().to_path_buf();
-    with(cx, &win, |window, cx| {
-        win.view.update(cx, |main, cx| {
-            main.open_chosen(other_path.clone(), window, cx)
-        });
-    });
+    // Close Anyway: the project closes; the text stays in the journal.
+    support::close_project(cx, &win);
     click(cx, &win, "dialog-middle");
-    assert_eq!(folder(cx).as_deref(), Some(other.path()));
+    assert_eq!(folder(cx), None);
     assert!(!dir.path().join(".story/.lock").exists());
     let (again, _) = WorkspaceSession::open_project(dir.path()).unwrap();
     assert!(

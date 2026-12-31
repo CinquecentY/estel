@@ -300,6 +300,20 @@ async fn zen_mode_ends_with_its_project(cx: &mut TestAppContext) {
     focus_page(cx, &win);
     press(cx, &win, "ctrl-k z");
     assert!(in_zen(cx, &win));
+    // Close Project, as its command runs it; the Launcher opens the next.
+    let command = estel_ui::commands::COMMANDS
+        .iter()
+        .find(|command| command.id == "close-project")
+        .unwrap();
+    let estel_ui::commands::Run::Window(run) = command.run else {
+        unreachable!("Close Project is a step of the window")
+    };
+    cx.update_window(win.handle, |_, window, cx| {
+        win.view.update(cx, |main, cx| run(main, window, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(!in_zen(cx, &win), "Zen Mode ends with its project");
     press(cx, &win, "ctrl-o");
     let chosen = other.path().to_path_buf();
     cx.simulate_path_prompt_response(move |_| Some(vec![chosen]));

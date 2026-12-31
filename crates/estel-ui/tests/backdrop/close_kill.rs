@@ -21,14 +21,15 @@ use estel_io::recent;
 use estel_workspace::MIRROR_EVERY;
 use gpui_kit::TestAppContext;
 
+use crate::Settings;
 use crate::close::{close, opened, type_text};
-use crate::{Settings, with};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Way {
     Close,
     Quit,
-    Switch,
+    /// Close Project: the window shows the Launcher after.
+    CloseProject,
 }
 
 /// What reaches the disk, in the order a close must keep.
@@ -243,13 +244,6 @@ async fn once(cx: &mut TestAppContext, way: Way) -> bool {
     let settings = Settings::new();
     let win = opened(cx, &project, &settings).await;
     let root = project.path();
-    let other = tempfile::tempdir().unwrap();
-    estel_io::project::write_plain_project(
-        other.path(),
-        "Other",
-        &[("o.md", "---\nid: o1\ntitle: Over\n---\n\nOver.\n")],
-    )
-    .unwrap();
     let paths = Paths::new(root, &settings);
     // The typed word reaches the journal first.
     type_text(cx, &win, "Fresh ");
@@ -264,29 +258,21 @@ async fn once(cx: &mut TestAppContext, way: Way) -> bool {
     match way {
         Way::Close => assert!(close(cx, &win)),
         Way::Quit => cx.quit(),
-        Way::Switch => {
-            let folder = other.path().to_path_buf();
-            with(cx, &win, |window, cx| {
-                win.view
-                    .update(cx, |main, cx| main.open_chosen(folder, window, cx));
-            });
+        Way::CloseProject => {
+            crate::support::click(cx, &win, "title-story-menu");
+            crate::support::click(cx, &win, ("menu-row", 2usize));
         }
     }
     let seen = watch.end();
 
     // The order.
-    let wanted = match way {
-        Way::Close | Way::Quit => {
-            vec![
-                Step::Scene,
-                Step::Workspace,
-                Step::Config,
-                Step::List,
-                Step::Lock,
-            ]
-        }
-        Way::Switch => vec![Step::Scene, Step::Workspace, Step::List, Step::Lock],
-    };
+    let wanted = vec![
+        Step::Scene,
+        Step::Workspace,
+        Step::Config,
+        Step::List,
+        Step::Lock,
+    ];
     let order = order(&seen, &wanted);
     let writes: Vec<Step> = order
         .iter()
@@ -326,10 +312,7 @@ async fn once(cx: &mut TestAppContext, way: Way) -> bool {
             scene_new || journal_kept,
             "{way:?} after {steps:?}: the word is lost"
         );
-        let before_list = match way {
-            Way::Switch => true,
-            _ => steps.contains(&Step::Config),
-        };
+        let before_list = steps.contains(&Step::Config);
         if look.leftover.is_some() && before_list && !steps.contains(&Step::List) {
             inside_the_list += 1;
         }
@@ -348,6 +331,6 @@ async fn quitting_keeps_the_order_and_every_look_whole(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
-async fn switching_projects_keeps_the_order_and_every_look_whole(cx: &mut TestAppContext) {
-    run(cx, Way::Switch).await;
+async fn close_project_keeps_the_order_and_every_look_whole(cx: &mut TestAppContext) {
+    run(cx, Way::CloseProject).await;
 }

@@ -660,66 +660,69 @@ async fn inside_a_project_the_same_folder_changes_nothing(cx: &mut TestAppContex
     assert_eq!(project_folder(cx, &win).as_deref(), Some(current.as_path()));
 }
 
-#[gpui_kit::test]
-async fn inside_a_project_another_opens_after_the_current_one_closes_cleanly(
-    cx: &mut TestAppContext,
-) {
-    let places = Places::new();
-    let current = plain_project(places.parent.path(), "Current", "Current");
-    let other = plain_project(places.parent.path(), "Other", "Other");
-    let (session, _) = WorkspaceSession::open_project(&current).unwrap();
-    let win = open_with(cx, session, Some(&places)).await;
-    input(cx, &win, "Typed ");
-    with(cx, &win, |window, cx| {
-        win.view
-            .update(cx, |main, cx| main.open_chosen(other.clone(), window, cx));
-    });
-    assert_eq!(project_folder(cx, &win).as_deref(), Some(other.as_path()));
-    let text = std::fs::read_to_string(current.join("manuscript/Chapter/a.md")).unwrap();
-    assert!(text.contains("Typed Words."), "{text}");
-    assert!(current.join(".story/workspace.json").is_file());
-    assert!(!current.join(".story/.lock").exists());
-    assert!(estel_io::project::open(&current).is_ok());
+/// The window other than `win` that holds a project, once it has drawn.
+fn other_window(cx: &mut TestAppContext, win: &Win) -> Option<Win> {
+    let found = cx
+        .update(|cx| estel_ui::main_windows(cx))
+        .into_iter()
+        .find(|(handle, _)| *handle != win.handle)?;
+    let other = Win {
+        handle: found.0,
+        view: found.1,
+    };
+    draw(cx, &other);
+    Some(other)
 }
 
+/// Another project, whether or not the open one's scenes can be saved,
+/// opens in its own window; the open project stays as it is, its text
+/// unsaved where it was unsaved and its lock held.
 #[gpui_kit::test]
-async fn a_save_that_fails_keeps_the_current_project_and_lets_the_new_one_go(
-    cx: &mut TestAppContext,
-) {
-    let places = Places::new();
-    let current = plain_project(places.parent.path(), "Current", "Current");
-    let other = plain_project(places.parent.path(), "Other", "Other");
-    let (session, _) = WorkspaceSession::open_project(&current).unwrap();
-    let win = open_with(cx, session, Some(&places)).await;
-    input(cx, &win, "Kept ");
-    let scene = current.join("manuscript/Chapter/a.md");
-    let Some(_refusing) = refuse_writes(&scene) else {
-        return;
-    };
-    let other_before = listing(&other);
-    with(cx, &win, |window, cx| {
-        win.view
-            .update(cx, |main, cx| main.open_chosen(other.clone(), window, cx));
-    });
-    assert_eq!(project_folder(cx, &win).as_deref(), Some(current.as_path()));
-    assert_eq!(std::fs::read_to_string(&scene).unwrap(), "Words.\n");
-    let typed = win.view.read_with(cx, |main, cx| {
-        let session = main.session().read(cx);
-        let doc = session.store().ids()[0];
-        session.store().get(doc).unwrap().doc.blocks[0]
-            .text()
-            .to_owned()
-    });
-    assert_eq!(typed, "Kept Words.");
-    // The other project's lock is gone and its files are as they were.
-    assert!(!other.join(".story/.lock").exists());
-    let after = listing(&other);
-    let names = |l: &BTreeMap<String, (Option<Vec<u8>>, std::time::SystemTime)>| {
-        l.iter()
-            .map(|(k, (bytes, _))| (k.clone(), bytes.clone()))
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(names(&after), names(&other_before));
+async fn inside_a_project_another_opens_in_its_own_window(cx: &mut TestAppContext) {
+    for saves in [true, false] {
+        let places = Places::new();
+        let current = plain_project(places.parent.path(), "Current", "Current");
+        let other = plain_project(places.parent.path(), "Other", "Other");
+        let (session, _) = WorkspaceSession::open_project(&current).unwrap();
+        let win = open_with(cx, session, Some(&places)).await;
+        input(cx, &win, "Kept ");
+        let scene = current.join("manuscript/Chapter/a.md");
+        let refusing = if saves {
+            None
+        } else {
+            match refuse_writes(&scene) {
+                Some(refusing) => Some(refusing),
+                None => return,
+            }
+        };
+        let before = std::fs::read(&scene).unwrap();
+        with(cx, &win, |window, cx| {
+            win.view
+                .update(cx, |main, cx| main.open_chosen(other.clone(), window, cx));
+        });
+        cx.run_until_parked();
+        assert_eq!(project_folder(cx, &win).as_deref(), Some(current.as_path()));
+        assert_eq!(first_scene_text(cx, &win), "Kept Words.");
+        assert_eq!(
+            std::fs::read(&scene).unwrap(),
+            before,
+            "saves {saves}: nothing is written"
+        );
+        assert!(win.view.read_with(cx, |main, _| main.save_prompt.is_none()));
+        assert!(
+            current.join(".story/.lock").exists(),
+            "saves {saves}: its lock is held"
+        );
+        let new = other_window(cx, &win).expect("a window of its own");
+        assert_eq!(project_folder(cx, &new).as_deref(), Some(other.as_path()));
+        drop(refusing);
+        for each in [&new, &win] {
+            VisualTestContext::from_window(each.handle, cx).simulate_close();
+            cx.update_window(each.handle, |_, window, _| window.remove_window())
+                .unwrap();
+        }
+        cx.run_until_parked();
+    }
 }
 
 #[gpui_kit::test]
@@ -762,8 +765,11 @@ fn dialog_open(cx: &mut TestAppContext, win: &Win) -> bool {
         .read_with(cx, |main, _| main.new_project_dialog().is_some())
 }
 
+/// New Project in a project window makes the project and opens it in a
+/// window of its own, even while the open project's scenes cannot be
+/// saved; the open project keeps its unsaved text.
 #[gpui_kit::test]
-async fn inside_a_project_a_save_that_fails_makes_no_new_project(cx: &mut TestAppContext) {
+async fn inside_a_project_a_new_project_opens_in_its_own_window(cx: &mut TestAppContext) {
     let places = Places::new().with_last_place();
     let current = plain_project(places.parent.path(), "Current", "Current");
     let (session, _) = WorkspaceSession::open_project(&current).unwrap();
@@ -773,63 +779,18 @@ async fn inside_a_project_a_save_that_fails_makes_no_new_project(cx: &mut TestAp
     let Some(_refusing) = refuse_writes(&scene) else {
         return;
     };
-    // Everything but the journal, which takes the unsaved text.
-    let outside_journal = |root: &Path| {
-        names_and_bytes(root)
-            .into_iter()
-            .filter(|(name, _)| !name.replace('\\', "/").contains(".story/recovery"))
-            .collect::<Vec<_>>()
-    };
-    let before = outside_journal(places.parent.path());
     press(cx, &win, "ctrl-n");
     input(cx, &win, "New One");
     press(cx, &win, "enter");
-    assert_eq!(outside_journal(places.parent.path()), before);
-    assert!(!places.parent.path().join("New One").exists());
-    // The dialog has closed and the prompt asks; Cancel makes nothing and
-    // the project stays open with its text.
+    cx.run_until_parked();
     assert!(!dialog_open(cx, &win));
-    let failed = win
-        .view
-        .read_with(cx, |main, _| main.save_prompt.as_ref().map(|p| p.failed));
-    assert_eq!(failed, Some(1));
-    press(cx, &win, "escape");
     assert!(win.view.read_with(cx, |main, _| main.save_prompt.is_none()));
-    assert_eq!(outside_journal(places.parent.path()), before);
     assert_eq!(project_folder(cx, &win).as_deref(), Some(current.as_path()));
     assert_eq!(first_scene_text(cx, &win), "Kept Words.");
-}
-
-#[gpui_kit::test]
-async fn a_project_that_cannot_be_made_after_the_prompt_says_so(cx: &mut TestAppContext) {
-    let places = Places::new().with_last_place();
-    let current = plain_project(places.parent.path(), "Current", "Current");
-    let (session, _) = WorkspaceSession::open_project(&current).unwrap();
-    let win = open_with(cx, session, Some(&places)).await;
-    input(cx, &win, "Kept ");
-    let scene = current.join("manuscript/Chapter/a.md");
-    let Some(_refusing) = refuse_writes(&scene) else {
-        return;
-    };
-    press(cx, &win, "ctrl-n");
-    input(cx, &win, "New One");
-    press(cx, &win, "enter");
-    assert!(win.view.read_with(cx, |main, _| main.save_prompt.is_some()));
-    // While the prompt asks, the name is taken by a file.
-    std::fs::write(places.parent.path().join("New One"), "mine").unwrap();
-    click(cx, &win, "dialog-middle");
-    let toast = win
-        .view
-        .read_with(cx, |main, cx| main.overlays.toast.read(cx).state().text());
+    let new = other_window(cx, &win).expect("a window of its own");
     assert_eq!(
-        toast.as_deref(),
-        Some("The project can’t be created here. Choose another location.")
-    );
-    assert_eq!(project_folder(cx, &win).as_deref(), Some(current.as_path()));
-    assert_eq!(first_scene_text(cx, &win), "Kept Words.");
-    assert_eq!(
-        std::fs::read_to_string(places.parent.path().join("New One")).unwrap(),
-        "mine"
+        project_folder(cx, &new).as_deref(),
+        Some(places.parent.path().join("New One").as_path())
     );
 }
 

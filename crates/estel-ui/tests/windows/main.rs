@@ -13,6 +13,7 @@ use gpui_kit::{AppContext, TestAppContext, VisualTestContext, px, size};
 #[path = "../support/mod.rs"]
 mod support;
 
+mod folders;
 mod shared_files;
 mod spread;
 mod theme;
@@ -120,9 +121,14 @@ pub fn wait(cx: &mut TestAppContext, millis: u64) {
     cx.run_until_parked();
 }
 
-/// Closes the window as its close button does.
+/// Closes the window as the system's close button does: the window is asked,
+/// and goes when it agrees.
 pub fn close(cx: &mut TestAppContext, win: &Win) -> bool {
     let closed = VisualTestContext::from_window(win.handle, cx).simulate_close();
+    if closed {
+        cx.update_window(win.handle, |_, window, _| window.remove_window())
+            .unwrap();
+    }
     cx.run_until_parked();
     closed
 }

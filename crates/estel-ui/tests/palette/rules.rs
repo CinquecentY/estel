@@ -411,12 +411,11 @@ enum Event {
     CategorySwitches,
 }
 
-/// A tab closing, the project changing and the window closing close
-/// whatever floats first, Settings with the number being typed kept; a
+/// A tab closing, Close Project and the window closing close whatever
+/// floats first, Settings with the number being typed kept; a
 /// switch of category in Settings keeps it too.
 #[gpui_kit::test]
 async fn what_floats_closes_first_and_keeps_a_typed_number(cx: &mut TestAppContext) {
-    let mut keep = Vec::new();
     for surface in [
         Surface::Settings,
         Surface::Palette(Mode::Scenes),
@@ -463,14 +462,15 @@ async fn what_floats_closes_first_and_keeps_a_typed_number(cx: &mut TestAppConte
                             .update(cx, |main, cx| main.close_tab(0, 0, window, cx))
                     });
                 }
+                // Close Project, as its command runs it: the window shows
+                // the Launcher after.
                 Event::ProjectChanges => {
-                    let other = tempfile::tempdir().unwrap();
-                    write(other.path(), ".story/manifest.yaml", NO_SCENES);
-                    let folder = other.path().to_path_buf();
-                    keep.push(other);
+                    let command = COMMANDS.iter().find(|c| c.id == "close-project").unwrap();
+                    let estel_ui::commands::Run::Window(run) = command.run else {
+                        unreachable!("Close Project is a step of the window")
+                    };
                     with(cx, &win, |window, cx| {
-                        win.view
-                            .update(cx, |main, cx| main.open_chosen(folder, window, cx))
+                        win.view.update(cx, |main, cx| run(main, window, cx))
                     });
                 }
                 Event::WindowCloses => {

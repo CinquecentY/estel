@@ -1,8 +1,8 @@
 //! Where the window opens: the place `config.yaml` kept, on the displays
 //! there are now.
 
-use estel_io::config::{self, Rect};
-use gpui_kit::{App, Bounds, WindowBounds, point, px, size};
+use estel_io::config::{self, Rect, WindowPlace};
+use gpui_kit::{App, Bounds, Pixels, WindowBounds, point, px, size};
 
 use crate::ConfigFile;
 
@@ -43,4 +43,28 @@ pub(crate) fn opening_bounds(config: &ConfigFile, cx: &App) -> Option<WindowBoun
             WindowBounds::Windowed(bounds)
         },
     )
+}
+
+/// How far right and down of the window it was opened from a new window
+/// opens.
+pub(crate) const NEXT_TO: f32 = 24.0;
+
+/// Where a window opened from a window at `bounds` opens: `NEXT_TO` right
+/// of and below it, at its size, kept on the displays there are now; never
+/// maximised.
+pub(crate) fn next_to(bounds: Bounds<Pixels>, cx: &App) -> Option<WindowBounds> {
+    let (displays, primary) = display_areas(cx);
+    let primary = primary.or_else(|| displays.first().copied())?;
+    let place = WindowPlace::new(
+        f32::from(bounds.origin.x) + NEXT_TO,
+        f32::from(bounds.origin.y) + NEXT_TO,
+        f32::from(bounds.size.width),
+        f32::from(bounds.size.height),
+        false,
+    );
+    let rect = config::place_on(Some(&place), &displays, primary);
+    Some(WindowBounds::Windowed(Bounds::new(
+        point(px(rect.x), px(rect.y)),
+        size(px(rect.width), px(rect.height)),
+    )))
 }

@@ -59,7 +59,6 @@ use gpui_kit::{
     AnyWindowHandle, App, AppContext, Context, Entity, FocusHandle, Global, InteractiveElement,
     IntoElement, ParentElement, QuitMode, Render, Styled, Task, TaskExt, Window, WindowBounds, div,
 };
-use prose::typography::ParagraphStyle;
 use prose::view::ProseView;
 use title_bar::TitleBar;
 
@@ -82,9 +81,12 @@ use config_file::{config_folder, documents_folder, log_folder};
 pub use new_project::{Check, NewProject as NewProjectDialog, breadcrumb, check};
 pub use notice::Notice;
 pub use options::Options;
-use settings_state::{Scope, Switches};
-use theme::{ActiveTheme, Theme, ThemeName, Token};
-pub use windows::main_windows;
+use settings_state::Scope;
+use theme::{ActiveTheme, Theme, Token};
+pub use windows::{
+    main_windows, open_main_window, open_main_window_keeping_place, open_main_window_styled,
+    open_main_window_with_settings, open_notice_window,
+};
 
 /// The title the system shows for the main window.
 pub const WINDOW_TITLE: &str = shown_text::ESTEL;
@@ -635,94 +637,23 @@ impl Render for MainWindow {
     }
 }
 
-/// Opens the main window in `theme` and the Web-Serial Block paragraph style,
-/// holding `session`.
-pub fn open_main_window(
+/// Opens a main window holding `session` with what `opener` gives it.
+pub(crate) fn open_window_from(
     cx: &mut App,
-    theme: ThemeName,
-    session: WorkspaceSession,
-) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<MainWindow>)>> {
-    open_main_window_styled(cx, theme, ParagraphStyle::default(), session)
-}
-
-/// Opens the main window in `theme` and `style`, holding `session`.
-pub fn open_main_window_styled(
-    cx: &mut App,
-    theme: ThemeName,
-    style: ParagraphStyle,
-    session: WorkspaceSession,
-) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<MainWindow>)>> {
-    let switches = Switches {
-        theme: Some(theme),
-        paragraph_style: Some(style),
-    };
-    open_window_of(cx, switches, session, None, None, None)
-}
-
-/// Opens the main window holding `session`, at the size and place kept in
-/// `config` and keeping them there when it closes.
-pub fn open_main_window_keeping_place(
-    cx: &mut App,
-    theme: ThemeName,
-    session: WorkspaceSession,
-    config: ConfigFile,
-) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<MainWindow>)>> {
-    let switches = Switches {
-        theme: Some(theme),
-        paragraph_style: None,
-    };
-    open_window_of(cx, switches, session, None, Some(config), None)
-}
-
-/// Opens the main window with nothing in it but `notice`.
-pub fn open_notice_window(
-    cx: &mut App,
-    theme: ThemeName,
-    notice: Notice,
-) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<MainWindow>)>> {
-    let switches = Switches {
-        theme: Some(theme),
-        paragraph_style: None,
-    };
-    open_window_of(
-        cx,
-        switches,
-        WorkspaceSession::empty(),
-        Some(notice),
-        None,
-        None,
-    )
-}
-
-/// Opens the main window holding `session`, with the Global Defaults of
-/// `config` and no switch of the command line.
-pub fn open_main_window_with_settings(
-    cx: &mut App,
-    session: WorkspaceSession,
-    config: ConfigFile,
-) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<MainWindow>)>> {
-    open_window_of(cx, Switches::default(), session, None, Some(config), None)
-}
-
-fn open_window_of(
-    cx: &mut App,
-    switches: Switches,
+    opener: project_switch::Opener,
     session: WorkspaceSession,
     notice: Option<Notice>,
-    config: Option<ConfigFile>,
-    documents: Option<PathBuf>,
 ) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<MainWindow>)>> {
-    let mut settings = window_settings::WindowSettings::new(
-        config.as_ref().and_then(ConfigFile::settings),
-        switches,
-    );
+    let project_switch::Opener {
+        mut settings,
+        config,
+        documents,
+        place: bounds,
+    } = opener;
     let effective = settings.effective(session.story_settings());
     let look = settings.look(&effective, cx);
     settings.theme = settings_state::theme_name(effective.theme);
     cx.set_global(ActiveTheme(Theme::new(settings.theme)));
-    let bounds = config
-        .as_ref()
-        .and_then(|config| opening::opening_bounds(config, cx));
     gpui_kit::open_window(
         kit::chrome::window_options(WINDOW_TITLE, bounds),
         cx,
@@ -978,7 +909,7 @@ pub fn run() {
                 Some(Err(notice)) => (WorkspaceSession::empty(), Some(notice)),
                 None => (WorkspaceSession::empty(), None),
             };
-            open_window_of(cx, options.switches(), session, notice, config, documents)
+            windows::open_window_of(cx, options.switches(), session, notice, config, documents)
                 .detach_and_log_err(cx);
         });
 }

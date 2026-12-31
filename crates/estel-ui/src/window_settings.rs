@@ -50,6 +50,12 @@ impl WindowSettings {
         }
     }
 
+    /// What a window opened from this one starts with: the same Global
+    /// Defaults and the switches still in force.
+    pub(crate) fn seed(&self) -> Self {
+        Self::new(Some(&self.global), self.switches)
+    }
+
     /// The Global Defaults in effect.
     pub fn global(&self) -> Settings {
         Settings::default().overlaid(&self.global)

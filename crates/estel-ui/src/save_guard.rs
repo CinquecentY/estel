@@ -7,14 +7,13 @@
 //! is far behind, and `Recovery pending · Review` while recovered text
 //! waits.
 //!
-//! Closing the window, opening another project and making a new one first
-//! save every changed scene. When a scene cannot be saved, a prompt asks:
+//! Closing the window and closing the project first save every changed
+//! scene. When a scene cannot be saved, a prompt asks:
 //! `Retry Save` tries again and goes on once all is saved, `Close Anyway`
 //! goes on with the unsaved text kept in the journal, `Cancel` stays. The
 //! prompt says the text is in the journal only when all of it is.
 
 use std::cell::Cell;
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -42,20 +41,12 @@ pub const LINK_SIZE: f32 = 12.0;
 
 /// What goes on once everything is saved, or the writer chose to go on
 /// without it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AfterSave {
     /// The window closes.
     Close,
     /// The project closes and the window shows the Launcher.
     Launcher,
-    /// The project in this folder opens in the window.
-    Open(PathBuf),
-    /// A new project is made, then opens.
-    Create {
-        parent: PathBuf,
-        folder: String,
-        title: String,
-    },
 }
 
 /// The prompt while it shows.
@@ -191,12 +182,6 @@ impl MainWindow {
                 window.remove_window();
             }
             AfterSave::Launcher => self.closed_to_launcher(window, cx),
-            AfterSave::Open(folder) => self.open_folder_saved(folder, window, cx),
-            AfterSave::Create {
-                parent,
-                folder,
-                title,
-            } => self.create_project_saved(&parent, &folder, &title, window, cx),
         }
     }
 

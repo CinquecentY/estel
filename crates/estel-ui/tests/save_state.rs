@@ -188,7 +188,6 @@ async fn prompt_after(
     close: bool,
 ) -> Option<(tempfile::TempDir, Win, support::Restore, Option<String>)> {
     let dir = project(&[ONE]);
-    let other = project(&[]);
     let win = open(cx, opened(dir.path()), ThemeName::SlateDark).await;
     if !journal {
         std::fs::write(recovery_dir(dir.path()), "in the way").unwrap();
@@ -199,11 +198,7 @@ async fn prompt_after(
         assert!(!VisualTestContext::from_window(win.handle, cx).simulate_close());
         cx.run_until_parked();
     } else {
-        let path = other.path().to_path_buf();
-        with(cx, &win, |window, cx| {
-            win.view
-                .update(cx, |main, cx| main.open_chosen(path.clone(), window, cx));
-        });
+        support::close_project(cx, &win);
     }
     let body = label(cx, &win, "dialog-body");
     Some((dir, win, refusing, body))
