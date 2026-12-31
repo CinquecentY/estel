@@ -248,3 +248,89 @@ async fn the_editor_menu_offers_zen_mode_unless_peek_shows(cx: &mut TestAppConte
     press(cx, &win, "escape");
     save(cx, &win);
 }
+
+/// A tab change in Zen Mode carries the hidden Find strip to the new page:
+/// once Zen Mode ends it shows there with its query and the count a fresh
+/// search gives.
+#[gpui_kit::test]
+async fn a_tab_change_in_zen_mode_carries_the_hidden_find_strip(cx: &mut TestAppContext) {
+    let value = |cx: &mut TestAppContext, win: &Win, id: &'static str| {
+        with(cx, win, |window, _| {
+            window
+                .try_find(id)
+                .and_then(|found| found.value().map(str::to_owned))
+        })
+    };
+    let fresh = open(cx, Setup::default()).await;
+    focus_page(cx, &fresh);
+    press(cx, &fresh, "ctrl-pagedown");
+    focus_page(cx, &fresh);
+    press(cx, &fresh, "ctrl-f");
+    type_in(cx, &fresh, "tide1");
+    wait(cx, &fresh, 400);
+    let expected = value(cx, &fresh, "find-field");
+    assert!(
+        expected.as_deref().is_some_and(|count| !count.is_empty()),
+        "{expected:?}"
+    );
+    save(cx, &fresh);
+
+    let win = open(cx, Setup::default()).await;
+    focus_page(cx, &win);
+    press(cx, &win, "ctrl-f");
+    type_in(cx, &win, "tide1");
+    wait(cx, &win, 400);
+    focus_page(cx, &win);
+    press(cx, &win, "ctrl-k z");
+    assert!(in_zen(cx, &win));
+    press(cx, &win, "ctrl-pagedown");
+    assert!(in_zen(cx, &win), "the new tab keeps Zen Mode");
+    press(cx, &win, "ctrl-k z");
+    wait(cx, &win, 400);
+    let active = win
+        .view
+        .read_with(cx, |main, _| main.panes.workspace.panes()[0].active());
+    assert_eq!(active, Some(1));
+    assert!(shows(cx, &win, "find-strip"), "the strip came with the tab");
+    assert_eq!(value(cx, &win, "find-field"), expected);
+    save(cx, &win);
+}
+
+/// Opening another project from Zen Mode closes this one, and Zen Mode
+/// with it: the next project opens with its chrome, and no hint.
+#[gpui_kit::test]
+async fn zen_mode_ends_with_its_project(cx: &mut TestAppContext) {
+    let other = tempfile::tempdir().unwrap();
+    write(other.path(), ".story/manifest.yaml", MANIFEST);
+    for (name, id) in [("a.md", "s1"), ("b.md", "s2"), ("c.md", "s3")] {
+        write(
+            other.path(),
+            &format!("manuscript/One/{name}"),
+            &scene(id, 3),
+        );
+    }
+    let win = open(cx, Setup::default()).await;
+    focus_page(cx, &win);
+    press(cx, &win, "ctrl-k z");
+    assert!(in_zen(cx, &win));
+    press(cx, &win, "ctrl-o");
+    let chosen = other.path().to_path_buf();
+    cx.simulate_path_prompt_response(move |_| Some(vec![chosen]));
+    cx.run_until_parked();
+    wait(cx, &win, 1);
+    let opened = win.view.read_with(cx, |main, cx| {
+        main.session()
+            .read(cx)
+            .folder()
+            .map(std::path::Path::to_path_buf)
+    });
+    assert_eq!(opened.as_deref(), Some(other.path()));
+    click(cx, &win, "tree-row:s1");
+    wait(cx, &win, 400);
+    assert!(
+        shows(cx, &win, "tab-strip"),
+        "the next project opens with its chrome"
+    );
+    assert!(!shows(cx, &win, "zen-hint"));
+    save(cx, &win);
+}

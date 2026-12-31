@@ -478,8 +478,16 @@ impl MainWindow {
                 let grown = lifted && self.zen_grown(cx);
                 let centring = lifted && self.centring();
                 let window_height = self.layout.status_bar.bottom();
-                let (page, above, below) = zen::room(page, window_height, grown, centring);
+                // Apart from its pane the page stands where the pane drew
+                // it, so that no line moves by a device pixel.
+                let normal = if lifted {
+                    view.read(cx).drawn(page)
+                } else {
+                    page
+                };
+                let (page, above, below) = zen::room(normal, window_height, grown, centring);
                 view.update(cx, |view, _| {
+                    view.set_lifted(lifted);
                     view.set_area(page.x, page.y, page.width, page.height);
                     view.set_room(above, below);
                 });

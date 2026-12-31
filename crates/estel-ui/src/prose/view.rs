@@ -652,8 +652,7 @@ impl ProseView {
             })
             .collect();
         let mut page = MultibufferState::new(shown.iter().copied());
-        let (pad_top, pad_bottom) = self.page.padding();
-        page.set_padding(pad_top, pad_bottom);
+        page.take_padding_of(&self.page);
         for (at, (doc, height)) in shown.iter().enumerate() {
             if known.get(doc).is_some_and(|(_, measured)| *measured) {
                 page.set_measured_height(at, *height);
@@ -939,7 +938,7 @@ impl ProseView {
                 layouts.insert(slot, scene);
             }
             if let Some((slot, distance)) = kept_place {
-                self.page.restore_anchor(slot, distance);
+                self.page.put_slot_at(slot, distance);
             }
             if self.page.materialize_range() == reach {
                 break;
@@ -957,7 +956,7 @@ impl ProseView {
             && let Some(distance) = row.distance_in(scene)
             && (distance as f32 + row.y - row.inside).abs() > SAME_HEIGHT as f32
         {
-            self.page.restore_anchor(row.slot, distance);
+            self.page.put_slot_at(row.slot, distance);
         }
 
         let visible: Vec<(usize, f32)> = self

@@ -44,6 +44,13 @@ pub struct PageTools {
     tooltips: Option<Entity<TooltipOverlay>>,
     /// Zen Mode is on for the window.
     pub(super) zen: bool,
+    /// The page is drawn apart from its pane: in Zen Mode, and while the
+    /// chrome comes back.
+    pub(super) lifted: bool,
+    /// How far the page was last drawn in its pane from where the window
+    /// placed it (left, top, width, height): the pane's layout lands on
+    /// whole device pixels.
+    pub(super) drawn_shift: (f32, f32, f32, f32),
 }
 
 impl ProseView {

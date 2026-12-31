@@ -631,3 +631,41 @@ impl ProseView {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A row near the top, in the middle and near the bottom of an 800 px
+    /// pane scrolled to 1000: off, it keeps one line of room from the edges
+    /// and a row in view stays; on, every row goes to the middle; a scene
+    /// that is only estimated goes to the middle either way.
+    #[test]
+    fn centring_sends_the_row_to_the_middle_and_otherwise_keeps_a_line_of_room() {
+        let reach = |centre, near| Reach {
+            scroll_top: 1000.0,
+            pane_height: 800.0,
+            margin: 30.0,
+            near,
+            centre,
+        };
+        // (row top on the page, centring, near) → where the page goes.
+        let table: [(f64, bool, bool, Option<f64>); 8] = [
+            (1010.0, false, true, Some(980.0)),
+            (1385.0, false, true, None),
+            (1760.0, false, true, Some(1020.0)),
+            (1010.0, true, true, Some(625.0)),
+            (1385.0, true, true, Some(1000.0)),
+            (1760.0, true, true, Some(1375.0)),
+            (1385.0, false, false, Some(1000.0)),
+            (5000.0, false, false, Some(4615.0)),
+        ];
+        for (top, centre, near, expected) in table {
+            assert_eq!(
+                scroll_to_show(0.0, top, 30.0, reach(centre, near)),
+                expected,
+                "row at {top}, centring {centre}, near {near}"
+            );
+        }
+    }
+}

@@ -34,6 +34,10 @@ pub struct MultibufferState {
     /// Empty space above the first scene and below the last one.
     padding_top: f64,
     padding_bottom: f64,
+    /// The part of the top padding the window adds for a while, as Zen
+    /// Mode does when the page grows above its usual top. Where the page
+    /// stands, as [`Self::anchor`] says it, does not count it.
+    room_above: f64,
     /// Changes whenever a scene's place or height may have changed.
     revision: u64,
 }
@@ -60,6 +64,7 @@ impl MultibufferState {
             viewport_height: 0.0,
             padding_top: 0.0,
             padding_bottom: 0.0,
+            room_above: 0.0,
             revision: next_revision(),
         }
     }
@@ -104,6 +109,13 @@ impl MultibufferState {
         &self.slots
     }
 
+    /// Takes the padding of `other`, the room the window added above
+    /// included, for a page that replaces it.
+    pub fn take_padding_of(&mut self, other: &Self) {
+        self.set_padding(other.padding_top, other.padding_bottom);
+        self.room_above = other.room_above;
+    }
+
     /// The empty space above the first scene and below the last one.
     pub fn padding(&self) -> (f64, f64) {
         (self.padding_top, self.padding_bottom)
@@ -112,8 +124,16 @@ impl MultibufferState {
     /// Sets the padding and the height of the window onto the page in one
     /// step: the scroll position is kept inside the page only once both
     /// are in place, so a change of both that keeps it valid never moves it.
-    pub fn set_padding_and_viewport(&mut self, top: f64, bottom: f64, viewport_height: f64) {
+    /// `room_above` of the top padding is room the window adds for a while.
+    pub fn set_padding_and_viewport(
+        &mut self,
+        top: f64,
+        bottom: f64,
+        viewport_height: f64,
+        room_above: f64,
+    ) {
         self.padding_top = top.max(0.0);
+        self.room_above = room_above.clamp(0.0, self.padding_top);
         self.padding_bottom = bottom.max(0.0);
         self.viewport_height = viewport_height.max(0.0);
         self.revision = next_revision();
@@ -159,16 +179,26 @@ impl MultibufferState {
     /// width: the first scene that is on screen and how far the top of the
     /// window is below that scene's top (negative while the window still
     /// shows the space above the first scene). `None` for an empty page.
+    /// Room the window has added above the page counts as part of the
+    /// window, so the answer is the same with it or without it.
     pub fn anchor(&self) -> Option<(usize, f64)> {
-        let slot = self
-            .heights
-            .slot_at((self.scroll_top - self.padding_top).max(0.0))?;
-        Some((slot, self.scroll_top - self.offset(slot)))
+        let top = self.scroll_top + self.room_above;
+        let slot = self.heights.slot_at((top - self.padding_top).max(0.0))?;
+        Some((slot, top - self.offset(slot)))
     }
 
     /// Puts the window back at `distance` below the top of `slot`, as
     /// [`Self::anchor`] gave them, wherever that scene is now.
     pub fn restore_anchor(&mut self, slot: usize, distance: f64) {
+        if slot < self.slots.len() {
+            self.scroll_top = self.clamp(self.offset(slot) + distance - self.room_above);
+        }
+    }
+
+    /// Scrolls so that the window's top, room above included, is
+    /// `distance` below the top of `slot`: for keeping a row where it is
+    /// drawn while the page is laid out again.
+    pub fn put_slot_at(&mut self, slot: usize, distance: f64) {
         if slot < self.slots.len() {
             self.scroll_top = self.clamp(self.offset(slot) + distance);
         }
@@ -247,6 +277,37 @@ impl MultibufferState {
 
 #[cfg(test)]
 mod tests {
+    /// Where the page stands is the same whether the window has added room
+    /// above it or not, and putting it back there moves nothing: outside
+    /// Zen Mode, in Zen Mode before the page grows, and grown with 126 px
+    /// more room above and a window as much taller.
+    #[test]
+    fn the_room_the_window_adds_above_is_not_part_of_where_the_page_stands() {
+        use super::*;
+        let mut page = MultibufferState::new((0..3).map(|doc| (DocId(doc), 2000.0)));
+        page.set_padding_and_viewport(40.0, 40.0, 750.0, 0.0);
+        page.scroll_to(2500.0);
+        let outside = page.anchor();
+        // (top padding, viewport, room above)
+        let looks: [(&str, f64, f64, f64); 3] = [
+            ("outside Zen Mode", 40.0, 750.0, 0.0),
+            ("in Zen Mode before growing", 40.0, 750.0, 0.0),
+            ("in Zen Mode grown", 166.0, 876.0, 126.0),
+        ];
+        for (look, top, viewport, above) in looks {
+            page.set_padding_and_viewport(top, 40.0, viewport, above);
+            assert_eq!(page.anchor(), outside, "{look}");
+            let scroll = page.scroll_top();
+            let (slot, distance) = page.anchor().unwrap();
+            page.restore_anchor(slot, distance);
+            assert_eq!(
+                page.scroll_top(),
+                scroll,
+                "{look}: putting it back moves nothing"
+            );
+        }
+    }
+
     use super::{MultibufferState, OVERSCAN_PX};
     use crate::document_store::{DocId, DocumentStore};
 

@@ -234,7 +234,7 @@ impl MainWindow {
     pub(crate) fn close_project(&mut self, cx: &mut Context<Self>) {
         self.write_tabs(cx);
         self.save_place();
-        self.zen = zen::ZenState::default();
+        self.end_zen();
         self.session.update(cx, |session, _| session.release());
     }
 

@@ -120,6 +120,7 @@ impl MainWindow {
         if open {
             self.write_tabs(cx);
             self.session.update(cx, |session, _| session.release());
+            self.end_zen();
         }
         if self.notice.is_some() {
             self.overlays.controller.close_floating();

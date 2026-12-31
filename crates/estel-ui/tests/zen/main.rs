@@ -15,6 +15,7 @@ mod acts;
 mod centring;
 mod chrome;
 mod hint;
+mod ink;
 mod place;
 mod tools;
 
@@ -125,6 +126,30 @@ pub async fn open(cx: &mut TestAppContext, setup: Setup<'_>) -> Win {
     win
 }
 
+/// Closes the window, which writes its session file, and opens the story
+/// again in a new one.
+pub async fn reopen(cx: &mut TestAppContext, win: Win) -> Win {
+    assert!(VisualTestContext::from_window(win.handle, cx).simulate_close());
+    cx.run_until_parked();
+    let path = win._settings.path().join("config.yaml");
+    let (session, _) = WorkspaceSession::open_project(&win.folder).expect("a project");
+    let (handle, view) = cx
+        .update(|cx| open_main_window_with_settings(cx, session, ConfigFile::read(path)))
+        .await
+        .expect("the window opens");
+    VisualTestContext::from_window(handle, cx).simulate_resize(size(px(1440.0), px(900.0)));
+    cx.update_window(handle, |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    let win = Win {
+        handle,
+        view,
+        ..win
+    };
+    draw(cx, &win);
+    win
+}
+
 pub fn draw(cx: &mut TestAppContext, win: &Win) {
     cx.update_window(win.handle, |_, window, cx| window.render_frame(cx))
         .unwrap();
@@ -221,16 +246,32 @@ pub fn scroll_top(cx: &mut TestAppContext, win: &Win) -> f64 {
     page(cx, win).read_with(cx, |page, _| page.page().scroll_top())
 }
 
-/// Each row's text and where it stands in the window, the window's top
-/// left corner being 0, 0.
+/// Each row's text and where it is drawn in the window, in device pixels:
+/// the drawn page's corner plus the row's place on the page, at the
+/// window's scale.
 pub fn rows_on_screen(cx: &mut TestAppContext, win: &Win) -> Vec<(String, f32, f32)> {
-    let (left, top, _, _) = area(cx, win);
+    let (left, _, _, _) = area(cx, win);
+    let (scale, origin) = with(cx, win, |window, _| {
+        let pages = window.find_all("prose-editor");
+        let page = pages
+            .iter()
+            .map(|page| page.bounds())
+            .min_by(|a, b| {
+                let off = |bounds: &gpui_kit::Bounds<gpui_kit::Pixels>| {
+                    (f32::from(bounds.origin.x) - left).abs()
+                };
+                off(a).total_cmp(&off(b))
+            })
+            .expect("a page is drawn");
+        (window.scale_factor(), page.origin)
+    });
+    let (x, y) = (f32::from(origin.x), f32::from(origin.y));
     page(cx, win).read_with(cx, |page, _| {
         let text = page.rows_text();
         page.rows()
             .iter()
             .zip(text.lines())
-            .map(|(row, line)| (line.to_owned(), left + row.x, top + row.y))
+            .map(|(row, line)| (line.to_owned(), (x + row.x) * scale, (y + row.y) * scale))
             .collect()
     })
 }

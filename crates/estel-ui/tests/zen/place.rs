@@ -13,7 +13,7 @@ enum Shape {
     Stacked,
 }
 
-async fn open_shaped(cx: &mut TestAppContext, shape: Shape) -> Win {
+async fn open_shaped(cx: &mut TestAppContext, shape: Shape, toolbar: &'static str) -> Win {
     let (tabs, width) = match shape {
         Shape::OnePane | Shape::DockOpen => (MANUSCRIPT_THEN_SCENE, 1440.0),
         Shape::SideBySide => (TWO_PANES, 1440.0),
@@ -24,10 +24,14 @@ async fn open_shaped(cx: &mut TestAppContext, shape: Shape) -> Win {
         Setup {
             tabs,
             width,
+            toolbar,
             ..Setup::default()
         },
     )
     .await;
+    // A scale whose device pixels do not fall on whole logical pixels.
+    VisualTestContext::from_window(win.handle, cx).simulate_scale_factor_change(1.25);
+    draw(cx, &win);
     focus_page(cx, &win);
     if matches!(shape, Shape::OnePane) {
         press(cx, &win, "ctrl-k b");
@@ -59,51 +63,48 @@ fn moved(before: &[(String, f32, f32)], after: &[(String, f32, f32)]) -> Vec<Str
     moved
 }
 
+/// At a scale of 1.25, in every layout and with every formatting toolbar
+/// choice, each row is drawn on the same device pixels before Zen Mode,
+/// inside the fade out, with the page grown, inside the fade in and after.
 #[gpui_kit::test]
 async fn every_row_stays_where_it_was_through_entering_and_leaving_zen_mode(
     cx: &mut TestAppContext,
 ) {
     let mut wrong = Vec::new();
-    for shape in [
-        Shape::OnePane,
-        Shape::DockOpen,
-        Shape::SideBySide,
-        Shape::Stacked,
-    ] {
-        let win = open_shaped(cx, shape).await;
-        let normal = area(cx, &win);
-        let start = rows_on_screen(cx, &win);
-        press(cx, &win, "ctrl-k z");
-        // (moment, ms since the last one, page grown)
-        let steps: [(&str, u64, bool); 4] = [
-            ("inside the fade out", 120, false),
-            ("after the fade out", 300, true),
-            ("inside the fade in", 80, false),
-            ("after the fade in", 300, false),
-        ];
-        for (moment, ms, grown) in steps {
-            if moment == "inside the fade in" {
-                press(cx, &win, "ctrl-k z");
+    for toolbar in ["bar", "bubble", "off"] {
+        for shape in [
+            Shape::OnePane,
+            Shape::DockOpen,
+            Shape::SideBySide,
+            Shape::Stacked,
+        ] {
+            let win = open_shaped(cx, shape, toolbar).await;
+            let start = rows_on_screen(cx, &win);
+            press(cx, &win, "ctrl-k z");
+            // (moment, ms since the last one, page grown)
+            let steps: [(&str, u64, bool); 4] = [
+                ("inside the fade out", 120, false),
+                ("after the fade out", 300, true),
+                ("inside the fade in", 80, false),
+                ("after the fade in", 300, false),
+            ];
+            for (moment, ms, grown) in steps {
+                if moment == "inside the fade in" {
+                    press(cx, &win, "ctrl-k z");
+                }
+                wait(cx, &win, ms);
+                for line in moved(&start, &rows_on_screen(cx, &win)) {
+                    wrong.push(format!("{toolbar} {shape:?} {moment}: {line}"));
+                }
+                let (_, top, _, height) = area(cx, &win);
+                if grown && (top, height) != (0.0, 900.0) {
+                    wrong.push(format!(
+                        "{toolbar} {shape:?} {moment}: the page from {top} high {height}"
+                    ));
+                }
             }
-            wait(cx, &win, ms);
-            let now = rows_on_screen(cx, &win);
-            for line in moved(&start, &now) {
-                wrong.push(format!("{shape:?} {moment}: {line}"));
-            }
-            let (left, top, width, height) = area(cx, &win);
-            let expected = if grown {
-                (normal.0, 0.0, normal.2, 900.0)
-            } else {
-                normal
-            };
-            if (left, top, width, height) != expected {
-                wrong.push(format!(
-                    "{shape:?} {moment}: the page at {:?}, not {expected:?}",
-                    (left, top, width, height)
-                ));
-            }
+            save(cx, &win);
         }
-        save(cx, &win);
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
@@ -151,4 +152,23 @@ async fn at_the_end_of_the_story_leaving_and_switching_centring_off_move_no_line
         save(cx, &win);
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The session file written while Zen Mode is on, the page grown, opens the
+/// story with its first rows where they stood outside Zen Mode.
+#[gpui_kit::test]
+async fn the_place_written_in_zen_mode_opens_where_it_stood_outside_it(cx: &mut TestAppContext) {
+    let win = open(cx, Setup::default()).await;
+    focus_page(cx, &win);
+    press(cx, &win, "pagedown pagedown");
+    wait(cx, &win, 50);
+    let outside: Vec<_> = rows_on_screen(cx, &win).into_iter().take(8).collect();
+    press(cx, &win, "ctrl-k z");
+    assert!(in_zen(cx, &win));
+    let win = reopen(cx, win).await;
+    wait(cx, &win, 50);
+    let reopened = rows_on_screen(cx, &win);
+    let wrong = moved(&outside, &reopened);
+    assert!(wrong.is_empty(), "reopened: {}", wrong.join("\n"));
+    assert_eq!(reopened.first(), outside.first());
 }

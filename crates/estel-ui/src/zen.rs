@@ -197,6 +197,12 @@ impl MainWindow {
         cx.notify();
     }
 
+    /// Zen Mode ends at once, without a fade, with the project it was
+    /// started in.
+    pub(crate) fn end_zen(&mut self) {
+        self.zen = ZenState::default();
+    }
+
     /// Zen Mode ends at once, without a fade: the active pane has no page
     /// to show any more, or closed with its last tab.
     pub(crate) fn end_zen_if_no_page(&mut self, cx: &mut Context<Self>) {
@@ -250,6 +256,7 @@ impl MainWindow {
         if opacity > 0.0 {
             root = root.child(
                 div()
+                    .id("zen-chrome")
                     .absolute()
                     .top_0()
                     .left_0()
