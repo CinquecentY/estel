@@ -184,9 +184,18 @@ impl MainWindow {
         };
         if open.is_some() || (handed && !self.may_switch()) {
             let opener = Opener::of(self, window, cx);
-            // After this window's update, as the window opens.
+            let before = crate::second_launch::emptied(cx);
+            // After this window's update, as the window opens; not when the
+            // last window has gone meanwhile and the program is ending: the
+            // project is let go, its lock with it, untouched.
             return Some(cx.spawn(async move |_, cx| {
-                let opening = cx.update(|cx| crate::open_window_from(cx, opener, session, None));
+                let opening = cx.update(|cx| {
+                    (crate::second_launch::emptied(cx) == before)
+                        .then(|| crate::open_window_from(cx, opener, session, None))
+                });
+                let Some(opening) = opening else {
+                    return false;
+                };
                 match opening.await {
                     Ok((handle, _)) => {
                         let _ = handle.update(cx, |_, window, _| window.activate_window());

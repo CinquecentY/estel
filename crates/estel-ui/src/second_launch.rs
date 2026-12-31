@@ -47,8 +47,29 @@ pub(crate) fn begin(folder: Option<&Path>, config: Option<&Path>) -> Begun {
 pub(crate) fn prepare(cx: &mut App) {
     #[cfg(target_os = "linux")]
     cx.set_app_identity("estel", shown::ESTEL);
-    #[cfg(not(target_os = "linux"))]
-    let _ = cx;
+    if !cx.has_global::<Emptied>() {
+        cx.set_global(Emptied(0));
+        // The toolkit decides to end the program in the same step, once
+        // the last window has gone.
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.global_mut::<Emptied>().0 += 1;
+            }
+        })
+        .detach();
+    }
+}
+
+/// How many times the last window has gone. The program ends then, so an
+/// opening begun before the count changed must not show a window or be
+/// answered "taken".
+struct Emptied(u64);
+
+impl Global for Emptied {}
+
+/// The count of times the last window has gone, to compare with later.
+pub(crate) fn emptied(cx: &App) -> u64 {
+    cx.try_global::<Emptied>().map_or(0, |emptied| emptied.0)
 }
 
 /// Takes what later starts hand over, one at a time, on the window
@@ -172,8 +193,17 @@ pub fn take(
         Answer::Taken => answer(true),
         // Ended before it opened, the program never answers: the start
         // sees the connection close and goes on by itself.
+        // Nor once the program has begun to end while it opened.
         Answer::OnceOpened => {
-            return opening.map(|opening| cx.spawn(async move |_| answer(opening.await)));
+            let before = emptied(cx);
+            return opening.map(|opening| {
+                cx.spawn(async move |cx| {
+                    let opened = opening.await;
+                    if cx.update(|cx| emptied(cx)) == before {
+                        answer(opened);
+                    }
+                })
+            });
         }
     }
     None

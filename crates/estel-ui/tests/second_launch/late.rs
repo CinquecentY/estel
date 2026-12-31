@@ -106,3 +106,49 @@ async fn hand_overs_one_after_another_each_get_their_answer(cx: &mut TestAppCont
         cx.run_until_parked();
     }
 }
+
+#[gpui_kit::test]
+async fn a_program_whose_last_window_went_never_answers_taken(cx: &mut TestAppContext) {
+    let settings = Settings::new();
+    let glass = project_titled("Glass", "Glass words.");
+    let late = project_titled("Late", "Late words.");
+    let win = open_project(cx, glass.path(), &settings).await;
+    let told = Rc::new(RefCell::new(None));
+    let answer = told.clone();
+    let folder = late.path().to_path_buf();
+    let opening = cx.update(|cx| {
+        estel_ui::second_launch::take(
+            Some(folder),
+            Instant::now(),
+            move |taken| *answer.borrow_mut() = Some(taken),
+            cx,
+        )
+    });
+    // The close of the last window is handled before the folder's window
+    // opens: the program is ending.
+    cx.update_window(win.handle, |_, window, _| window.remove_window())
+        .unwrap();
+    if let Some(opening) = opening {
+        opening.await;
+    }
+    cx.run_until_parked();
+    assert_eq!(
+        *told.borrow(),
+        None,
+        "no answer: the start goes on by itself"
+    );
+    assert_eq!(holders(cx, late.path()), 0, "no window opens for it");
+    assert!(
+        !late.path().join(".story/.lock").exists(),
+        "its lock is let go"
+    );
+    assert!(
+        !late.path().join(".story/workspace.json").exists(),
+        "nothing is written in it"
+    );
+    for win in windows(cx) {
+        cx.update_window(win.handle, |_, window, _| window.remove_window())
+            .unwrap();
+    }
+    cx.run_until_parked();
+}
