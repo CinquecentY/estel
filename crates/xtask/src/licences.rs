@@ -87,6 +87,9 @@ pub fn fits_the_gpl(expression: &str) -> Result<bool, String> {
 pub fn packages(tree: &str) -> Result<Vec<Package>, String> {
     let mut found = BTreeSet::new();
     for line in tree.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        if line.contains('\u{1b}') {
+            return Err(format!("cannot read the line {line:?} of cargo tree"));
+        }
         let mut parts = line.splitn(3, '|');
         let (Some(id), Some(licence), Some(repository)) =
             (parts.next(), parts.next(), parts.next())
@@ -394,7 +397,7 @@ fn program_packages(root: &Path) -> Result<Vec<Package>, String> {
     }
     let output = command
         .args(["--prefix", "none", "--format", "{p}|{l}|{r}"])
-        .args(["--locked", "--offline"])
+        .args(["--locked", "--offline", "--color", "never"])
         .output()
         .map_err(|error| format!("cannot run cargo tree: {error}"))?;
     if !output.status.success() {

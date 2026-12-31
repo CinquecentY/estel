@@ -39,6 +39,13 @@ fn a_package_without_a_stated_licence_is_refused_by_name() {
 }
 
 #[test]
+fn a_line_with_colour_codes_is_refused_and_never_listed() {
+    let coloured = "zeta v1.2.0|MIT|https://example.org/zeta \u{1b}[2m(*)\u{1b}[0m\n";
+    let error = packages(coloured).unwrap_err();
+    assert!(error.contains("zeta"), "{error}");
+}
+
+#[test]
 fn the_standard_texts_needed_follow_or_and_and_with() {
     let known = |id: &str| ["MIT", "Apache-2.0", "BSL-1.0"].contains(&id);
     let table: [(&str, Result<Vec<&str>, ()>); 12] = [
