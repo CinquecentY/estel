@@ -1,10 +1,10 @@
 //! `recent_projects.json`: the projects opened lately, newest first, with
 //! the path, the story's title and when it was opened.
 //!
-//! A file that is missing or cannot be read is an empty list, never an
-//! error; it is left as it is until the next project opens, when a fresh
-//! list takes its place. A clean close never writes such a file, and
-//! changes only the entry of the project it closes.
+//! A file that is missing, or holds only white space, is an empty list,
+//! and the next project opened writes a list there. A file that cannot be
+//! read is an empty list too, never an error, and is never written over. A
+//! clean close changes only the entry of the project it closes.
 
 use std::path::{Path, PathBuf};
 

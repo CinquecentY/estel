@@ -143,10 +143,11 @@ impl MainWindow {
             let opener = Opener::of(self, window, cx);
             window.defer(cx, move |_, cx| {
                 let opening = crate::open_window_from(cx, opener, session, None);
-                cx.spawn(async move |cx| {
-                    if let Ok((handle, _)) = opening.await {
+                cx.spawn(async move |cx| match opening.await {
+                    Ok((handle, _)) => {
                         let _ = handle.update(cx, |_, window, _| window.activate_window());
                     }
+                    Err(error) => eprintln!("estel: the new window did not open: {error}"),
                 })
                 .detach();
             });

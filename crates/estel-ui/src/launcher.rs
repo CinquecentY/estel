@@ -130,7 +130,7 @@ impl Recents {
 impl Recents {
     /// The list as another window wrote it: the focus stays on the same
     /// project, and a card or menu whose project left the list goes.
-    pub fn take_list(&mut self, list: Vec<RecentProject>) {
+    fn take_list(&mut self, list: Vec<RecentProject>) {
         let listed = |folder: &PathBuf| list.iter().any(|entry| &entry.path == folder);
         let current = self.current.and_then(|at| self.list.get(at));
         self.current = current.and_then(|was| list.iter().position(|e| e.path == was.path));
@@ -141,8 +141,9 @@ impl Recents {
     }
 }
 
-/// Gives every window the list as `file` now holds it, once the window
-/// that wrote it is done.
+/// Gives every window `list`, the list as its file now holds it, once the
+/// window that wrote it is done; a menu of an entry that left the list
+/// closes.
 pub(crate) fn spread_list(list: Vec<RecentProject>, cx: &mut App) {
     cx.defer(move |cx| {
         crate::windows::every_window(cx, |main, _, cx| {
