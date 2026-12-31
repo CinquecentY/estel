@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::fs::{FileError, write_atomic};
+use crate::fs::{FileError, same_folder, write_atomic};
 use crate::manifest::Extra;
 
 /// The name of the file in the config folder.
@@ -203,11 +203,10 @@ pub fn closed(
     time: String,
     snippet: Snippet,
 ) -> Result<Closed, FileError> {
-    let target = resolved(folder);
     let changed = change(path, |mut list| {
         let entry = list
             .iter_mut()
-            .find(|entry| resolved(&entry.path) == target)?;
+            .find(|entry| same_folder(&entry.path, folder))?;
         entry.word_count = words;
         entry.time = time;
         match snippet {
@@ -253,12 +252,6 @@ pub fn read(path: &Path) -> Vec<RecentProject> {
         .unwrap_or_default()
 }
 
-/// The place a folder resolves to, as the project lock finds it; the path
-/// as given when it cannot be resolved.
-fn resolved(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
-}
-
 /// `list` with the project in `folder` at its top, open `time` with
 /// `words` in its manuscript. The same folder reached by another spelling
 /// is the same entry, kept under the spelling given here, with its keys
@@ -270,10 +263,9 @@ pub fn touched(
     words: Option<u64>,
     time: String,
 ) -> Vec<RecentProject> {
-    let target = resolved(folder);
     let (extra, backdrop) = match list
         .iter()
-        .position(|entry| resolved(&entry.path) == target)
+        .position(|entry| same_folder(&entry.path, folder))
     {
         Some(at) => {
             let entry = list.remove(at);

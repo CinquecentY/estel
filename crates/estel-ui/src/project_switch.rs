@@ -10,6 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
+use estel_io::fs::same_folder;
 use gpui_kit::{AnyWindowHandle, App, Context, PathPromptOptions, Window, WindowBounds};
 
 use crate::config_file::ConfigFile;
@@ -38,14 +39,6 @@ impl Opener {
             documents: main.documents.clone(),
             place: opening::next_to(window.window_bounds().get_bounds(), cx),
         }
-    }
-}
-
-/// Whether `a` and `b` name the same folder, however each is spelled.
-fn same_folder(a: &Path, b: &Path) -> bool {
-    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => a == b,
     }
 }
 

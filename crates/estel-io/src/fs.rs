@@ -226,6 +226,13 @@ pub fn new_temp_folder(prefix: &str) -> Result<PathBuf, FileError> {
         })
 }
 
+/// Whether `a` and `b` name the same folder, however each is spelled: each
+/// as the system resolves it, or as given when it cannot be resolved.
+pub fn same_folder(a: &Path, b: &Path) -> bool {
+    let resolved = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    resolved(a) == resolved(b)
+}
+
 /// Makes `at` a link to the folder `to` for a test: a symbolic link on
 /// Unix, a junction on Windows, which needs no privilege. Panics when the
 /// link cannot be made, so that no test passes without it.
@@ -248,7 +255,36 @@ pub(crate) fn link_for_test(at: &Path, to: &Path) {
 
 #[cfg(test)]
 mod tests {
-    use super::{FileError, is_leftover_temp, new_temp_folder, read_text, write_atomic};
+    use super::{
+        FileError, is_leftover_temp, new_temp_folder, read_text, same_folder, write_atomic,
+    };
+
+    /// One folder by other spellings is the same folder; letters of another
+    /// case are the same folder only where the system does not tell them
+    /// apart; a folder that is not there is only itself as written.
+    #[test]
+    fn a_folder_is_the_same_by_any_spelling_the_system_resolves() {
+        let root = tempfile::tempdir().unwrap();
+        let story = root.path().join("Story");
+        std::fs::create_dir(&story).unwrap();
+        std::fs::create_dir(root.path().join("Other")).unwrap();
+        let gone = root.path().join("Gone");
+        let cases = [
+            (story.clone(), true),
+            (root.path().join("Story").join("..").join("Story"), true),
+            (root.path().join(".").join("Story"), true),
+            (root.path().join("story"), cfg!(windows)),
+            (root.path().join("STORY"), cfg!(windows)),
+            (root.path().join("Other"), false),
+            (gone.clone(), false),
+        ];
+        for (other, same) in cases {
+            assert_eq!(same_folder(&story, &other), same, "{}", other.display());
+            assert_eq!(same_folder(&other, &story), same, "{}", other.display());
+        }
+        assert!(same_folder(&gone, &gone));
+        assert!(!same_folder(&gone, &root.path().join("Elsewhere")));
+    }
 
     fn names(folder: &std::path::Path) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(folder)

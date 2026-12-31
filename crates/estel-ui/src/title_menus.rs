@@ -81,13 +81,9 @@ impl MainWindow {
     /// each with how long ago it was open. Nothing without another project.
     fn recent_rows(&self, this: WeakEntity<Self>, cx: &App) -> Vec<MenuEntry> {
         let own = self.session.read(cx).folder();
-        let same = |a: &Path, b: &Path| match (a.canonicalize(), b.canonicalize()) {
-            (Ok(a), Ok(b)) => a == b,
-            _ => a == b,
-        };
         let now = estel_io::recent::now();
         let rows: Vec<MenuEntry> = (self.recents.list.iter())
-            .filter(|entry| !own.is_some_and(|own| same(own, &entry.path)))
+            .filter(|entry| !own.is_some_and(|own| estel_io::fs::same_folder(own, &entry.path)))
             .take(MENU_RECENTS)
             .map(|entry| {
                 let folder = entry.path.clone();
