@@ -395,3 +395,108 @@ async fn a_window_closed_while_the_quit_waits_closes_on_its_own(cx: &mut TestApp
     assert_eq!(windows(cx).len(), 0, "every window has closed");
     words_kept(&all[0], false, "the window that asked");
 }
+
+/// Close Anyway in one window lets go of its text for this quit only:
+/// Cancel in another window ends the quit, and the next quit asks in the
+/// first window again.
+#[gpui_kit::test]
+async fn cancel_after_close_anyway_elsewhere_lets_go_of_nothing(cx: &mut TestAppContext) {
+    let settings = Settings::new();
+    let Some(all) = writing(cx, &settings, 2, &[0, 1]).await else {
+        return;
+    };
+    quit_by(cx, &all[0].win, Way::CtrlQ);
+    assert_eq!(asking(cx, &all), vec![0]);
+    click_answer(cx, &all[0].win.clone(), "dialog-middle");
+    assert_eq!(
+        asking(cx, &all),
+        vec![1],
+        "the quit goes on to the next window"
+    );
+    let second = all[1].win.clone();
+    bring_forward(cx, &second);
+    click_answer(cx, &second, "dialog-cancel");
+    assert_eq!(windows(cx).len(), 2, "Cancel closes nothing");
+    bring_forward(cx, &all[0].win);
+    quit_by(cx, &all[0].win, Way::CtrlQ);
+    assert_eq!(asking(cx, &all), vec![0], "the first window asks again");
+}
+
+/// A close prompt that shows when the quit comes becomes the quit's prompt:
+/// its Close Anyway goes on with the quit.
+#[gpui_kit::test]
+async fn a_close_prompt_showing_becomes_the_quit_s_prompt(cx: &mut TestAppContext) {
+    let settings = Settings::new();
+    let Some(all) = writing(cx, &settings, 2, &[0]).await else {
+        return;
+    };
+    assert!(!close(cx, &all[0].win), "the window asks before it closes");
+    assert_eq!(asking(cx, &all), vec![0]);
+    quit_by(cx, &all[1].win, Way::CtrlQ);
+    assert_eq!(asking(cx, &all), vec![0], "one prompt, the same");
+    click_answer(cx, &all[0].win.clone(), "dialog-middle");
+    assert_eq!(windows(cx).len(), 0, "the quit went on and ended");
+    words_kept(&all[0], false, "the window that asked");
+    words_kept(&all[1], true, "the other window");
+}
+
+/// Close Anyway lets go of the scenes unsaved at that moment only: a second
+/// scene typed in afterwards is asked about again.
+#[gpui_kit::test]
+async fn a_scene_typed_in_after_close_anyway_is_asked_about_again(cx: &mut TestAppContext) {
+    let settings = Settings::new();
+    let two = crate::support::project(&[
+        ("a.md", "---\nid: s1\ntitle: One\n---\n\nAlpha.\n"),
+        ("b.md", "---\nid: s2\ntitle: Two\n---\n\nBravo.\n"),
+    ]);
+    let first = open(cx, session(two.path()), &settings, ThemeName::SlateDark).await;
+    type_text(cx, &first, "Alder ");
+    let Some(all) = writing(cx, &settings, 1, &[0]).await else {
+        return;
+    };
+    let scenes = ["a.md", "b.md"].map(|name| two.path().join("manuscript/Chapter").join(name));
+    let Some(_refusing) = scenes
+        .iter()
+        .map(|scene| refuse_writes(scene))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return;
+    };
+    bring_forward(cx, &first);
+    quit_by(cx, &first, Way::CtrlQ);
+    let both = [&first, &all[0].win];
+    let shown = |cx: &mut TestAppContext| -> Vec<usize> {
+        let mut at = Vec::new();
+        for (i, win) in both.iter().enumerate() {
+            if !crate::is_open(cx, win) {
+                continue;
+            }
+            crate::draw(cx, win);
+            if win.view.read_with(cx, |main, _| main.save_prompt.is_some()) {
+                at.push(i);
+            }
+        }
+        at
+    };
+    assert_eq!(shown(cx), vec![0]);
+    click_answer(cx, &first, "dialog-middle");
+    assert_eq!(shown(cx), vec![1], "the other window asks next");
+    bring_forward(cx, &first);
+    crate::support::press(cx, &first, "ctrl-end down end");
+    type_text(cx, &first, " Later");
+    let bodies = first.view.read_with(cx, |main, cx| {
+        let session = main.session().read(cx);
+        let ids = session.store().ids().to_vec();
+        ids.iter()
+            .map(|doc| session.body_now(*doc).unwrap())
+            .collect::<Vec<_>>()
+    });
+    assert!(
+        bodies[1].contains("Later") && !bodies[0].contains("Later"),
+        "{bodies:?}"
+    );
+    let other = all[0].win.clone();
+    bring_forward(cx, &other);
+    click_answer(cx, &other, "dialog-middle");
+    assert_eq!(shown(cx), vec![0], "the second scene is asked about");
+}

@@ -331,6 +331,36 @@ mod tests {
         }
     }
 
+    /// The file changed under the window after it read it: damaged, its
+    /// bytes are kept in a copy before a new file is written; gone, the
+    /// window's settings in memory are written with the new one.
+    #[test]
+    fn a_file_damaged_or_gone_after_the_window_read_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(config::FILE_NAME);
+        std::fs::write(&path, "settings:\n  font_size: 18\n").unwrap();
+        let mut file = ConfigFile::read(path.clone());
+        std::fs::write(&path, "settings: [\n").unwrap();
+        file.save_setting(Key::ColumnWidth, Value::Number(60.0))
+            .unwrap();
+        let copy = folder.path().join(config::DAMAGED_COPY);
+        assert_eq!(std::fs::read_to_string(copy).unwrap(), "settings: [\n");
+        std::fs::remove_file(&path).unwrap();
+        file.save_setting(Key::AutosaveDelay, Value::Number(7.0))
+            .unwrap();
+        let Read::Readable(read) = GlobalConfig::read(&path) else {
+            panic!("the new file reads");
+        };
+        let settings = read.settings.expect("written");
+        for (key, value) in [
+            (Key::FontSize, 18.0),
+            (Key::ColumnWidth, 60.0),
+            (Key::AutosaveDelay, 7.0),
+        ] {
+            assert_eq!(settings.get(key), Some(&Value::Number(value)), "{key:?}");
+        }
+    }
+
     #[test]
     fn a_damaged_config_that_cannot_be_copied_is_left_and_nothing_is_written() {
         let folder = tempfile::tempdir().unwrap();

@@ -388,6 +388,18 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b" [ ");
     }
 
+    /// A list that cannot be read for another reason than being missing,
+    /// here a folder in its place, is never written over.
+    #[test]
+    fn a_list_that_cannot_be_read_is_left_unwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        std::fs::create_dir(&path).unwrap();
+        let add = |list| Some(touched(list, dir.path(), "Alpha", None, "t".into()));
+        assert_eq!(change(&path, add).unwrap(), Changed::Unreadable);
+        assert!(path.is_dir());
+    }
+
     #[test]
     fn an_opened_project_goes_to_the_top_once_and_unknown_keys_stay() {
         let dir = tempfile::tempdir().unwrap();

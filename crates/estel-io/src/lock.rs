@@ -442,7 +442,7 @@ mod tests {
     #[test]
     fn starting_again_is_bounded_and_an_unknown_answer_opens() {
         for (check, taken, checks) in [
-            (never_named as fn(&File, &Path) -> Named, false, TRIES),
+            (never_named as fn(&File, &Path) -> Named, false, 3),
             (cannot_tell, true, 1),
             (still_named, true, 0),
         ] {
