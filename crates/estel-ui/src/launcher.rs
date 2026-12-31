@@ -13,7 +13,7 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use estel_assets::icons::{self, Weight};
-use estel_io::recent::{self, RecentProject};
+use estel_io::recent::{self, Closed, RecentProject, Snippet};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Action, AnyElement, App, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement,
@@ -511,12 +511,61 @@ impl MainWindow {
     }
 
     /// Lets go of the project the window holds, after its entry in the list
-    /// took its count. A list that cannot be written never stops it.
+    /// took its count and backdrop. A list that cannot be written never
+    /// stops it.
     pub(crate) fn let_go(&mut self, cx: &mut Context<Self>) {
         if !self.session.read(cx).is_released() {
-            self.remember_project(cx);
+            self.remember_close(cx);
         }
         self.session.update(cx, |session, _| session.release());
+    }
+
+    /// Writes the count, the time and the backdrop into the entry of the
+    /// project the window holds, as the list on disk has it now. A list that
+    /// lost the entry, cannot be read or is missing is left as it is.
+    fn remember_close(&mut self, cx: &App) {
+        let session = self.session.read(cx);
+        let (Some(file), Some(folder)) = (self.recents.file.clone(), session.folder()) else {
+            return;
+        };
+        let snippet = match self.backdrop_place(cx) {
+            Some((doc, block)) => session.backdrop(doc, block),
+            None => Snippet::Clear,
+        };
+        let words = Some(session.manuscript_words() as u64);
+        self.recents.list = match recent::closed(&file, folder, words, recent::now(), snippet) {
+            Ok(Closed::Written(list)) => list,
+            Ok(Closed::Missing) => Vec::new(),
+            Ok(left) => {
+                eprintln!("estel: {} is left as it is ({left:?})", file.display());
+                recent::read(&file)
+            }
+            Err(error) => {
+                eprintln!("estel: {error}");
+                recent::read(&file)
+            }
+        };
+        self.recents.current = None;
+        self.recents.card = None;
+    }
+
+    /// The scene and block of the caret in the focused pane's page; when it
+    /// has none, the first scene that page shows.
+    fn backdrop_place(&self, cx: &App) -> Option<(estel_workspace::DocId, usize)> {
+        let session = self.session.read(cx);
+        let pane = self.panes.workspace.active_pane();
+        if let Some(head) = self
+            .panes
+            .shown(pane)
+            .and_then(|page| page.read(cx).selection())
+            .map(|selection| selection.head)
+        {
+            let blocks = &session.store().get(head.doc)?.doc.blocks;
+            let block = blocks.iter().position(|block| block.id == head.block)?;
+            return Some((head.doc, block));
+        }
+        let scope = &self.panes.workspace.active_tab()?.scope;
+        Some((*session.docs_of(scope).first()?, 0))
     }
 }
 

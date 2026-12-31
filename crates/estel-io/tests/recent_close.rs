@@ -435,3 +435,17 @@ fn a_backdrop_too_large_loses_outline_ends_then_early_paragraphs_then_title_tail
     .collect();
     assert_eq!(titles, kept);
 }
+
+#[test]
+fn removing_an_entry_takes_its_backdrop_with_it() {
+    let f = folders();
+    put(&f, &two_entries(&f, &f.alpha));
+    let list = recent::removed(recent::read(&f.list), &f.alpha);
+    recent::write(&f.list, &list).unwrap();
+    let text = std::fs::read_to_string(&f.list).unwrap();
+    assert!(
+        !text.contains("backdrop") && !text.contains("Harbour"),
+        "{text}"
+    );
+    assert_eq!(recent::read(&f.list)[0].title, "Beta");
+}
