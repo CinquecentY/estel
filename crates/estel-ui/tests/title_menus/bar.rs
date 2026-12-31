@@ -36,7 +36,15 @@ struct Case {
     squeezed: bool,
 }
 
-const CASES: [Case; 8] = [
+const CASES: [Case; 9] = [
+    // Narrower than a window can be made, so that the title is at its
+    // least: the Estel button keeps its width all the same. Only the Estel
+    // button is checked here.
+    Case {
+        title: Some(LONG),
+        width: 360.0,
+        squeezed: true,
+    },
     Case {
         title: None,
         width: 1024.0,
@@ -122,6 +130,9 @@ async fn the_bar_shows_its_buttons_by_state_and_the_title_gives_way_first(cx: &m
                 }
             }
             _ => wrong.push(format!("{name}: no Estel button")),
+        }
+        if case.width < 1024.0 {
+            continue;
         }
         let story = place(cx, &win, "title-story-menu");
         let divider = place(cx, &win, "title-bar-divider");

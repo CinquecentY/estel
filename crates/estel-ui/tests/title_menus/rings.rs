@@ -44,6 +44,10 @@ struct Stop {
     neighbours: &'static [&'static str],
 }
 
+/// The window's buttons, drawn by the program only on the systems that
+/// leave them to it: checked where they are drawn.
+const DRAWN_ON_SOME_SYSTEMS: [&str; 3] = ["window-minimise", "window-maximise", "window-close"];
+
 /// Checks the ring that shows now against `stop`.
 fn check(cx: &mut TestAppContext, win: &Win, stop: &Stop, wrong: &mut Vec<String>) {
     let Some(control) = place(cx, win, stop.id) else {
@@ -83,6 +87,7 @@ fn check(cx: &mut TestAppContext, win: &Win, stop: &Stop, wrong: &mut Vec<String
                 ));
             }
             Some(_) => {}
+            None if DRAWN_ON_SOME_SYSTEMS.contains(neighbour) => {}
             None => wrong.push(format!("{}: no {neighbour} to check", stop.id)),
         }
     }
@@ -103,28 +108,84 @@ const BAR_STOPS: [Stop; 2] = [
             "title-bar-divider",
             "title-estel-menu",
             "title-bar-quick-open",
+            "title-bar-left-dock",
+            "window-minimise",
+            "window-maximise",
+            "window-close",
         ],
     },
 ];
 
+/// On the Launcher the Estel button stands alone in the bar.
+const LAUNCHER_ESTEL: Stop = Stop {
+    id: "title-estel-menu",
+    reach: Reach::Outside,
+    frame: "title-bar",
+    neighbours: &["window-minimise", "window-maximise", "window-close"],
+};
+
 /// `Tab` from nothing goes to the Estel button, then the story's; each
 /// shows its ring clear of the hairline, the other button and the bar's
 /// edges; a press of the pointer puts it out.
+///
+/// At the narrowest window, with a title long enough to fill the bar, the
+/// story button's ring keeps clear of the dock toggle and the window's
+/// buttons too.
 #[gpui_kit::test]
 async fn the_bar_buttons_ring_clear_of_their_neighbours(cx: &mut TestAppContext) {
+    let long = "The Exceedingly Long and Winding Chronicle of the Last Lighthouse \
+        Keeper of the Northern Reaches and Everything That Came After";
+    let mut wrong = Vec::new();
+    for (title, width) in [("A", 1440.0), (long, 1024.0)] {
+        let dir = tempfile::tempdir().unwrap();
+        estel_io::project::write_plain_project(dir.path(), title, &[("a.md", "One.\n")]).unwrap();
+        let (session, _) = WorkspaceSession::open_project(dir.path()).unwrap();
+        let settings = Settings::default();
+        let win = open_with(cx, session, Some(&settings), record_open).await;
+        let visual = VisualTestContext::from_window(win.handle, cx);
+        visual.simulate_resize(size(px(width), px(800.0)));
+        visual.simulate_scale_factor_change(1.25);
+        draw(cx, &win);
+        with(cx, &win, |window, cx| window.blur(cx));
+        let mut found = Vec::new();
+        for stop in &BAR_STOPS {
+            press(cx, &win, "tab");
+            check(cx, &win, stop, &mut found);
+        }
+        wrong.extend(found.into_iter().map(|line| format!("at {width}: {line}")));
+        click(cx, &win, "title-bar-caption");
+        if place(cx, &win, "focus-ring-edge").is_some() {
+            wrong.push(format!("at {width}: a press leaves the ring"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// On the Launcher, `Tab` comes to the Estel button after the list; its
+/// ring keeps to the bar and clear of the window's buttons.
+#[gpui_kit::test]
+async fn the_launchers_estel_button_rings_clear_of_its_neighbours(cx: &mut TestAppContext) {
     let settings = Settings::default();
-    let (win, _dir) = open_project(cx, &settings).await;
+    let win = open_with(cx, WorkspaceSession::empty(), Some(&settings), record_open).await;
     VisualTestContext::from_window(win.handle, cx).simulate_scale_factor_change(1.25);
     with(cx, &win, |window, cx| window.blur(cx));
-    let mut wrong = Vec::new();
-    for stop in &BAR_STOPS {
+    let on_estel = |cx: &mut TestAppContext| {
+        with(cx, &win, |window, _| {
+            window
+                .try_find("title-estel-menu".to_owned())
+                .and_then(|found| found.focused())
+                == Some(true)
+        })
+    };
+    for _ in 0..12 {
+        if on_estel(cx) {
+            break;
+        }
         press(cx, &win, "tab");
-        check(cx, &win, stop, &mut wrong);
     }
-    click(cx, &win, "title-bar-caption");
-    if place(cx, &win, "focus-ring-edge").is_some() {
-        wrong.push("a press leaves the ring".to_owned());
-    }
+    assert!(on_estel(cx), "Tab reaches the Estel button");
+    let mut wrong = Vec::new();
+    check(cx, &win, &LAUNCHER_ESTEL, &mut wrong);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
