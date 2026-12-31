@@ -86,7 +86,30 @@ async fn launcher(cx: &mut TestAppContext, settings: &Settings) -> Win {
 #[gpui_kit::test]
 async fn the_first_frame_has_no_backdrop_and_the_next_one_starts_it(cx: &mut TestAppContext) {
     let settings = Settings::new();
-    let win = launcher(cx, &settings).await;
+    cx.update(gpui_kit::init);
+    cx.update(estel_ui::prepare_app);
+    let config = estel_ui::ConfigFile::read(settings.config_file());
+    let (handle, view) = cx
+        .update(|cx| {
+            estel_ui::open_main_window_keeping_place(
+                cx,
+                ThemeName::SlateDark,
+                WorkspaceSession::empty(),
+                config,
+            )
+        })
+        .await
+        .expect("the window opens");
+    let win = Win { handle, view };
+    let first = cx
+        .update_window(win.handle, |_, window, _| {
+            (
+                window.try_find("launcher-column").is_some(),
+                window.try_find("backdrop-page").is_some(),
+            )
+        })
+        .unwrap();
+    assert_eq!(first, (true, false), "the first frame: the launcher alone");
     assert!(bounds(cx, &win, "backdrop-page").is_some());
     assert!(asks_for_a_frame(cx, &win), "the panels fade in");
 }
