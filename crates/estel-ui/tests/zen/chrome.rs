@@ -7,7 +7,8 @@ use gpui_kit::{Bounds, Pixels};
 
 use super::*;
 
-/// Every part of the chrome, by the element that draws it.
+/// Every part of the chrome, by the element that draws it. The three
+/// window buttons are drawn only where the program draws its own frame.
 const PARTS: [&str; 14] = [
     "title-bar-caption",
     "window-minimise",
@@ -87,6 +88,7 @@ async fn every_part(cx: &mut TestAppContext) -> (Win, Vec<(&'static str, Bounds<
     focus_page(cx, &win);
     let parts = PARTS
         .iter()
+        .filter(|part| !(cfg!(target_os = "linux") && part.starts_with("window-")))
         .map(|part| (*part, bounds_of(cx, &win, part)))
         .collect();
     (win, parts)
@@ -100,7 +102,12 @@ async fn no_part_of_the_chrome_takes_a_press_a_hover_a_wheel_or_the_focus(cx: &m
         for input in ["press", "hover", "wheel", "tab", "f6"] {
             // Each part in a window of its own, so that each is met at the
             // same moment of the fade.
-            for index in 0..PARTS.len() {
+            let drawn = if cfg!(target_os = "linux") {
+                PARTS.len() - 3
+            } else {
+                PARTS.len()
+            };
+            for index in 0..drawn {
                 let (win, parts) = every_part(cx).await;
                 press(cx, &win, "ctrl-k z");
                 wait(cx, &win, ms);
