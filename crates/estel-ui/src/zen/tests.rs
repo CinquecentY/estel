@@ -111,3 +111,28 @@ fn the_grown_page_has_room_for_exactly_what_it_grew_by() {
         (Rect::new(284.0, 0.0, 1140.0, 900.0), 96.0, 474.0)
     );
 }
+
+#[test]
+fn zen_shows_a_failed_save_once_as_it_begins_and_once_per_new_failure() {
+    // (Zen on, a failure stands, Zen begins now, failures seen, failures
+    // now, the cue shows)
+    let table = [
+        (true, true, true, 0, 1, true),
+        (true, true, true, 1, 1, true),
+        (true, true, false, 1, 1, false),
+        (true, true, false, 1, 2, true),
+        (true, false, true, 0, 0, false),
+        (true, false, false, 1, 2, false),
+        (false, true, false, 1, 2, false),
+        (false, true, true, 0, 1, false),
+        (false, false, false, 0, 0, false),
+    ];
+    let wrong: Vec<String> = table
+        .iter()
+        .filter(|(zen, standing, entering, seen, now, shows)| {
+            save_cue(*zen, *standing, *entering, *seen, *now) != *shows
+        })
+        .map(|row| format!("{row:?}"))
+        .collect();
+    assert!(wrong.is_empty(), "wrong: {}", wrong.join(", "));
+}

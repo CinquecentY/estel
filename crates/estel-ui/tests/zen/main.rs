@@ -19,6 +19,7 @@ mod drawn;
 mod hint;
 mod ink;
 mod place;
+mod save_cue;
 mod tools;
 
 const MANIFEST: &str = "title: Quiet

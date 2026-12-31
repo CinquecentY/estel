@@ -3,6 +3,7 @@
 //! hint at the bottom says how to leave and fades after a few seconds.
 //! Nothing of it is kept when the window closes.
 
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use estel_workspace::shell::Rect;
@@ -48,6 +49,15 @@ pub struct ZenState {
     panes: usize,
     /// Draws the window again when the hint starts to fade.
     _hint: Option<Task<()>>,
+    /// The count of failed saves the cue last looked at.
+    failures: u64,
+}
+
+/// Whether Zen, which hides the status bar, shows a failed save's cue:
+/// while a save has failed, once as Zen begins and once for each failure
+/// that begins while it is on; never for another try of the same one.
+fn save_cue(zen: bool, standing: bool, entering: bool, seen: u64, now: u64) -> bool {
+    zen && standing && (entering || now != seen)
 }
 
 /// How strong the chrome is drawn: `since_on` since Zen Mode started while
@@ -203,9 +213,49 @@ impl MainWindow {
                 timer.await;
                 let _ = this.update(cx, |_, cx| cx.notify());
             })),
+            failures: 0,
         };
         self.give_pages_settings(cx);
+        self.cue_failed_save(true, window, cx);
         cx.notify();
+    }
+
+    /// Shows the status bar's words about a failed save as a toast, with
+    /// its Retry, when [`save_cue`] says Zen hides them now.
+    pub(crate) fn cue_failed_save(
+        &mut self,
+        entering: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let state = self.session.read(cx).save_state();
+        let standing = !state.failed.is_empty();
+        let shows = save_cue(
+            self.zen_on(),
+            standing,
+            entering,
+            self.zen.failures,
+            state.failures,
+        );
+        self.zen.failures = state.failures;
+        if !shows {
+            return;
+        }
+        let this = cx.entity().downgrade();
+        let retry: crate::kit::toast::LinkAction = Rc::new(move |_, cx| {
+            let _ = this.update(cx, |main, cx| main.save_in_background(cx));
+        });
+        let content = crate::kit::toast::ToastContent {
+            text: shown_text::COULDNT_SAVE.into(),
+            links: vec![crate::kit::toast::ToastLink {
+                label: shown_text::RETRY.into(),
+                action: retry,
+            }],
+            offers_undo: false,
+        };
+        self.overlays
+            .toast
+            .update(cx, |toast, cx| toast.show(content, window, cx));
     }
 
     fn leave_zen(&mut self, cx: &mut Context<Self>) {

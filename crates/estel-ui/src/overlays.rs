@@ -123,7 +123,13 @@ impl MainWindow {
                 this.scene_changed(cx);
             },
         );
-        self._page_watch = vec![session];
+        // Zen hides the status bar: a failed save shows as a toast there.
+        let saving = cx.observe_in(
+            &self.session,
+            window,
+            |this: &mut MainWindow, _, window, cx| this.cue_failed_save(false, window, cx),
+        );
+        self._page_watch = vec![session, saving];
         self.hook_quick_open(cx);
         self.hook_title_menus(cx);
         let views: Vec<_> = self
