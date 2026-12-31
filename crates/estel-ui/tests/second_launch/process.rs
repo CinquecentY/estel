@@ -42,17 +42,32 @@ fn estel(config: &Path) -> Command {
     command
 }
 
-/// Waits for `child` to end, at most the bound; kills it when it does not.
-fn ended(child: &mut Child) -> Option<ExitStatus> {
-    for _ in 0..BOUND.as_millis() / 20 {
-        if let Ok(Some(status)) = child.try_wait() {
-            return Some(status);
-        }
-        std::thread::sleep(Duration::from_millis(20));
+/// A program this test started: ended and waited for when dropped, so
+/// that a failing test leaves none running.
+struct Started(Child);
+
+impl Started {
+    fn spawn(command: &mut Command) -> Self {
+        Self(command.spawn().unwrap())
     }
-    let _ = child.kill();
-    let _ = child.wait();
-    None
+
+    /// Waits for the program to end, at most the bound.
+    fn ended(&mut self) -> Option<ExitStatus> {
+        for _ in 0..BOUND.as_millis() / 20 {
+            if let Ok(Some(status)) = self.0.try_wait() {
+                return Some(status);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        None
+    }
+}
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 /// The next thing handed to `inbox`, within the bound.
@@ -131,15 +146,15 @@ fn a_second_start_hands_its_folder_over_touches_nothing_and_ends() {
                 Some(place.path().join("gone"))
             }
         };
-        let mut child = command.spawn().unwrap();
-        let Some(handed) = taken_from(&inbox) else {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("{named:?}: nothing was handed over in time");
-        };
-        assert_eq!(handed.folder, sent, "{named:?}");
-        handed.answer(true);
-        let status = ended(&mut child);
+        let mut child = Started::spawn(&mut command);
+        let handed = taken_from(&inbox);
+        let folder = handed.as_ref().map(|handed| handed.folder.clone());
+        if let Some(handed) = handed {
+            handed.answer(true);
+        }
+        let status = child.ended();
+        drop(child);
+        assert_eq!(folder, Some(sent), "{named:?}: handed over in time");
         assert!(status.is_some_and(|s| s.success()), "{named:?}: {status:?}");
         assert!(
             snapshot(place.path()) == project_before,
@@ -174,7 +189,7 @@ fn a_second_program_ends_and_the_first_keeps_the_only_lock() {
         &[("a.md", "---\nid: s1\ntitle: One\n---\n\nWords.\n")],
     )
     .unwrap();
-    let mut first = estel(config.path()).arg(&story).spawn().unwrap();
+    let first = Started::spawn(estel(config.path()).arg(&story));
     // The channel is made before any project opens, so a lock on the
     // project means the first program listens.
     let lock = story.join(".story/.lock");
@@ -182,16 +197,11 @@ fn a_second_program_ends_and_the_first_keeps_the_only_lock() {
         std::thread::sleep(Duration::from_millis(50));
         lock.exists()
     });
-    if !ready {
-        let _ = first.kill();
-        let _ = first.wait();
-        panic!("the first program did not open the project in time");
-    }
-    let mut second = estel(config.path()).arg(&story).spawn().unwrap();
-    let status = ended(&mut second);
+    assert!(ready, "the first program opens the project in time");
+    let mut second = Started::spawn(estel(config.path()).arg(&story));
+    let status = second.ended();
     let lock_kept = lock.exists();
-    let _ = first.kill();
-    let _ = first.wait();
+    drop((first, second));
     assert!(
         status.is_some_and(|s| s.success()),
         "the second ends well: {status:?}"
