@@ -137,6 +137,9 @@ icons! {
     // The menu of a recent project.
     "image" => IMAGE,
     "folder-open" => FOLDER_OPEN,
+    // The Estel menu.
+    "info" => INFO,
+    "sign-out" => SIGN_OUT,
 }
 
 /// Where asset paths of icons start.
@@ -251,6 +254,9 @@ mod tests {
         // Named by the menu of a recent project.
         "image",
         "folder-open",
+        // Named by the Estel menu.
+        "info",
+        "sign-out",
     ];
 
     /// The icons that are drawn in Duotone when active.

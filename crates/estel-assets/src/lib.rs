@@ -1,5 +1,5 @@
 //! Files compiled into the program: the static fonts, the icons, the mark, the
-//! sample scenes and the Launcher's texts.
+//! sample scenes, the Launcher's texts and the licence texts.
 
 pub mod icons;
 pub mod mark;
@@ -62,6 +62,11 @@ pub const SPLASH_LINES: &str = include_str!("../splashes.txt");
 /// opening of *Pride and Prejudice*, one paragraph per line, with a blank line
 /// between paragraphs.
 pub const BACKDROP_DEFAULT: &str = include_str!("../backdrop_default.txt");
+
+/// The licence texts of Estel and of every package built into it, as
+/// `cargo xtask build-licences` writes them. Nothing reads them until the
+/// writer asks to see them.
+pub const LICENCES: &str = include_str!("../licences.txt");
 
 #[cfg(test)]
 mod launcher_texts {
