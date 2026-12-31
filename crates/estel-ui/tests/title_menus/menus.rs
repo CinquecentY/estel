@@ -5,6 +5,8 @@ use estel_ui::keymap::Shortcut;
 use estel_ui::kit::menu::MenuEntry;
 use estel_ui::title_bar::TitleMenu;
 
+use std::rc::Rc;
+
 use super::*;
 
 /// A row as the design writes it: icon, label, shortcut; `None` for the
@@ -231,30 +233,60 @@ async fn no_menu_opens_over_a_floating_window(cx: &mut TestAppContext) {
     }
 }
 
-/// What a row did, seen from outside.
+/// What a row did, seen from outside: how many times each surface
+/// opened, the opener was handed a path, and the Launcher came; and
+/// whether a folder was asked for (the test platform only says whether).
 #[derive(Debug, Clone, PartialEq, Default)]
 struct Done {
-    new_project: bool,
+    new_project: usize,
     folder_asked: bool,
-    settings: bool,
-    about: bool,
+    settings: usize,
+    about: usize,
     opened: usize,
-    launcher: bool,
+    launcher: usize,
 }
 
-fn done(cx: &mut TestAppContext, win: &Win) -> Done {
-    let opened = opened().len();
-    let folder_asked = cx.did_prompt_for_paths();
-    let settings = shows(cx, win, "settings");
-    let about = shows(cx, win, "about");
-    win.view.read_with(cx, |main, cx| Done {
-        new_project: main.new_project_dialog().is_some(),
-        folder_asked,
-        settings,
-        about,
-        opened,
-        launcher: main.session().read(cx).folder().is_none(),
-    })
+/// Counts every time a surface opens or the Launcher comes, from each
+/// change of the window on.
+fn count_opens(cx: &mut TestAppContext, win: &Win) -> (Rc<RefCell<Done>>, gpui_kit::Subscription) {
+    let done = Rc::new(RefCell::new(Done::default()));
+    let state = |main: &estel_ui::MainWindow, cx: &gpui_kit::App| {
+        [
+            main.new_project_dialog().is_some(),
+            main.settings_panel()
+                .is_some_and(|panel| !panel.is_closing()),
+            main.about().is_some(),
+            main.session().read(cx).folder().is_none(),
+        ]
+    };
+    let was = RefCell::new(win.view.read_with(cx, |main, cx| state(main, cx)));
+    let counts = done.clone();
+    let subscription = cx.update(|cx| {
+        cx.observe(&win.view, move |view, cx| {
+            let now = state(view.read(cx), cx);
+            let came: Vec<usize> = was
+                .borrow()
+                .iter()
+                .zip(now)
+                .map(|(before, now)| usize::from(now && !before))
+                .collect();
+            let counts = &mut *counts.borrow_mut();
+            counts.new_project += came[0];
+            counts.settings += came[1];
+            counts.about += came[2];
+            counts.launcher += came[3];
+            *was.borrow_mut() = now;
+        })
+    });
+    (done, subscription)
+}
+
+fn done(cx: &mut TestAppContext, counts: &Rc<RefCell<Done>>) -> Done {
+    Done {
+        opened: opened().len(),
+        folder_asked: cx.did_prompt_for_paths(),
+        ..counts.borrow().clone()
+    }
 }
 
 /// How a row is chosen.
@@ -275,7 +307,7 @@ async fn each_row_acts_once_after_its_menu_closed(cx: &mut TestAppContext) {
             0,
             "new-project",
             Done {
-                new_project: true,
+                new_project: 1,
                 ..Done::default()
             },
         ),
@@ -284,7 +316,7 @@ async fn each_row_acts_once_after_its_menu_closed(cx: &mut TestAppContext) {
             2,
             "settings",
             Done {
-                settings: true,
+                settings: 1,
                 ..Done::default()
             },
         ),
@@ -293,7 +325,7 @@ async fn each_row_acts_once_after_its_menu_closed(cx: &mut TestAppContext) {
             4,
             "about-estel",
             Done {
-                about: true,
+                about: 1,
                 ..Done::default()
             },
         ),
@@ -302,7 +334,7 @@ async fn each_row_acts_once_after_its_menu_closed(cx: &mut TestAppContext) {
             0,
             "project-settings",
             Done {
-                settings: true,
+                settings: 1,
                 ..Done::default()
             },
         ),
@@ -331,6 +363,7 @@ async fn each_row_acts_once_after_its_menu_closed(cx: &mut TestAppContext) {
         for how in [Choose::Press, Choose::Keys, Choose::Palette] {
             let settings = Settings::default();
             let (win, _dir) = open_project(cx, &settings).await;
+            let (counts, _watch) = count_opens(cx, &win);
             match how {
                 Choose::Press => {
                     click(cx, &win, button(menu));
@@ -358,7 +391,7 @@ async fn each_row_acts_once_after_its_menu_closed(cx: &mut TestAppContext) {
             if open_menu(cx, &win).is_some() {
                 wrong.push(format!("{command} by {how:?}: the menu stays"));
             }
-            let got = done(cx, &win);
+            let got = done(cx, &counts);
             if got != expected {
                 wrong.push(format!("{command} by {how:?}: {got:?}"));
             }
