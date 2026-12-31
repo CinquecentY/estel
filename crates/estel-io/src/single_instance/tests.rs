@@ -87,7 +87,7 @@ fn a_message_carries_exactly_a_path_or_none_and_refuses_anything_else() {
 }
 
 #[test]
-fn a_start_ends_retries_listens_or_goes_on_and_stops_retrying_at_the_bound() {
+fn a_start_ends_retries_or_goes_on_and_stops_retrying_at_the_bound() {
     let soon = Duration::ZERO;
     let last = RETRY_FOR - STEP;
     let late = RETRY_FOR;
@@ -101,8 +101,6 @@ fn a_start_ends_retries_listens_or_goes_on_and_stops_retrying_at_the_bound() {
         (Found::Closed, soon, Step::Retry),
         (Found::Closed, last, Step::Retry),
         (Found::Closed, late, Step::GoOn),
-        (Found::Made, soon, Step::Listen),
-        (Found::Made, late, Step::Listen),
         (Found::Busy, soon, Step::Retry),
         (Found::Busy, last, Step::Retry),
         (Found::Busy, late, Step::GoOn),

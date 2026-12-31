@@ -25,13 +25,13 @@ mod sys;
 /// connecting. Without one in time the running program counts as hung.
 pub const ANSWER_WITHIN: Duration = Duration::from_secs(3);
 /// The pause before a start asks again.
-pub const STEP: Duration = Duration::from_millis(50);
+const STEP: Duration = Duration::from_millis(50);
 /// How long in all a start keeps asking a program that is just starting or
 /// ending, before it goes on without a channel.
-pub const RETRY_FOR: Duration = Duration::from_secs(1);
+const RETRY_FOR: Duration = Duration::from_secs(1);
 /// The longest path a message carries, in bytes: Windows' longest path is
 /// 32,767 UTF-16 units, 65,534 bytes.
-pub const MOST_BYTES: usize = 65_536;
+const MOST_BYTES: usize = 65_536;
 
 /// The channel of one settings folder: two spellings of one folder give
 /// one channel, two folders two.
@@ -51,7 +51,7 @@ impl Channel {
 }
 
 /// The message for `folder`, or for no folder.
-pub fn encode(folder: Option<&Path>) -> Vec<u8> {
+fn encode(folder: Option<&Path>) -> Vec<u8> {
     let body = folder.map(units).unwrap_or_default();
     let mut message = (body.len() as u32).to_le_bytes().to_vec();
     message.extend(body);
@@ -95,7 +95,7 @@ fn path_of(bytes: &[u8]) -> Option<PathBuf> {
 
 /// Why a message was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Refused {
+enum Refused {
     /// Its length is over the bound, does not match, or is cut off.
     Length,
     /// It holds no path a person could have given: a NUL inside, a
@@ -104,7 +104,7 @@ pub enum Refused {
 }
 
 /// The folder a whole message names, or none.
-pub fn decode(message: &[u8]) -> Result<Option<PathBuf>, Refused> {
+fn decode(message: &[u8]) -> Result<Option<PathBuf>, Refused> {
     let (length, body) = message.split_first_chunk::<4>().ok_or(Refused::Length)?;
     let size = u32::from_le_bytes(*length) as usize;
     if size > MOST_BYTES || size != body.len() {
@@ -122,7 +122,7 @@ pub fn decode(message: &[u8]) -> Result<Option<PathBuf>, Refused> {
 
 /// What a start found when it asked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Found {
+enum Found {
     /// The running program answered: it took the message, or it did not
     /// (it is ending).
     Answered { taken: bool },
@@ -132,8 +132,6 @@ pub enum Found {
     /// The connection broke, or the other side closed it before it
     /// answered: the program is ending.
     Closed,
-    /// Nobody holds the channel and this start made it.
-    Made,
     /// The channel can be neither reached nor made now: a program is just
     /// starting or ending.
     Busy,
@@ -143,19 +141,17 @@ pub enum Found {
 
 /// What a start does next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Step {
+enum Step {
     /// The running program has it: the start ends.
     End,
     /// Ask again after [`STEP`].
     Retry,
-    /// This start runs the program and listens.
-    Listen,
     /// Start as before without a channel.
     GoOn,
 }
 
 /// What comes after `found`, when the start has been asking for `waited`.
-pub fn next(found: Found, waited: Duration) -> Step {
+fn next(found: Found, waited: Duration) -> Step {
     let again = if waited + STEP <= RETRY_FOR {
         Step::Retry
     } else {
@@ -164,7 +160,6 @@ pub fn next(found: Found, waited: Duration) -> Step {
     match found {
         Found::Answered { taken: true } => Step::End,
         Found::Answered { taken: false } | Found::Closed | Found::Busy => again,
-        Found::Made => Step::Listen,
         Found::NoAnswer | Found::NotOurs => Step::GoOn,
     }
 }
@@ -246,31 +241,30 @@ pub fn hand_over_or_listen(channel: &Channel, folder: Option<&Path>) -> Start {
     let message = encode(folder);
     let began = Instant::now();
     loop {
-        let (found, made) = ask(channel, &message);
+        let found = match ask(channel, &message) {
+            Ok(server) => return Start::Listening(listen(server)),
+            Err(found) => found,
+        };
         let waited = began.elapsed();
         match next(found, waited) {
             Step::End => return Start::HandedOver,
-            Step::Listen => match made {
-                Some(server) => return Start::Listening(listen(server)),
-                None => return Start::Alone("the channel was not kept".into()),
-            },
             Step::GoOn => return Start::Alone(format!("{found:?} after {waited:?}")),
             Step::Retry => std::thread::sleep(STEP),
         }
     }
 }
 
-/// One try: hand the message over, or make the channel.
-fn ask(channel: &Channel, message: &[u8]) -> (Found, Option<sys::Server>) {
+/// One try: hand the message over and say what came of it, or make the
+/// channel when nobody holds it.
+fn ask(channel: &Channel, message: &[u8]) -> Result<sys::Server, Found> {
     match sys::connect(&channel.key) {
-        Ok(connection) => (exchange(connection, message.to_vec()), None),
-        Err(sys::Reach::Busy) => (Found::Busy, None),
-        Err(sys::Reach::NotOurs) => (Found::NotOurs, None),
-        Err(sys::Reach::Missing) => match sys::Server::make(&channel.key) {
-            Ok(server) => (Found::Made, Some(server)),
-            Err(sys::Reach::NotOurs) => (Found::NotOurs, None),
-            Err(_) => (Found::Busy, None),
-        },
+        Ok(connection) => Err(exchange(connection, message.to_vec())),
+        Err(sys::Reach::Busy) => Err(Found::Busy),
+        Err(sys::Reach::NotOurs) => Err(Found::NotOurs),
+        Err(sys::Reach::Missing) => sys::Server::make(&channel.key).map_err(|reach| match reach {
+            sys::Reach::NotOurs => Found::NotOurs,
+            _ => Found::Busy,
+        }),
     }
 }
 

@@ -46,6 +46,10 @@ pub(super) type Connection = File;
 /// Memory the system handed over, freed with `LocalFree`.
 struct Local(HLOCAL);
 
+// SAFETY: the memory belongs to this value alone, is only read through it,
+// and is freed once, on whichever thread drops it.
+unsafe impl Send for Local {}
+
 impl Drop for Local {
     fn drop(&mut self) {
         // SAFETY: the pointer came from a call that hands its memory to the
@@ -87,9 +91,6 @@ impl User {
                 &mut needed,
             )
         }?;
-        if needed as usize > buffer.len() * 8 {
-            return Err(std::io::Error::other("the token's user did not fit"));
-        }
         Ok(Self(buffer))
     }
 
@@ -194,10 +195,6 @@ pub(super) struct Server {
     rights: Local,
     waiting: Option<OwnedHandle>,
 }
-
-// SAFETY: the server moves to the listener thread once and is used only
-// there; the descriptor `rights` points to is read, never shared.
-unsafe impl Send for Server {}
 
 impl Server {
     /// Makes the channel; refused when the name is there already.
