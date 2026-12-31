@@ -165,7 +165,8 @@ pub enum Changed {
 }
 
 /// The one way the list is written: `edit` gets the list as the file holds
-/// it now (empty when there is none), so what another window wrote stays,
+/// it now (empty when there is none, or the file holds only white space),
+/// so what another window wrote stays,
 /// and gives the list to write, or none when nothing changes. A list that
 /// cannot be read is never written over.
 pub fn change(
@@ -173,6 +174,7 @@ pub fn change(
     edit: impl FnOnce(Vec<RecentProject>) -> Option<Vec<RecentProject>>,
 ) -> Result<Changed, FileError> {
     let (list, missing) = match std::fs::read(path) {
+        Ok(bytes) if bytes.trim_ascii().is_empty() => (Vec::new(), true),
         Ok(bytes) => match serde_json::from_slice::<Vec<RecentProject>>(&bytes) {
             Ok(list) => (list, false),
             Err(_) => return Ok(Changed::Unreadable),
@@ -365,6 +367,25 @@ mod tests {
         std::fs::write(&path, b"{not json").unwrap();
         assert!(read(&path).is_empty());
         assert_eq!(std::fs::read(&path).unwrap(), b"{not json");
+    }
+
+    /// An empty file, or one of white space only, is a missing list: the
+    /// next project opened writes a list there. A file with anything else
+    /// that cannot be read stays as it is.
+    #[test]
+    fn an_empty_list_file_counts_as_missing_and_a_damaged_one_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        let add = |list| Some(touched(list, dir.path(), "Alpha", None, "t".into()));
+        for empty in [&b""[..], b"  \n\t \r\n"] {
+            std::fs::write(&path, empty).unwrap();
+            assert_eq!(change(&path, |_| None).unwrap(), Changed::Missing);
+            assert!(matches!(change(&path, add).unwrap(), Changed::Written(_)));
+            assert_eq!(read(&path).len(), 1, "{empty:?}");
+        }
+        std::fs::write(&path, b" [ ").unwrap();
+        assert_eq!(change(&path, add).unwrap(), Changed::Unreadable);
+        assert_eq!(std::fs::read(&path).unwrap(), b" [ ");
     }
 
     #[test]
