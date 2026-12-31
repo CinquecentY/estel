@@ -275,12 +275,13 @@ impl MainWindow {
 
     /// `Show Project Folder`: the project's folder in the system's file
     /// manager.
-    pub(crate) fn show_project_folder(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn show_project_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(folder) = self.session.read(cx).folder().map(Path::to_path_buf) else {
             return;
         };
         if let Err(error) = (hands(cx).open)(&folder) {
             eprintln!("estel: {}: {error}", folder.display());
+            self.toast(shown::FOLDER_DID_NOT_OPEN, window, cx);
         }
     }
 

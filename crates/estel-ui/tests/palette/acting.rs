@@ -255,6 +255,7 @@ struct Seen {
     find: bool,
     peek: bool,
     zen: bool,
+    toast: Option<String>,
 }
 
 fn seen(cx: &mut TestAppContext, win: &Win) -> Seen {
@@ -279,6 +280,7 @@ fn seen(cx: &mut TestAppContext, win: &Win) -> Seen {
         let page = main.prose().read(cx);
         Seen {
             over: main.over(),
+            toast: main.overlays.toast.read(cx).state().text(),
             palette: main.palette().map(|palette| palette.mode),
             tabs: main
                 .panes
@@ -351,11 +353,7 @@ pub fn run_command(cx: &mut TestAppContext, win: &Win, id: &str) {
 
 /// The commands that show though running them may change nothing, each
 /// with its reason.
-const MAY_CHANGE_NOTHING: [(&str, &str); 5] = [
-    (
-        "show-project-folder",
-        "it hands the folder to another program, which a test never starts",
-    ),
+const MAY_CHANGE_NOTHING: [(&str, &str); 4] = [
     ("paste", "the palette does not look into the clipboard"),
     (
         "paste-as-plain-text",

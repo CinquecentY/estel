@@ -59,6 +59,31 @@ async fn open_log_folder_makes_the_folder_then_opens_it(cx: &mut TestAppContext)
     }
 }
 
+/// When the opener fails, Show Project Folder says so in a toast, as the
+/// Launcher's Show in Folder does, by its menu row and by the palette.
+#[gpui_kit::test]
+async fn a_project_folder_that_does_not_open_says_so(cx: &mut TestAppContext) {
+    for way in [Way::StoryMenu, Way::Palette] {
+        let dir = project(&[("a.md", "---\nid: scn_0000000a\ntitle: A\n---\n\nAlpha.\n")]);
+        let (session, _) = WorkspaceSession::open_project(dir.path()).unwrap();
+        let settings = Settings::default();
+        let win = open_with(cx, session, Some(&settings), refuse_open).await;
+        match way {
+            Way::StoryMenu => {
+                click(cx, &win, "title-story-menu");
+                click(cx, &win, ("menu-row", 1usize));
+                wait(cx, &win, 300);
+            }
+            Way::Palette => run_command(cx, &win, "show-project-folder"),
+        }
+        assert_eq!(
+            toast_text(cx, &win).as_deref(),
+            Some(shown::FOLDER_DID_NOT_OPEN),
+            "{way:?}"
+        );
+    }
+}
+
 /// When the opener fails, Open Log Folder says so in a toast.
 #[gpui_kit::test]
 async fn a_log_folder_that_does_not_open_says_so(cx: &mut TestAppContext) {
