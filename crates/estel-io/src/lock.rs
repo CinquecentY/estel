@@ -324,7 +324,9 @@ mod tests {
         let lock = ProjectLock::acquire(&path).unwrap();
         let moved = std::fs::rename(&path, folder.path().join("old"));
         if let Err(error) = moved {
-            assert!(cfg!(windows), "{error}");
+            if cfg!(unix) {
+                panic!("{error}");
+            }
             eprintln!("skipped: the system keeps the open file's name ({error})");
             return;
         }
