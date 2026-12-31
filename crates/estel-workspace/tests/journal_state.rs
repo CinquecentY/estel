@@ -442,22 +442,30 @@ async fn a_close_during_a_running_save_writes_the_newest_text_last(cx: &mut Test
 #[test]
 fn a_failure_while_a_journal_write_is_held_still_ends() {
     use estel_workspace::writer::{Snapshot, Writer};
-    let (dir, _session) = project(&[ONE]);
-    let root = dir.path().to_path_buf();
-    let writer = Writer::start(&root, estel_io::gate::WriteGate::new(Some(&root)));
-    writer.hold_journal(true);
-    writer.mirror(Snapshot {
-        scene: "scn_0000000a".into(),
-        path: "manuscript/Chapter/a.md".into(),
-        file: root.join("manuscript/Chapter/a.md"),
-        revision: 1,
-        base_hash: String::new(),
-        doc: estel_core::SceneDoc::parse(ONE.1).unwrap(),
-        stamp: None,
+    let (ended, ends) = std::sync::mpsc::channel();
+    // A hang fails here with a message, and the thread is left behind.
+    std::thread::spawn(move || {
+        let (dir, _session) = project(&[ONE]);
+        let root = dir.path().to_path_buf();
+        let writer = Writer::start(&root, estel_io::gate::WriteGate::new(Some(&root)));
+        writer.hold_journal(true);
+        writer.mirror(Snapshot {
+            scene: "scn_0000000a".into(),
+            path: "manuscript/Chapter/a.md".into(),
+            file: root.join("manuscript/Chapter/a.md"),
+            revision: 1,
+            base_hash: String::new(),
+            doc: estel_core::SceneDoc::parse(ONE.1).unwrap(),
+            stamp: None,
+        });
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _writer = writer;
+            panic!("on purpose, while the write is held");
+        }));
+        let _ = ended.send(failed.is_err());
     });
-    let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-        let _writer = writer;
-        panic!("on purpose, while the write is held");
-    }));
-    assert!(failed.is_err());
+    let failed = ends
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .expect("the writer's stop let go of the held write within 20 seconds");
+    assert!(failed);
 }
