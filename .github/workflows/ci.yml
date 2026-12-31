@@ -93,6 +93,12 @@ jobs:
       - name: Build release program
         run: cargo build --release -p estel-ui --locked
 
+      # The licence texts shipped with the program must match the locked packages.
+      - name: Check the licence texts
+        run: |
+          cargo fetch --locked
+          cargo xtask build-licences --check
+
       - name: Check the Windows program
         if: runner.os == 'Windows'
         shell: pwsh
@@ -113,7 +119,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path estel-windows-x64
-          Copy-Item target/release/estel.exe, LICENSE, crates/estel-assets/fonts/OFL-*.txt, crates/estel-assets/icons/LICENSE-Phosphor.txt -Destination estel-windows-x64
+          Copy-Item target/release/estel.exe, LICENSE, crates/estel-assets/fonts/OFL-*.txt, crates/estel-assets/icons/LICENSE-Phosphor.txt, crates/estel-assets/licences.txt -Destination estel-windows-x64
 
       - name: Upload Windows download
         if: runner.os == 'Windows'
@@ -166,7 +172,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           mkdir estel-linux-x64
-          cp target/release/estel LICENSE crates/estel-assets/fonts/OFL-*.txt crates/estel-assets/icons/LICENSE-Phosphor.txt estel-linux-x64/
+          cp target/release/estel LICENSE crates/estel-assets/fonts/OFL-*.txt crates/estel-assets/icons/LICENSE-Phosphor.txt crates/estel-assets/licences.txt estel-linux-x64/
           chmod +x estel-linux-x64/estel
           tar -czf estel-linux-x64.tar.gz estel-linux-x64
 
