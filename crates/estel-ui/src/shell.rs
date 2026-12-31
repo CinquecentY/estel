@@ -137,7 +137,7 @@ impl MainWindow {
                     .path(icons::path("book-open-text", weight))
                     .size(px(ICON))
                     .text_color(colour(icon_token))
-                    .when_hover_brightens(!active, colour(Token::TextPrimary)),
+                    .when_hover_brightens("rail-manuscript", !active, colour(Token::TextPrimary)),
             )
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 // The click leaves the keyboard focus where it was.
@@ -245,6 +245,7 @@ impl MainWindow {
         let press_layer = self.tooltips.clone();
         let mut button = div()
             .id("rail-settings")
+            .group("rail-settings")
             .role(Role::Button)
             .aria_label(shown::SETTINGS)
             .aria_toggled(active.into())
@@ -259,7 +260,7 @@ impl MainWindow {
                     .path(icons::path("gear-six", weight))
                     .size(px(ICON))
                     .text_color(colour(icon_token))
-                    .when_hover_brightens(!active, colour(Token::TextPrimary)),
+                    .when_hover_brightens("rail-settings", !active, colour(Token::TextPrimary)),
             )
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 window.prevent_default();
@@ -524,13 +525,14 @@ impl MainWindow {
 
 /// Brightening an icon on hover when it is not active.
 trait HoverInk {
-    fn when_hover_brightens(self, brightens: bool, ink: gpui_kit::Rgba) -> Self;
+    /// While the pointer is over the button named `group`.
+    fn when_hover_brightens(self, group: &str, brightens: bool, ink: gpui_kit::Rgba) -> Self;
 }
 
 impl HoverInk for gpui_kit::Svg {
-    fn when_hover_brightens(self, brightens: bool, ink: gpui_kit::Rgba) -> Self {
+    fn when_hover_brightens(self, group: &str, brightens: bool, ink: gpui_kit::Rgba) -> Self {
         if brightens {
-            self.group_hover("rail-manuscript", move |style| style.text_color(ink))
+            self.group_hover(group.to_owned(), move |style| style.text_color(ink))
         } else {
             self
         }
