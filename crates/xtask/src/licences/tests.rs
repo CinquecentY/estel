@@ -218,3 +218,51 @@ fn a_missing_source_folder_is_refused_by_name() {
     let error = shipped(registry.path(), &package("gone", "9.9.9", "MIT", "")).unwrap_err();
     assert!(error.contains("gone 9.9.9"), "{error}");
 }
+
+/// Every package's licence must leave a way to use it under GPL-3.0 or
+/// later: by `OR` one fitting way is enough, by `AND` every part must fit.
+/// A package that does not fit is refused by name, whether or not it
+/// ships its own text.
+#[test]
+fn a_licence_that_does_not_fit_the_gpl_is_refused_by_name() {
+    let cases = [
+        ("MIT", true),
+        ("Apache-2.0 OR GPL-2.0-only", true),
+        ("(MIT OR Apache-2.0) AND Unicode-3.0", true),
+        ("Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT", true),
+        ("MPL-2.0", true),
+        ("MIT/Apache-2.0", true),
+        ("MIT AND GPL-2.0-only", false),
+        ("GPL-2.0-only", false),
+        ("SSPL-1.0", false),
+        ("Made-Up-1.0 OR Also-Made-Up", false),
+        ("GPL-2.0-only/Proprietary", false),
+        ("BSD-4-Clause", false),
+    ];
+    let mut wrong = Vec::new();
+    for (licence, fits) in cases {
+        for shipped in [Shipped::Files(vec!["OWN TEXT\n".into()]), Shipped::Nothing] {
+            let mut inputs = inputs();
+            inputs
+                .packages
+                .push((package("omega", "1.0.0", licence, ""), shipped.clone()));
+            inputs
+                .standard
+                .push(("MPL-2.0".into(), "STANDARD MPL\n".into()));
+            inputs
+                .standard
+                .push(("Unicode-3.0".into(), "STANDARD UNICODE\n".into()));
+            let named = match render(&inputs) {
+                Ok(_) => None,
+                Err(error) => Some(error.contains("omega 1.0.0")),
+            };
+            if fits && named.is_some() {
+                wrong.push(format!("{licence} ({shipped:?}) was refused"));
+            }
+            if !fits && named != Some(true) {
+                wrong.push(format!("{licence} ({shipped:?}) was not refused by name"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

@@ -55,6 +55,32 @@ const STANDARD: [(&str, &str); 3] = [
     ("MIT", include_str!("../licences/MIT.txt")),
 ];
 
+/// The licences, by SPDX id, that may be built into a program under
+/// GPL-3.0-or-later.
+const FITS_THE_GPL: [&str; 14] = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+];
+
+/// Whether `expression` leaves at least one way to use the package under
+/// GPL-3.0-or-later: by `OR` one fitting way is enough, by `AND` every
+/// part must fit.
+pub fn fits_the_gpl(expression: &str) -> Result<bool, String> {
+    satisfied(expression, &|term| FITS_THE_GPL.contains(&term)).map(|ways| ways.is_some())
+}
+
 /// The registry packages in the output of `cargo tree --prefix none
 /// --format "{p}|{l}|{r}"`, sorted, each once. The workspace's own crates
 /// are left out: they are Estel.
@@ -93,6 +119,14 @@ pub fn packages(tree: &str) -> Result<Vec<Package>, String> {
 /// `known`, at least one; of `AND` every one. A licence with an exception
 /// (`WITH`) needs the package's own text.
 pub fn needed(expression: &str, known: &dyn Fn(&str) -> bool) -> Result<Vec<String>, String> {
+    satisfied(expression, known)?
+        .ok_or_else(|| format!("no standard text for the licence {expression:?}"))
+}
+
+/// The terms of `expression` that satisfy it, those `known`, or `None`
+/// when no way through it is known. A term with an exception is known as
+/// a whole: `Apache-2.0 WITH LLVM-exception`.
+fn satisfied(expression: &str, known: &dyn Fn(&str) -> bool) -> Result<Satisfied, String> {
     let spaced = expression
         .replace('(', " ( ")
         .replace(')', " ) ")
@@ -103,7 +137,7 @@ pub fn needed(expression: &str, known: &dyn Fn(&str) -> bool) -> Result<Vec<Stri
     if at != tokens.len() {
         return Err(format!("cannot read the licence {expression:?}"));
     }
-    ids.ok_or_else(|| format!("no standard text for the licence {expression:?}"))
+    Ok(ids)
 }
 
 type Satisfied = Option<Vec<String>>;
@@ -170,11 +204,12 @@ fn single(
         return Err(format!("a licence expression has {token} out of place"));
     }
     if tokens.get(*at) == Some(&"WITH") {
-        tokens
+        let exception = tokens
             .get(*at + 1)
             .ok_or("a licence expression ends after WITH")?;
         *at += 2;
-        return Ok(None);
+        let term = format!("{token} WITH {exception}");
+        return Ok(known(&term).then(|| vec![term]));
     }
     Ok(known(token).then(|| vec![token.to_owned()]))
 }
@@ -203,6 +238,15 @@ fn entry(package: &Package) -> String {
 
 /// The whole file.
 pub fn render(inputs: &Inputs) -> Result<String, String> {
+    for (package, _) in &inputs.packages {
+        let name = format!("{} {}", package.name, package.version);
+        if !fits_the_gpl(&package.licence).map_err(|error| format!("{name}: {error}"))? {
+            return Err(format!(
+                "{name}: the licence {:?} cannot be built into a program under GPL-3.0-or-later",
+                package.licence
+            ));
+        }
+    }
     let mut out = format!("{HEADER}\n");
     let mut section = |head: &str, text: &str| {
         out.push_str(&format!("{RULE}\n{head}\n{text}"));
