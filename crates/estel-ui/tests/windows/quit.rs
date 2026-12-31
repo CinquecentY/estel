@@ -265,6 +265,14 @@ async fn run_one(
             Some(all[at].win.handle),
             "{case}: the asking window is in front"
         );
+        // Every window that can save has saved before any prompt shows.
+        for (j, w) in all.iter().enumerate().filter(|(j, _)| !failing[*j]) {
+            let scene = std::fs::read_to_string(w.scene()).unwrap();
+            assert!(
+                scene.contains(w.words[0]),
+                "{case}: while window {at} asks, window {j}'s scene holds its word"
+            );
+        }
         if !typed {
             let other = match typing {
                 Typing::InMarked => (0..count).find(|j| let_go[*j]),

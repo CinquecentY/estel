@@ -380,11 +380,11 @@ impl MainWindow {
         cx.defer(quit_all);
     }
 
-    /// The quit's turn in this window: whether it waits here. A prompt
-    /// showing already now waits for the quit. Otherwise every changed
-    /// scene is saved, and the prompt asks about a scene that cannot be,
-    /// unless Close Anyway let go of it at its version.
-    fn quit_waits_here(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// The quit's save in this window: whether it must wait here. A prompt
+    /// showing already waits for the quit. Otherwise every changed scene is
+    /// saved, and the window must ask about a scene that cannot be, unless
+    /// Close Anyway let go of it at its version.
+    fn quit_saves_here(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if let Some(prompt) = self.save_prompt.as_mut() {
             prompt.then = AfterSave::Quit;
             return true;
@@ -401,11 +401,7 @@ impl MainWindow {
         let unsaved = self.unsaved_versions(cx);
         let let_go =
             |mark: &HashMap<DocId, u64>| unsaved.iter().all(|(d, v)| mark.get(d) == Some(v));
-        if self.quit_anyway.as_ref().is_some_and(let_go) {
-            return false;
-        }
-        self.ask_about_unsaved(AfterSave::Quit, window, cx);
-        true
+        !self.quit_anyway.as_ref().is_some_and(let_go)
     }
 
     /// The window's handler of the Quit key.
@@ -422,10 +418,10 @@ impl MainWindow {
     }
 }
 
-/// Quits: every window saves, from the front to the back; the first that
-/// must ask comes forward and the quit waits for its answer. When none must,
-/// every window closes its project and goes; the program ends with the
-/// last window, never before.
+/// Quits: every window saves first; then the first window from the front
+/// that must ask shows its prompt, comes forward, and the quit waits for its
+/// answer. When none must, every window closes its project and goes; the
+/// program ends with the last window, never before.
 pub(crate) fn quit_all(cx: &mut App) {
     let mut windows = crate::main_windows(cx);
     let order = cx
@@ -434,14 +430,27 @@ pub(crate) fn quit_all(cx: &mut App) {
     // A window the system does not name in its order goes last.
     let place = |handle: &AnyWindowHandle| order.iter().position(|o| o == handle);
     windows.sort_by_key(|(handle, _)| place(handle).unwrap_or(usize::MAX));
-    for (handle, main) in &windows {
-        let waits = handle.update(cx, |_, window, cx| {
-            main.update(cx, |main, cx| main.quit_waits_here(window, cx))
+    let waits: Vec<bool> = windows
+        .iter()
+        .map(|(handle, main)| {
+            handle
+                .update(cx, |_, window, cx| {
+                    main.update(cx, |main, cx| main.quit_saves_here(window, cx))
+                })
+                .unwrap_or(false)
+        })
+        .collect();
+    if let Some(at) = waits.iter().position(|waits| *waits) {
+        let (handle, main) = &windows[at];
+        let _ = handle.update(cx, |_, window, cx| {
+            main.update(cx, |main, cx| {
+                if main.save_prompt.is_none() {
+                    main.ask_about_unsaved(AfterSave::Quit, window, cx);
+                }
+            });
+            window.activate_window();
         });
-        if waits.unwrap_or(false) {
-            let _ = handle.update(cx, |_, window, _| window.activate_window());
-            return;
-        }
+        return;
     }
     for (handle, main) in windows {
         let _ = handle.update(cx, |_, window, cx| {
