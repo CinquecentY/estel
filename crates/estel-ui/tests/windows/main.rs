@@ -16,6 +16,7 @@ mod support;
 mod apart;
 mod close;
 mod folders;
+mod kill;
 mod quit;
 mod shared_files;
 mod spread;
