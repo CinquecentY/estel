@@ -101,3 +101,24 @@ async fn locate_folder_cancelled_or_refused_changes_nothing(cx: &mut TestAppCont
         let _ = cx.update_window(win.handle, |_, window, _| window.remove_window());
     }
 }
+
+#[gpui_kit::test]
+async fn locate_folder_onto_a_folder_already_in_the_list_keeps_one_entry_on_top(
+    cx: &mut TestAppContext,
+) {
+    let places = Places::new();
+    let (here, gone) = with_gone(&places);
+    let win = launcher(cx, &places).await;
+    click(cx, &win, entry(1));
+    click(cx, &win, "launcher-card-locate");
+    let chosen = here.clone();
+    cx.simulate_path_prompt_response(move |_| Some(vec![chosen]));
+    cx.run_until_parked();
+    let list = estel_io::recent::read(&places.recent_file());
+    let paths: Vec<&Path> = list.iter().map(|entry| entry.path.as_path()).collect();
+    assert_eq!(
+        paths,
+        [here.as_path()],
+        "one entry, the gone one gone: {gone:?}"
+    );
+}

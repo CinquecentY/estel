@@ -4,7 +4,7 @@
 use super::*;
 
 /// What an action opened.
-fn opened(cx: &mut TestAppContext, win: &Win, row: &str) -> bool {
+pub fn opened(cx: &mut TestAppContext, win: &Win, row: &str) -> bool {
     match row {
         "launcher-new-project" => shows(cx, win, "new-project-title"),
         "launcher-open-folder" => cx.did_prompt_for_paths(),
@@ -113,4 +113,60 @@ async fn a_project_let_go_keeps_its_count_in_the_list(cx: &mut TestAppContext) {
         .collect();
     // Each project's count is what the status bar counts for it.
     assert_eq!(entries, [("Beta", Some(1)), ("Alpha", Some(1))]);
+}
+
+#[gpui_kit::test]
+async fn the_launcher_stands_on_the_sidebar_colour_in_every_theme(cx: &mut TestAppContext) {
+    use estel_ui::theme::{Theme, ThemeName, Token};
+    for theme in [
+        ThemeName::SlateDark,
+        ThemeName::WarmLight,
+        ThemeName::SepiaDark,
+    ] {
+        let places = Places::new();
+        let win = launcher_in(cx, &places, theme).await;
+        let area = bounds(cx, &win, "window-content");
+        let want = gpui_kit::fill(
+            Bounds::default(),
+            gpui_kit::Hsla::from(Theme::new(theme).color(Token::BgSidebar).rgba()),
+        )
+        .background;
+        let painted = with(cx, &win, |window, _| {
+            let scale = window.scale_factor();
+            window.painted_quads().iter().any(|quad| {
+                let b = quad.bounds;
+                quad.background == want
+                    && (b.origin.y.0 / scale - f32::from(area.top())).abs() < 0.6
+                    && (b.size.width.0 / scale - f32::from(area.size.width)).abs() < 0.6
+                    && (b.size.height.0 / scale - f32::from(area.size.height)).abs() < 0.6
+            })
+        });
+        assert!(
+            painted,
+            "{theme:?}: the launcher's area is not on --bg-sidebar"
+        );
+        let _ = cx.update_window(win.handle, |_, window, _| window.remove_window());
+    }
+}
+
+#[gpui_kit::test]
+async fn a_cold_start_after_a_project_was_open_still_shows_the_launcher(cx: &mut TestAppContext) {
+    let places = Places::new();
+    let a = places.project("A", "Alpha");
+    let b = places.project("B", "Beta");
+    places.list(&[(&b, "Beta", None), (&a, "Alpha", None)]);
+    let win = launcher(cx, &places).await;
+    click(cx, &win, entry(1));
+    assert!(!shows(cx, &win, "launcher-column"), "Alpha opened");
+    let _ = cx.update_window(win.handle, |_, window, _| window.remove_window());
+    cx.run_until_parked();
+    // The program starts again with no folder named, as it always does.
+    let win = launcher(cx, &places).await;
+    assert!(shows(cx, &win, "launcher-column"));
+    assert_eq!(stop(cx, &win), "new");
+    assert_eq!(label(cx, &win, entry(0)).as_deref(), Some("Alpha"));
+    let open = win.view.read_with(cx, |main, cx| {
+        main.session().read(cx).folder().map(Path::to_path_buf)
+    });
+    assert_eq!(open, None, "no project reopens by itself");
 }

@@ -14,7 +14,7 @@ use gpui_kit::{
 
 use super::entry::{self, Look};
 use super::keys::{LIST_CONTEXT, ListKey, RecentKey, TILES_PER_LINE, step};
-use super::{MONO_FONT, ROW, ROW_GAP, ROW_ICON, ROW_PADDING_X, ROW_RADIUS, ROW_TEXT};
+use super::{MONO_FONT, PATH_TEXT, ROW, ROW_GAP, ROW_ICON, ROW_PADDING_X, ROW_RADIUS, ROW_TEXT};
 use crate::kit::menu::Area;
 use crate::kit::ring::{self, Reach};
 use crate::kit::tooltip;
@@ -25,8 +25,9 @@ use crate::{MainWindow, OpenContextMenu};
 /// A row's right padding, its line's size and the `×` button.
 pub const ROW_PADDING_RIGHT: f32 = 6.0;
 pub const LINE_TEXT: f32 = 11.5;
-pub const PATH_TEXT: f32 = 11.0;
 pub const CROSS: f32 = 24.0;
+/// The least room a row's path keeps: a letter and its ellipsis.
+pub const PATH_LEAST: f32 = 20.0;
 pub const CROSS_ICON: f32 = 14.0;
 /// A tile: its cover, corners, the room between tiles and lines, the
 /// placeholder's inset frame and its type.
@@ -47,8 +48,9 @@ pub const TILE_LINE: f32 = 11.0;
 /// The ring of a tile stands 3 px out with 6 px corners, as the design
 /// draws it; the ring adds its reach to the radius it is given.
 const TILE_RING_RADIUS: f32 = 6.0 - (ring::WIDTH + ring::GAP);
-/// The room the list keeps round its tiles for their ring.
-pub const RING_ROOM: f32 = 6.0;
+/// The room the list keeps round its tiles, which it clips: their ring's
+/// reach.
+pub const RING_ROOM: f32 = ring::WIDTH + ring::GAP;
 /// The card of an entry whose folder is gone.
 pub const CARD_RADIUS: f32 = 6.0;
 pub const CARD_HEAD: f32 = 40.0;
@@ -175,17 +177,7 @@ impl MainWindow {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &gpui_kit::MouseDownEvent, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    this.recents.current = Some(at);
-                    window.focus(&this.launcher.list, cx);
-                    let anchor = Area {
-                        x: f32::from(event.position.x),
-                        y: f32::from(event.position.y),
-                        width: 0.0,
-                        height: 0.0,
-                    };
-                    this.open_entry_menu(at, anchor, false, window, cx);
+                    this.menu_at_pointer(at, event, window, cx);
                 }),
             )
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -300,8 +292,10 @@ impl MainWindow {
                         .text_color(colour(Token::TextSecondary)),
                 )
                 .child(
+                    // The title gives way when the row is short of room.
                     div()
-                        .flex_none()
+                        .flex_initial()
+                        .min_w_0()
                         .max_w(relative(0.6))
                         .whitespace_nowrap()
                         .overflow_hidden()
@@ -316,7 +310,7 @@ impl MainWindow {
                             path.aria_label(SharedString::from(look.path.clone()))
                         })
                         .flex_1()
-                        .min_w_0()
+                        .min_w(px(PATH_LEAST))
                         .whitespace_nowrap()
                         .overflow_hidden()
                         .text_ellipsis()
@@ -359,8 +353,7 @@ impl MainWindow {
         let colour = |token| theme.color(token).rgba();
         let path = &self.recents.list[at].path;
         let hovered = self.recents.hovered.is_some_and(|(index, _)| index == at);
-        let menu_open =
-            self.overlays.menu.is_some() && self.recents.menu_for.as_ref() == Some(path);
+        let menu_open = self.recents.menu_for.as_ref() == Some(path);
         let accent = colour(Token::AccentPrimary);
         let ring = if self.rings(at, window) {
             Some(ring::found_at(Reach::Outside, accent, TILE_RING_RADIUS))
@@ -584,10 +577,10 @@ impl MainWindow {
                     .child(
                         div()
                             .id("launcher-card-text")
-                            .aria_label(shown::FOLDER_NOT_FOUND)
+                            .aria_label(shown::NOT_FOUND_TITLE)
                             .line_height(px(20.0))
                             .text_color(colour(Token::TextPrimary))
-                            .child(shown::FOLDER_NOT_FOUND)
+                            .child(shown::NOT_FOUND_TITLE)
                             .test_support(),
                     )
                     .child(
@@ -610,24 +603,17 @@ impl MainWindow {
                             .child(button(1, "launcher-card-remove", shown::REMOVE_FROM_RECENT)),
                     ),
             )
+            // In tiles the tile keeps the one ring; in rows the card is
+            // the entry.
             .children(
-                self.rings(at, window).then(|| {
+                (self.rings(at, window) && !self.recents.tiles).then(|| {
                     ring::found_at(Reach::Inside, colour(Token::AccentPrimary), CARD_RADIUS)
                 }),
             )
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &gpui_kit::MouseDownEvent, window, cx| {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    this.recents.current = Some(at);
-                    let anchor = Area {
-                        x: f32::from(event.position.x),
-                        y: f32::from(event.position.y),
-                        width: 0.0,
-                        height: 0.0,
-                    };
-                    this.open_entry_menu(at, anchor, false, window, cx);
+                    this.menu_at_pointer(at, event, window, cx);
                 }),
             )
             .test_support()
@@ -671,10 +657,38 @@ impl MainWindow {
                     self.recents.current = to;
                     window.focus(&self.launcher.list, cx);
                 }
-                self.keyboard_ring = true;
+                // Arrows light the ring; Home and End leave it as it is.
+                if matches!(
+                    key,
+                    ListKey::Up | ListKey::Down | ListKey::Left | ListKey::Right
+                ) {
+                    self.keyboard_ring = true;
+                }
                 cx.notify();
             }
         }
+    }
+
+    /// A right press on entry `at`: it becomes the list's entry with the
+    /// focus, and its menu opens where the pointer pressed.
+    fn menu_at_pointer(
+        &mut self,
+        at: usize,
+        event: &gpui_kit::MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.prevent_default();
+        cx.stop_propagation();
+        self.recents.current = Some(at);
+        window.focus(&self.launcher.list, cx);
+        let anchor = Area {
+            x: f32::from(event.position.x),
+            y: f32::from(event.position.y),
+            width: 0.0,
+            height: 0.0,
+        };
+        self.open_entry_menu(at, anchor, false, window, cx);
     }
 
     /// `Shift+F10` or the menu key: the menu of the current entry, at the

@@ -53,7 +53,6 @@ pub const SET_COVER: &str = "Set Cover…";
 pub const REMOVE_COVER: &str = "Remove Cover";
 pub const SHOW_IN_FOLDER: &str = "Show in Folder";
 pub const REMOVE_FROM_RECENT: &str = "Remove from Recent";
-pub const FOLDER_NOT_FOUND: &str = "Folder not found";
 pub const LOCATE_FOLDER: &str = "Locate Folder…";
 /// The toasts of a cover or a folder that did not do as asked.
 pub const COVER_NOT_A_PICTURE: &str = "Couldn’t set the cover. Choose a PNG, JPEG or WebP picture.";
@@ -61,6 +60,17 @@ pub const COVER_NOT_WRITTEN: &str =
     "Couldn’t set the cover. Check that the project folder is writable and the disk isn’t full.";
 pub const TRASH_FAILED: &str = "Couldn’t move to Trash";
 pub const FOLDER_DID_NOT_OPEN: &str = "Couldn’t open the folder.";
+/// The line of a recent project: “64,280 words · 2h ago” in a row,
+/// “64k · 2h ago” under a tile.
+pub const RECENT_WORDS: &str = "{count} words";
+pub const THOUSANDS_SHORT: &str = "k";
+pub const AGO: &str = "ago";
+pub const AGE_MINUTES: &str = "m";
+pub const AGE_HOURS: &str = "h";
+pub const AGE_DAYS: &str = "d";
+pub const AGE_WEEKS: &str = "w";
+pub const AGE_MONTHS: &str = "mo";
+pub const AGE_YEARS: &str = "y";
 /// The New Project dialog.
 pub const PROJECT_NAME: &str = "Project name";
 pub const LOCATION: &str = "Location";
@@ -379,12 +389,20 @@ const ALL: &[&str] = &[
     REMOVE_COVER,
     SHOW_IN_FOLDER,
     REMOVE_FROM_RECENT,
-    FOLDER_NOT_FOUND,
     LOCATE_FOLDER,
     COVER_NOT_A_PICTURE,
     COVER_NOT_WRITTEN,
     TRASH_FAILED,
     FOLDER_DID_NOT_OPEN,
+    RECENT_WORDS,
+    THOUSANDS_SHORT,
+    AGO,
+    AGE_MINUTES,
+    AGE_HOURS,
+    AGE_DAYS,
+    AGE_WEEKS,
+    AGE_MONTHS,
+    AGE_YEARS,
     PROJECT_NAME,
     LOCATION,
     CHOOSE,
@@ -921,5 +939,24 @@ mod tests {
             })
             .count();
         assert_eq!(declared, ALL.len());
+    }
+
+    #[test]
+    fn the_launcher_writes_no_word_of_its_lines_outside_this_module() {
+        let entry = include_str!("launcher/entry.rs");
+        let recent = include_str!("../../estel-io/src/recent.rs");
+        for (file, text) in [("entry.rs", entry), ("recent.rs", recent)] {
+            let code = text.split("#[cfg(test)]").next().unwrap_or_default();
+            for written in [
+                "\" words\"",
+                "\"{} words\"",
+                "\" · \"",
+                " ago\"",
+                "\"k\"",
+                "}k\"",
+            ] {
+                assert!(!code.contains(written), "{file} writes {written}");
+            }
+        }
     }
 }

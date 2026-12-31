@@ -63,6 +63,8 @@ pub struct SavePrompt {
     pub kept: bool,
     pub then: AfterSave,
     give_back: Option<FocusHandle>,
+    /// Whether the ring showed before the prompt opened.
+    ring_before: bool,
     opened: Instant,
     reduced: bool,
 }
@@ -110,12 +112,14 @@ impl MainWindow {
         self.overlays.controller.open_floating(Floating::Dialog);
         gpui_kit::base::apply_system_reduce_motion(cx);
         // The ring shows once a key moves the focus, as everywhere.
+        let ring_before = self.keyboard_ring;
         self.hide_ring(cx);
         self.save_prompt = Some(SavePrompt {
             failed,
             kept,
             then,
             give_back: window.focused(cx),
+            ring_before,
             opened: Instant::now(),
             reduced: cx.reduce_motion(),
         });
@@ -143,6 +147,7 @@ impl MainWindow {
             Some(focus) => window.focus(&focus, cx),
             None => self.focus_page(window, cx),
         }
+        self.keyboard_ring = prompt.ring_before;
         cx.notify();
     }
 

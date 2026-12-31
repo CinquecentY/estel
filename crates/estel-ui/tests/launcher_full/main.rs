@@ -132,6 +132,11 @@ pub fn handed() -> (Vec<PathBuf>, Vec<PathBuf>) {
 /// The launcher of `places`, with the recorders in place of the system's
 /// trash and file manager.
 pub async fn launcher(cx: &mut TestAppContext, places: &Places) -> Win {
+    launcher_in(cx, places, ThemeName::SlateDark).await
+}
+
+/// [`launcher`] in `theme`.
+pub async fn launcher_in(cx: &mut TestAppContext, places: &Places, theme: ThemeName) -> Win {
     cx.update(estel_ui::prepare_app);
     cx.update(|cx| {
         cx.set_global(Hands {
@@ -142,14 +147,7 @@ pub async fn launcher(cx: &mut TestAppContext, places: &Places) -> Win {
     handed();
     let config = ConfigFile::read(places.config_file());
     let (handle, view) = cx
-        .update(|cx| {
-            open_main_window_keeping_place(
-                cx,
-                ThemeName::SlateDark,
-                WorkspaceSession::empty(),
-                config,
-            )
-        })
+        .update(|cx| open_main_window_keeping_place(cx, theme, WorkspaceSession::empty(), config))
         .await
         .expect("the window opens");
     VisualTestContext::from_window(handle, cx)

@@ -89,22 +89,40 @@ pub fn removed(mut list: Vec<RecentProject>, path: &Path) -> Vec<RecentProject> 
     list
 }
 
-/// How long ago `time` was at `now`, both as the list writes times, in the
-/// launcher's short form: "5m ago", "2h ago", "3d ago", "2w ago", "1mo ago",
-/// "2y ago"; under a minute counts as one. `None` when either cannot be read.
-pub fn age(time: &str, now: &str) -> Option<String> {
+/// The units an age is counted in, from the smallest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgeUnit {
+    Minutes,
+    Hours,
+    Days,
+    Weeks,
+    Months,
+    Years,
+}
+
+/// How long ago something was: a whole count of the largest unit that
+/// fits, at least one minute.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Age {
+    pub count: i64,
+    pub unit: AgeUnit,
+}
+
+/// How long ago `time` was at `now`, both as the list writes times; under a
+/// minute counts as one. `None` when either cannot be read.
+pub fn age(time: &str, now: &str) -> Option<Age> {
     let then: jiff::Timestamp = time.parse().ok()?;
     let now: jiff::Timestamp = now.parse().ok()?;
     let minutes = (now.as_second() - then.as_second()).max(0) / 60;
     let (count, unit) = match minutes {
-        m if m < 60 => (m.max(1), "m"),
-        m if m < 60 * 24 => (m / 60, "h"),
-        m if m < 60 * 24 * 7 => (m / (60 * 24), "d"),
-        m if m < 60 * 24 * 30 => (m / (60 * 24 * 7), "w"),
-        m if m < 60 * 24 * 365 => (m / (60 * 24 * 30), "mo"),
-        m => (m / (60 * 24 * 365), "y"),
+        m if m < 60 => (m.max(1), AgeUnit::Minutes),
+        m if m < 60 * 24 => (m / 60, AgeUnit::Hours),
+        m if m < 60 * 24 * 7 => (m / (60 * 24), AgeUnit::Days),
+        m if m < 60 * 24 * 30 => (m / (60 * 24 * 7), AgeUnit::Weeks),
+        m if m < 60 * 24 * 365 => (m / (60 * 24 * 30), AgeUnit::Months),
+        m => (m / (60 * 24 * 365), AgeUnit::Years),
     };
-    Some(format!("{count}{unit} ago"))
+    Some(Age { count, unit })
 }
 
 /// The time now, as the list writes it.
@@ -207,19 +225,21 @@ mod tests {
     #[test]
     fn an_age_reads_in_the_largest_whole_unit() {
         let now = "2026-12-31T12:00:00Z";
+        use AgeUnit::*;
+        let at = |count, unit| Some(Age { count, unit });
         for (then, shown) in [
-            ("2026-12-31T12:00:00Z", Some("1m ago")),
-            ("2026-12-31T12:00:30Z", Some("1m ago")),
-            ("2026-12-31T11:01:00Z", Some("59m ago")),
-            ("2026-12-31T10:00:00Z", Some("2h ago")),
-            ("2026-12-30T12:00:01Z", Some("23h ago")),
-            ("2026-12-28T12:00:00Z", Some("3d ago")),
-            ("2026-12-17T12:00:00Z", Some("2w ago")),
-            ("2026-12-01T12:00:00Z", Some("1mo ago")),
-            ("2025-12-31T12:00:00Z", Some("1y ago")),
+            ("2026-12-31T12:00:00Z", at(1, Minutes)),
+            ("2026-12-31T12:00:30Z", at(1, Minutes)),
+            ("2026-12-31T11:01:00Z", at(59, Minutes)),
+            ("2026-12-31T10:00:00Z", at(2, Hours)),
+            ("2026-12-30T12:00:01Z", at(23, Hours)),
+            ("2026-12-28T12:00:00Z", at(3, Days)),
+            ("2026-12-17T12:00:00Z", at(2, Weeks)),
+            ("2026-12-01T12:00:00Z", at(1, Months)),
+            ("2025-12-31T12:00:00Z", at(1, Years)),
             ("not a time", None),
         ] {
-            assert_eq!(age(then, now).as_deref(), shown, "{then}");
+            assert_eq!(age(then, now), shown, "{then}");
         }
     }
 }

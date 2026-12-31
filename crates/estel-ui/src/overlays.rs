@@ -46,6 +46,8 @@ pub struct Overlays {
     pub(crate) choosing: bool,
     /// What had the focus before the dialog of a folder that did not open.
     pub(crate) notice_return: Option<FocusHandle>,
+    /// Whether the ring showed before the dialog opened.
+    pub(crate) ring_return: bool,
     pub dialog: DialogFocus,
     /// Quick Open or the Command Palette, while it is open.
     pub palette: Option<crate::palette::Palette>,
@@ -94,6 +96,7 @@ impl Overlays {
             toast_return: None,
             choosing: false,
             notice_return: None,
+            ring_return: false,
             dialog: DialogFocus::new(cx),
             palette: None,
             recent: None,
@@ -229,6 +232,8 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) {
         let focused = window.focused(cx);
+        // Whoever opens this menu says again whose it is.
+        self.recents.menu_for = None;
         let from_floating = self.overlays.controller.floating().is_some();
         let Ok((id, replaced)) =
             self.overlays
@@ -271,6 +276,7 @@ impl MainWindow {
         match event {
             MenuEvent::Closed { chosen } => {
                 let give_back = self.overlays.controller.close_transient(id);
+                self.recents.menu_for = None;
                 if self
                     .overlays
                     .menu
@@ -434,6 +440,7 @@ impl MainWindow {
     ) {
         if self.notice.is_none() {
             self.overlays.notice_return = window.focused(cx);
+            self.overlays.ring_return = self.keyboard_ring;
         }
         self.overlays.controller.open_floating(Floating::Dialog);
         self.close_menu(cx);
@@ -455,6 +462,7 @@ impl MainWindow {
             Some(focus) => window.focus(&focus, cx),
             None => self.focus_page(window, cx),
         }
+        self.keyboard_ring = self.overlays.ring_return;
         cx.notify();
     }
 

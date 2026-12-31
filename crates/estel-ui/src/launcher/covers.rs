@@ -2,7 +2,7 @@
 //! what an entry's menu does: open, set or remove its cover, show its
 //! folder, take it off the list.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -24,6 +24,9 @@ pub const MENU_WIDTH: f32 = 220.0;
 pub struct Covers {
     scale: f32,
     images: HashMap<PathBuf, Option<Arc<RenderImage>>>,
+    /// The folders whose covers the batch being decoded reads, while they
+    /// are still wanted as it read them.
+    asked: HashSet<PathBuf>,
     loading: Option<Task<()>>,
 }
 
@@ -33,9 +36,29 @@ impl Covers {
         self.images.get(folder).cloned().flatten()
     }
 
-    /// Reads the cover of `folder` again when next drawn.
+    /// Reads the cover of `folder` again when next drawn; what a batch
+    /// still decoding read for it is dropped.
     pub fn forget(&mut self, folder: &Path) {
         self.images.remove(folder);
+        self.asked.remove(folder);
+    }
+
+    /// A batch starts decoding the covers of `folders`.
+    fn ask(&mut self, folders: &[PathBuf]) {
+        self.asked = folders.iter().cloned().collect();
+    }
+
+    /// The batch decoded at `scale` ends: only what is still wanted, at the
+    /// scale drawn now, is kept.
+    fn take(&mut self, scale: f32, decoded: Vec<(PathBuf, Option<Arc<RenderImage>>)>) {
+        let asked = std::mem::take(&mut self.asked);
+        if self.scale == scale {
+            self.images.extend(
+                decoded
+                    .into_iter()
+                    .filter(|(folder, _)| asked.contains(folder)),
+            );
+        }
     }
 
     /// Whether the covers of every entry are decoded or being decoded.
@@ -97,6 +120,7 @@ impl MainWindow {
         if missing.is_empty() {
             return;
         }
+        covers.ask(&missing);
         let (width, height) = decoded_size(scale);
         let decoding = cx.background_spawn(async move {
             missing
@@ -113,9 +137,7 @@ impl MainWindow {
             let _ = this.update(cx, |main, cx| {
                 let covers = &mut main.recents.covers;
                 covers.loading = None;
-                if covers.scale == scale {
-                    covers.images.extend(decoded);
-                }
+                covers.take(scale, decoded);
                 cx.notify();
             });
         }));
@@ -246,7 +268,6 @@ impl MainWindow {
                 }
             },
         ));
-        self.recents.menu_for = Some(folder);
         let menu = MenuSpec {
             name: shown::RECENT_PROJECT_MENU.into(),
             entries,
@@ -254,6 +275,8 @@ impl MainWindow {
             icon: crate::kit::menu::ICON,
         };
         self.open_menu(menu, anchor, by_key, window, cx);
+        // Set once the menu is open: opening a menu lets go of the last.
+        self.recents.menu_for = Some(folder);
     }
 
     /// Where the entry of `folder` stands in the list now.
@@ -377,5 +400,42 @@ fn cover_failure(error: &cover::CoverError) -> &'static str {
     match error {
         cover::CoverError::NotAPicture(_) => shown::COVER_NOT_A_PICTURE,
         _ => shown::COVER_NOT_WRITTEN,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cover_forgotten_while_its_batch_decodes_is_read_again() {
+        let (kept, forgotten, removed) = (
+            PathBuf::from("D:/kept"),
+            PathBuf::from("D:/set-meanwhile"),
+            PathBuf::from("D:/off-the-list"),
+        );
+        let mut covers = Covers {
+            scale: 1.0,
+            ..Covers::default()
+        };
+        covers.ask(&[kept.clone(), forgotten.clone(), removed.clone()]);
+        covers.forget(&forgotten);
+        covers.forget(&removed);
+        covers.take(
+            1.0,
+            vec![
+                (kept.clone(), None),
+                (forgotten.clone(), None),
+                (removed.clone(), None),
+            ],
+        );
+        assert!(covers.images.contains_key(&kept));
+        assert!(!covers.images.contains_key(&forgotten), "asked for again");
+        assert!(!covers.images.contains_key(&removed));
+        // A batch decoded at another scale keeps nothing.
+        covers.ask(std::slice::from_ref(&forgotten));
+        covers.scale = 1.25;
+        covers.take(1.0, vec![(forgotten.clone(), None)]);
+        assert!(!covers.images.contains_key(&forgotten));
     }
 }

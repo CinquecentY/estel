@@ -110,3 +110,52 @@ async fn the_view_is_kept_across_a_restart_and_an_unknown_one_shows_rows(cx: &mu
     let kept = std::fs::read_to_string(places.config_file()).unwrap();
     assert!(kept.contains("shelves"), "{kept}");
 }
+
+#[gpui_kit::test]
+async fn the_arrows_and_the_card_cross_the_second_line_of_tiles(cx: &mut TestAppContext) {
+    let places = Places::new().showing(View::Tiles);
+    let folders = seven(&places);
+    for gone in [2, 6] {
+        std::fs::remove_dir_all(&folders[gone]).unwrap();
+    }
+    let win = launcher(cx, &places).await;
+    let line_of = |cx: &mut TestAppContext, at: usize| bounds(cx, &win, entry(at)).top();
+    let (first, second) = (line_of(cx, 0), line_of(cx, 5));
+    assert!(second > first, "two lines");
+    focus_entry(cx, &win, 1);
+    for (key, to) in [
+        ("down", 6),
+        ("up", 1),
+        ("right", 2),
+        ("right", 3),
+        ("right", 4),
+        ("right", 5),
+        ("left", 4),
+        ("down", 6),
+        ("down", 6),
+        ("up", 1),
+        ("up", 1),
+    ] {
+        press(cx, &win, key);
+        assert_eq!(current(cx, &win), Some(to), "{key} to {to}");
+        let ring = bounds(cx, &win, "focus-ring-edge");
+        let tile = bounds(cx, &win, entry(to));
+        assert!(
+            ring.top() < tile.top() && ring.bottom() > tile.top(),
+            "{key}: the ring is on {to}"
+        );
+    }
+    // The card of a gone tile comes under its own line.
+    for (at, head) in [(2, 0), (6, 5)] {
+        focus_entry(cx, &win, at);
+        press(cx, &win, "enter");
+        let card = bounds(cx, &win, "launcher-card");
+        assert_eq!(line_of(cx, at), line_of(cx, head), "{at} keeps its line");
+        let below = bounds(cx, &win, entry(at)).bottom();
+        assert!(card.top() >= below, "{at}: the card under its line");
+        if at == 2 {
+            assert!(card.bottom() <= line_of(cx, 5), "and above the second line");
+        }
+        press(cx, &win, "escape");
+    }
+}

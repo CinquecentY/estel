@@ -4,6 +4,7 @@
 use estel_io::hash::fnv1a;
 use estel_io::recent::{self, RecentProject};
 
+use crate::shown_text as shown;
 use crate::theme::Token;
 
 /// The eight colours of the type palette, in their order; a placeholder
@@ -24,66 +25,70 @@ pub const TINTS: [Token; 8] = [
 pub struct Look {
     pub title: String,
     pub path: String,
-    /// "64,280 words · 2h ago" in a row; only the age without a count.
+    /// The line of a row, such as 64,280 words · 2h ago; the age alone without a count.
     pub row_line: String,
-    /// "64k · 2h ago" under a tile.
+    /// The line under a tile, such as 64k · 2h ago.
     pub tile_line: String,
     /// The placeholder's colour, from the project's path.
     pub tint: Token,
 }
 
-/// A count of words for a tile: the number under 1,000; one decimal, cut
-/// down and without ".0", under 50,000; whole thousands, cut down, above.
-pub fn short_count(words: u64) -> String {
-    match words {
-        0..1_000 => words.to_string(),
-        1_000..50_000 => {
-            let tenths = words / 100;
-            match tenths % 10 {
-                0 => format!("{}k", tenths / 10),
-                rest => format!("{}.{rest}k", tenths / 10),
-            }
-        }
-        _ => format!("{}k", grouped(words / 1_000)),
-    }
-}
-
-/// A count of words for a row: "64,280 words".
-pub fn long_count(words: u64) -> String {
-    format!("{} words", grouped(words))
-}
-
-fn grouped(number: u64) -> String {
-    let digits = number.to_string();
-    let mut out = String::new();
-    for (at, digit) in digits.chars().enumerate() {
-        if at > 0 && (digits.len() - at) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    out
-}
-
 /// What `entry` shows at the time `now`, as the list writes times.
 pub fn look(entry: &RecentProject, now: &str) -> Look {
-    let age = recent::age(&entry.time, now);
-    let line = |count: Option<String>| {
-        [count, age.clone()]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" · ")
-    };
+    let age = recent::age(&entry.time, now).map(age);
+    let line = |count: Option<String>| recent_line([count, age.clone()].into_iter().flatten());
     let path = entry.path.display().to_string();
     let tint = TINTS[(fnv1a(path.as_bytes()) % TINTS.len() as u64) as usize];
     Look {
         title: entry.title.clone(),
-        row_line: line(entry.word_count.map(long_count)),
-        tile_line: line(entry.word_count.map(short_count)),
+        row_line: line(entry.word_count.map(recent_words)),
+        tile_line: line(entry.word_count.map(short_words)),
         path,
         tint,
     }
+}
+
+/// A recent project's count in a row: 64,280 words.
+fn recent_words(count: u64) -> String {
+    shown::RECENT_WORDS.replace(shown::COUNT, &shown::thousands(count as usize))
+}
+
+/// A recent project's count under a tile: the number under 1,000; one
+/// decimal, cut down and without .0, under 50,000; whole thousands, cut
+/// down, from there: 999, 41.3k, 64k, 1,000k.
+fn short_words(count: u64) -> String {
+    let k = shown::THOUSANDS_SHORT;
+    match count {
+        0..1_000 => count.to_string(),
+        1_000..50_000 => {
+            let tenths = count / 100;
+            match tenths % 10 {
+                0 => format!("{}{k}", tenths / 10),
+                rest => format!("{}.{rest}{k}", tenths / 10),
+            }
+        }
+        _ => format!("{}{k}", shown::thousands((count / 1_000) as usize)),
+    }
+}
+
+/// How long ago, in the launcher's short form: 2h ago.
+fn age(age: recent::Age) -> String {
+    use recent::AgeUnit::*;
+    let unit = match age.unit {
+        Minutes => shown::AGE_MINUTES,
+        Hours => shown::AGE_HOURS,
+        Days => shown::AGE_DAYS,
+        Weeks => shown::AGE_WEEKS,
+        Months => shown::AGE_MONTHS,
+        Years => shown::AGE_YEARS,
+    };
+    format!("{}{unit} {}", age.count, shown::AGO)
+}
+
+/// The parts of a recent project's line, a dot between them.
+fn recent_line(parts: impl IntoIterator<Item = String>) -> String {
+    let dot = format!(" {} ", shown::COUNT_DOT);
+    parts.into_iter().collect::<Vec<_>>().join(&dot)
 }
 
 #[cfg(test)]
@@ -107,7 +112,7 @@ mod tests {
             (999_999, "999k"),
             (1_000_000, "1,000k"),
         ] {
-            assert_eq!(short_count(words), shown, "{words}");
+            assert_eq!(short_words(words), shown, "{words}");
         }
     }
 
@@ -120,7 +125,7 @@ mod tests {
             (64_280, "64,280 words"),
             (1_000_000, "1,000,000 words"),
         ] {
-            assert_eq!(long_count(words), shown);
+            assert_eq!(recent_words(words), shown);
         }
     }
 

@@ -82,14 +82,19 @@ fn decode(bytes: &[u8]) -> Option<(Option<ImageFormat>, DynamicImage)> {
     (picture.width() > 0 && picture.height() > 0).then_some((format, picture))
 }
 
+/// The bytes of `file`; none when it cannot be read or is larger than a
+/// picture may be, which is never read at all.
+fn read_within_limit(file: &Path) -> Option<Vec<u8>> {
+    let size = std::fs::metadata(file).ok()?.len();
+    (size <= MAX_ALLOC)
+        .then(|| std::fs::read(file).ok())
+        .flatten()
+}
+
 /// The bytes `assets/cover.jpg` gets for the picture at `picture`.
 fn cover_bytes(picture: &Path) -> Result<Vec<u8>, CoverError> {
     let refuse = || CoverError::NotAPicture(picture.to_path_buf());
-    let size = std::fs::metadata(picture).map_err(|_| refuse())?.len();
-    if size > MAX_ALLOC {
-        return Err(refuse());
-    }
-    let bytes = std::fs::read(picture).map_err(|_| refuse())?;
+    let bytes = read_within_limit(picture).ok_or_else(refuse)?;
     let (format, decoded) = decode(&bytes).ok_or_else(refuse)?;
     let fits = decoded.width() <= MAX_WIDTH && decoded.height() <= MAX_HEIGHT;
     if fits && format == Some(ImageFormat::Jpeg) {
@@ -123,11 +128,6 @@ pub fn set(project: &Path, picture: &Path) -> Result<(), CoverError> {
     Ok(())
 }
 
-/// Moves the cover of `project` to the system's trash.
-pub fn remove(project: &Path) -> Result<(), CoverError> {
-    remove_with(project, to_trash)
-}
-
 /// Moves `file` to the system's trash.
 pub fn to_trash(file: &Path) -> Result<(), String> {
     trash::delete(file).map_err(|error| error.to_string())
@@ -156,7 +156,7 @@ pub fn thumbnail(project: &Path, width: u32, height: u32) -> Option<image::Frame
     if !exists(project) || width == 0 || height == 0 {
         return None;
     }
-    let bytes = std::fs::read(path(project)).ok()?;
+    let bytes = read_within_limit(&path(project))?;
     let (_, decoded) = decode(&bytes)?;
     let mut pixels = decoded
         .resize_to_fill(width, height, FilterType::Triangle)

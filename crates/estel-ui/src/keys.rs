@@ -30,11 +30,31 @@ pub(crate) fn bind_all(cx: &mut App) {
     tree::bind_keys(cx);
     crate::peek::bind_keys(cx);
     crate::launcher::keys::bind_keys(cx);
-    cx.intercept_keystrokes(|event, _, _| {
+    cx.intercept_keystrokes(|event, window, cx| {
         LAST_WAS_TAB.set(event.keystroke.key == "tab");
         LAST_PRESS_WAS_KEY.set(true);
+        let before = window.focused(cx).map(|focus| focus.downgrade());
+        FOCUS_BEFORE_KEY.with(|focus| *focus.borrow_mut() = before);
     })
     .detach();
+}
+
+/// Whether the key `key`, now dealt with, lights the focus ring: `Tab` and
+/// `Shift+Tab` always do, an arrow only when it moved the focus to another
+/// stop. No other key lights it; a list whose arrows move inside its one
+/// stop lights it itself.
+pub(crate) fn lights_ring(key: &str, window: &Window, cx: &App) -> bool {
+    let arrow = matches!(key, "up" | "down" | "left" | "right");
+    key == "tab"
+        || arrow
+            && FOCUS_BEFORE_KEY.with(|before| {
+                let now = window.focused(cx);
+                match (before.borrow().as_ref(), now.as_ref()) {
+                    (Some(before), Some(now)) => before != now,
+                    (None, None) => false,
+                    _ => true,
+                }
+            })
 }
 
 thread_local! {
@@ -42,6 +62,9 @@ thread_local! {
     static LAST_WAS_TAB: Cell<bool> = const { Cell::new(false) };
     /// The last press the windows received was a key, not the pointer's.
     static LAST_PRESS_WAS_KEY: Cell<bool> = const { Cell::new(false) };
+    /// What had the focus when the last key arrived.
+    static FOCUS_BEFORE_KEY: std::cell::RefCell<Option<gpui_kit::WeakFocusHandle>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Whether what runs now was started by a key: the last press the windows

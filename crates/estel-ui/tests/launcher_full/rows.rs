@@ -136,3 +136,67 @@ async fn the_cross_takes_its_row_off_and_the_focus_moves_on(cx: &mut TestAppCont
     assert!(!shows(cx, &win, "focus-ring"), "no ring after the pointer");
     assert_eq!(label(cx, &win, entry(1)).as_deref(), Some("Gamma"));
 }
+
+/// The narrowest window the program allows.
+const NARROWEST: f32 = 1024.0;
+
+#[gpui_kit::test]
+async fn a_long_title_gives_way_and_the_count_path_and_cross_keep_their_place(
+    cx: &mut TestAppContext,
+) {
+    let long = "The Long Voyage of the Lantern Coast and Everything That Came After It";
+    let unbroken = "Averyveryverylongtitlewithoutanyspacesatallthatnevereverends";
+    let mut wrong = Vec::new();
+    for title in ["Ash", long, unbroken] {
+        for words in [None, Some(999), Some(18_900), Some(1_000_000)] {
+            for how in ["resting", "hovered", "keyboard"] {
+                let what = format!("{title:.12} {words:?} {how}");
+                let places = Places::new();
+                let a = places.project("A", title);
+                let b = places.project("B", "Below");
+                places.list(&[(&a, title, words), (&b, "Below", None)]);
+                let win = launcher(cx, &places).await;
+                let visual = VisualTestContext::from_window(win.handle, cx);
+                visual
+                    .simulate_resize(gpui_kit::size(gpui_kit::px(NARROWEST), gpui_kit::px(768.0)));
+                visual.simulate_scale_factor_change(SCALE);
+                cx.run_until_parked();
+                draw(cx, &win);
+                match how {
+                    "hovered" => hover(cx, &win, entry(0)),
+                    "keyboard" => focus_entry(cx, &win, 0),
+                    _ => {}
+                }
+                settle(cx, &win);
+                let row = bounds(cx, &win, entry(0));
+                let line = bounds(cx, &win, ("launcher-recent-line", 0usize));
+                let path = bounds(cx, &win, ("launcher-recent-path", 0usize));
+                let device = |px: Pixels| f32::from(px) * SCALE;
+                if device(row.right() - line.right()) < 6.0 * SCALE - 0.5 {
+                    wrong.push(format!("{what}: the line reaches the row's edge"));
+                }
+                if how != "resting" {
+                    let cross = bounds(cx, &win, ("launcher-recent-remove", 0usize));
+                    if cross.right() > row.right() || cross.left() < line.right() {
+                        wrong.push(format!("{what}: the cross at {cross:?} in {row:?}"));
+                    }
+                    if f32::from(path.size.width) < 16.0 {
+                        wrong.push(format!(
+                            "{what}: the path is {} px",
+                            f32::from(path.size.width)
+                        ));
+                    }
+                }
+                if path.right() > line.left() {
+                    wrong.push(format!("{what}: the path runs into the line"));
+                }
+                let below = bounds(cx, &win, entry(1));
+                if row.bottom() > below.top() {
+                    wrong.push(format!("{what}: over the row below"));
+                }
+                let _ = cx.update_window(win.handle, |_, window, _| window.remove_window());
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

@@ -28,7 +28,7 @@ use crate::kit::text::SECTION_TITLE;
 use crate::kit::tooltip;
 use crate::shown_text as shown;
 use crate::theme::{ActiveTheme, Theme, Token};
-use crate::{MainWindow, NewProject, OpenProjectFolder};
+use crate::{CommandPalette, MainWindow, NewProject, OpenProjectFolder, OpenSettings};
 
 pub use covers::{Covers, Hands};
 
@@ -52,8 +52,8 @@ pub const ROW_TEXT: f32 = 14.0;
 pub const ROW_ICON: f32 = 16.0;
 /// The least room between a row's text and the keycaps at its right.
 pub const KEYS_GAP: f32 = 16.0;
-/// A path under a project's title: mono, 11.5 px.
-pub const PATH_TEXT: f32 = 11.5;
+/// A recent project's path: mono, 11 px, as the design's row writes it.
+pub const PATH_TEXT: f32 = 11.0;
 pub const MONO_FONT: &str = "JetBrains Mono";
 /// Above a section heading, below it, and between it and its hairline.
 pub const HEADING_ABOVE: f32 = 18.0;
@@ -67,7 +67,7 @@ pub const SWITCH_GAP: f32 = 2.0;
 pub const SWITCH_ICON: f32 = 14.0;
 
 /// What a row does when pressed.
-pub type Press = Rc<dyn Fn(&mut Window, &mut App)>;
+pub use crate::kit::dialog::Press;
 
 /// The projects opened lately, the file they are kept in, when the window
 /// keeps one, and how the launcher shows them now.
@@ -80,7 +80,7 @@ pub struct Recents {
     pub current: Option<usize>,
     /// The folder of the entry whose "Folder not found" card is open.
     pub card: Option<PathBuf>,
-    /// The folder of the entry whose menu is open.
+    /// The folder of the entry whose menu is open; none once it closes.
     pub menu_for: Option<PathBuf>,
     /// The entry under the pointer, and since when.
     pub hovered: Option<(usize, Instant)>,
@@ -189,7 +189,7 @@ fn heading_with(
 /// A row with an icon (or none), its text and, at its right edge, the
 /// keycaps of its shortcut (or none) as the group `keys.0`; a Tab stop. The
 /// focus ring shows, standing as `how` says, when `ring` says the keyboard
-/// moved the focus. A click or `Enter` presses it.
+/// moved the focus. A click, or `Enter` or `Space` once let go, presses it.
 #[allow(clippy::too_many_arguments)]
 pub fn row(
     id: impl Into<gpui_kit::ElementId>,
@@ -206,7 +206,6 @@ pub fn row(
 ) -> AnyElement {
     let colour = |token| theme.color(token).rgba();
     let focused = ring && focus.is_focused(window);
-    let enter = on_press.clone();
     let text = div()
         .flex()
         .flex_col()
@@ -262,12 +261,6 @@ pub fn row(
         }))
         .children(focused.then(|| ring::found_at(how, colour(Token::AccentPrimary), ROW_RADIUS)))
         .track_focus(focus)
-        .on_key_down(move |event, window, cx| {
-            if event.keystroke.key == "enter" || event.keystroke.key == "space" {
-                cx.stop_propagation();
-                enter(window, cx);
-            }
-        })
         .on_click(move |_, window, cx| on_press(window, cx))
         .test_support()
         .into_any_element()
@@ -332,9 +325,7 @@ impl MainWindow {
                 "terminal-window",
                 Shortcut::CommandPalette,
                 &self.launcher.palette,
-                self.on_self(cx, |main, window, cx| {
-                    main.palette_key(crate::palette::Mode::Commands, window, cx)
-                }),
+                sends(|| Box::new(CommandPalette)),
             ),
             (
                 "launcher-settings",
@@ -342,7 +333,7 @@ impl MainWindow {
                 "gear-six",
                 Shortcut::OpenSettings,
                 &self.launcher.settings,
-                self.on_self(cx, |main, window, cx| main.open_settings(window, cx)),
+                sends(|| Box::new(OpenSettings)),
             ),
         ];
         let started = div()
@@ -412,6 +403,8 @@ impl MainWindow {
         }
         div()
             .id("window-content")
+            .test_support()
+            .bg(theme.color(Token::BgSidebar).rgba())
             .flex_1()
             .min_h_0()
             .w_full()
@@ -421,18 +414,6 @@ impl MainWindow {
             .overflow_hidden()
             .child(column)
             .into_any_element()
-    }
-
-    /// A press that calls `act` on this window.
-    fn on_self(
-        &self,
-        cx: &mut Context<Self>,
-        act: fn(&mut Self, &mut Window, &mut Context<Self>),
-    ) -> Press {
-        let this = cx.entity().downgrade();
-        Rc::new(move |window, cx| {
-            let _ = this.update(cx, |main, cx| act(main, window, cx));
-        })
     }
 
     /// The two buttons that show the list as rows or as tiles.
@@ -480,14 +461,6 @@ impl MainWindow {
                 .on_hover(move |hovered, window, cx| {
                     tooltip::hover(&layer, name, *hovered, &seen, &heading, window, cx);
                 })
-                .on_key_down(
-                    cx.listener(move |this, event: &gpui_kit::KeyDownEvent, _, cx| {
-                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                            cx.stop_propagation();
-                            this.show_tiles(tiles, cx);
-                        }
-                    }),
-                )
                 .on_click(cx.listener(move |this, _, _, cx| this.show_tiles(tiles, cx)))
                 .test_support()
                 .into_any_element()

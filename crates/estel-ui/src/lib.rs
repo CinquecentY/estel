@@ -810,10 +810,10 @@ fn open_window_of(
     )
 }
 
-/// Any key but a lone modifier, taken by this window, shows the focus ring
-/// of the launcher and the empty page; the pointer hides it again. Keys
-/// are watched after the window has dealt with them, so a key a shortcut
-/// uses up (`Tab` moving the focus) counts as much as any other.
+/// `Tab`, or an arrow that moved the focus, taken by this window, lights
+/// the focus ring; the pointer puts it out and no other key touches it.
+/// Keys are watched after the window has dealt with them, so a key a
+/// shortcut uses up (`Tab` moving the focus) counts as much as any other.
 fn keyboard_ring_follows_keys(
     window: &Window,
     cx: &mut Context<MainWindow>,
@@ -821,7 +821,7 @@ fn keyboard_ring_follows_keys(
     let own = window.window_handle().window_id();
     cx.observe_keystrokes(move |main, event, window, cx| {
         if window.window_handle().window_id() == own
-            && !event.keystroke.is_modifier_key()
+            && keys::lights_ring(&event.keystroke.key, window, cx)
             && !main.keyboard_ring
             && !main.ring_quiet
         {

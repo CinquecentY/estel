@@ -368,7 +368,22 @@ fn a_refusal_of_the_trash_is_an_error_and_the_cover_stays() {
 #[ignore = "moves a real file into this machine's trash; run by hand once per change"]
 fn remove_moves_the_cover_into_the_systems_trash() {
     let s = setup(Way::Plain);
-    remove(&s.project).unwrap();
+    remove_with(&s.project, to_trash).unwrap();
     assert!(!s.real.as_ref().unwrap().exists());
     assert!(!exists(&s.project));
+}
+
+#[test]
+fn a_cover_file_over_the_limit_is_never_read_for_its_thumbnail() {
+    let s = setup(Way::Plain);
+    // A picture that decodes, then more bytes than the limit allows.
+    std::fs::write(path(&s.project), picture(8, 12, ImageFormat::Png)).unwrap();
+    assert!(thumbnail(&s.project, 4, 6).is_some());
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(path(&s.project))
+        .unwrap();
+    file.set_len(MAX_ALLOC + 1).unwrap();
+    drop(file);
+    assert!(thumbnail(&s.project, 4, 6).is_none());
 }
