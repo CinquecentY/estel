@@ -7,8 +7,8 @@ use estel_io::config::{GlobalConfig, Read};
 use estel_ui::launcher::splash::{self, Splash};
 use estel_ui::theme::ThemeName;
 use estel_workspace::WorkspaceSession;
-use gpui_kit::TestAppContext;
 use gpui_kit::test::TestWindowExt;
+use gpui_kit::{AppContext, TestAppContext};
 
 use crate::support::{label, refuse_writes};
 use crate::{Settings, Win, open, with};
@@ -185,4 +185,66 @@ async fn every_line_fits_on_one_line_in_the_smallest_window(cx: &mut TestAppCont
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Every file of the settings folder with its bytes.
+fn folder(settings: &Settings) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let mut files: Vec<_> = std::fs::read_dir(settings.0.path())
+        .unwrap()
+        .map(|entry| {
+            let path = entry.unwrap().path();
+            let bytes = std::fs::read(&path).unwrap_or_default();
+            (path, bytes)
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+#[gpui_kit::test]
+async fn the_line_is_picked_when_the_window_opens_and_no_frame_writes(cx: &mut TestAppContext) {
+    let settings = Settings::new();
+    cx.update(gpui_kit::init);
+    cx.update(estel_ui::prepare_app);
+    let config_file = estel_ui::ConfigFile::read(settings.config_file());
+    let (handle, view) = cx
+        .update(|cx| {
+            estel_ui::open_main_window_keeping_place(
+                cx,
+                ThemeName::SlateDark,
+                WorkspaceSession::empty(),
+                config_file,
+            )
+        })
+        .await
+        .expect("the window opens");
+    let win = Win { handle, view };
+    // Picked and written down before the launcher's first frame.
+    assert!(cx.update(|cx| cx.has_global::<Splash>()));
+    assert_eq!(config(&settings).first_launch_completed, Some(true));
+    let before = folder(&settings);
+    for _ in 0..3 {
+        crate::draw(cx, &win);
+    }
+    assert_eq!(folder(&settings), before, "no frame writes a file");
+    // A frame only reads the pick: with none made, it makes none.
+    restart(cx);
+    crate::draw(cx, &win);
+    assert!(
+        !cx.update(|cx| cx.has_global::<Splash>()),
+        "no pick in a frame"
+    );
+    assert_eq!(folder(&settings), before, "no frame writes a file");
+    cx.update_window(win.handle, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+
+    // A start straight into a project picks nothing and writes nothing.
+    let story = crate::support::project(&[("a.md", "One.\n")]);
+    let before = std::fs::read(settings.config_file()).unwrap();
+    let (session, _) = WorkspaceSession::open_project(story.path()).unwrap();
+    let win = open(cx, session, &settings, ThemeName::SlateDark).await;
+    crate::draw(cx, &win);
+    assert!(!cx.update(|cx| cx.has_global::<Splash>()));
+    assert_eq!(std::fs::read(settings.config_file()).unwrap(), before);
 }

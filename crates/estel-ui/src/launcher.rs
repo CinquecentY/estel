@@ -127,26 +127,12 @@ impl Recents {
     }
 }
 
-/// The splash line of this program start: picked by the first launcher
-/// drawn, which notes it in `config`.
-fn splash(config: Option<&mut ConfigFile>, cx: &mut App) -> Splash {
-    if let Some(splash) = cx.try_global::<Splash>() {
-        return *splash;
-    }
-    let splash = match config {
-        Some(config) => {
-            let (done, last) = config.launch();
-            let splash = splash::decide(done, last, seed());
-            config.note_launch(match splash {
-                Splash::Line(at) => Some(at),
-                Splash::Tagline => None,
-            });
-            splash
-        }
-        None => Splash::Tagline,
-    };
-    cx.set_global(splash);
-    splash
+/// The splash line of this program start, once a window showed the
+/// launcher; the tagline before.
+fn splash(cx: &App) -> Splash {
+    cx.try_global::<Splash>()
+        .copied()
+        .unwrap_or(Splash::Tagline)
 }
 
 /// A number that differs from one program start to the next.
@@ -422,7 +408,7 @@ impl MainWindow {
             .gap(px(BLOCK_GAP))
             .child(wordmark(
                 &theme,
-                splash::element(splash(self.config.as_mut(), cx), platform, &theme),
+                splash::element(splash(cx), platform, &theme),
             ))
             .child(started);
         if !self.recents.list.is_empty() {
@@ -538,6 +524,33 @@ impl MainWindow {
             config.set_launcher_tiles(tiles);
         }
         cx.notify();
+    }
+
+    /// What a window does once it is open: with a project, puts it at the
+    /// top of the list; without one it shows the launcher, and the first
+    /// window of a program start to do so picks the splash line and notes
+    /// it in the config.
+    pub(crate) fn opened(&mut self, cx: &mut App) {
+        if self.session.read(cx).folder().is_some() {
+            self.remember_project(cx);
+            return;
+        }
+        if cx.has_global::<Splash>() {
+            return;
+        }
+        let splash = match self.config.as_mut() {
+            Some(config) => {
+                let (done, last) = config.launch();
+                let splash = splash::decide(done, last, seed());
+                config.note_launch(match splash {
+                    Splash::Line(at) => Some(at),
+                    Splash::Tagline => None,
+                });
+                splash
+            }
+            None => Splash::Tagline,
+        };
+        cx.set_global(splash);
     }
 
     /// Puts the project the window now holds at the top of the list of

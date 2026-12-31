@@ -790,7 +790,7 @@ fn open_window_of(
                 };
                 main.track_place(window);
                 main.watch_page(window, cx);
-                main.remember_project(cx);
+                main.opened(cx);
                 match notice {
                     Some(notice) => main.show_dialog(notice, window, cx),
                     None => {
