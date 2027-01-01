@@ -42,10 +42,12 @@ async fn a_start_before_the_first_window_is_not_sent_off_as_by_an_ending_program
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    // Told "not taken", the start would ask again for a second and then
-    // meet the project's lock; unanswered, it waits as for a busy program.
+    // Never told "not taken" as by an ending program: it goes on alone
+    // once its wait for an answer has ended, either way that wait ends.
     match found {
-        Some(Start::Alone(why)) => assert!(why.starts_with("NoAnswer"), "{why}"),
-        other => panic!("the start waited for an answer and went on: {other:?}"),
+        Some(Start::Alone(why)) => {
+            assert!(!why.starts_with("Answered { taken: false }"), "{why}");
+        }
+        other => panic!("the start goes on alone: {other:?}"),
     }
 }

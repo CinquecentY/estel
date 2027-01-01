@@ -204,7 +204,9 @@ fn a_second_program_ends_and_the_first_keeps_the_only_lock() {
     let answers = loop {
         match single_instance::hand_over_or_listen(&Channel::of(config.path()), None) {
             Start::HandedOver => break true,
-            Start::Alone(_) if began.elapsed() < BOUND => {}
+            Start::Alone(_) if began.elapsed() < BOUND => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
             Start::Alone(_) => break false,
             Start::Listening(_) => panic!("the first program holds the channel"),
         }
