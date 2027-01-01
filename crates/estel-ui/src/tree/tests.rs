@@ -83,10 +83,14 @@ async fn a_project_opened_in_place_of_another_gets_a_tree_of_its_own(cx: &mut Te
     assert!(labels(cx).iter().any(|label| label.contains("Amber")));
     cx.dispatch_action(handle, ToggleLeftDock);
     draw(cx);
-    // The second project, through the same steps a chosen folder takes.
+    // The second project in the same window: Close Project, then the
+    // steps a chosen folder takes.
     let folder = second.path().to_path_buf();
     cx.update_window(handle, |_, window, cx| {
-        view.update(cx, |main, cx| main.open_chosen(folder, window, cx))
+        view.update(cx, |main, cx| {
+            main.close_to_launcher(window, cx);
+            main.open_chosen(folder, window, cx)
+        })
     })
     .unwrap();
     if !view.read_with(cx, |main, _| main.shell().left.open) {

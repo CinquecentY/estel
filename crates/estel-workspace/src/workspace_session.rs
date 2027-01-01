@@ -6,7 +6,6 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use estel_core::edit::{Change, Edit};
-use estel_core::{BlockKind, SceneDoc};
 use estel_io::lock::ProjectLock;
 use estel_io::project::OpenError;
 use estel_io::project::SessionRead;
@@ -102,12 +101,22 @@ pub struct WorkspaceSession {
     manuscript_total: std::cell::Cell<Option<(u64, usize)>>,
     /// The journal and its writer, for a session with a project.
     journal: recovery::Journal,
+    /// The story's own settings.
+    story: StorySettings,
 }
 
 mod creation;
+mod places;
+mod reading;
 mod recovery;
+mod story_settings;
 pub use creation::{CreateError, Created, Preview};
-pub use recovery::{MIRROR_EVERY, RecoveryError, SaveState, damaged_line};
+pub use places::{estimate_scene_height, offset_in_scene, place_in_scene};
+pub use recovery::{
+    JOURNAL_CHECK_EVERY, MIRROR_EVERY, RETRY_EVERY, RecoveryError, SAVE_LOOK_EVERY, SaveState,
+    damaged_line,
+};
+pub use story_settings::{StorySettings, StoryWriteError};
 
 /// Where a page was, in documents of this session: the scene at the top of
 /// the view and how far below its top, and the selection in one scene as
@@ -130,15 +139,6 @@ impl WorkspaceSession {
     /// lock held. A scene file that cannot be opened is returned and left as
     /// it is; it keeps its place in the reading order.
     pub fn open_project(folder: &Path) -> Result<(Self, Vec<SkippedFile>), OpenError> {
-        Self::open_project_with(folder, None)
-    }
-
-    /// [`Self::open_project`], with every scene save held back by
-    /// `slow_saves` first: a stand-in for a slow disk.
-    pub fn open_project_with(
-        folder: &Path,
-        slow_saves: Option<std::time::Duration>,
-    ) -> Result<(Self, Vec<SkippedFile>), OpenError> {
         let project = estel_io::project::open(folder)?;
         let mut store = DocumentStore::for_project(&project.root);
         let mut skipped = Vec::new();
@@ -147,7 +147,7 @@ impl WorkspaceSession {
             .iter()
             .filter(|scene| !scene.missing)
             .collect();
-        let read = read_scenes(&project.root, &present);
+        let read = reading::read_scenes(&project.root, &present);
         for (scene, read) in present.into_iter().zip(read) {
             match read.map(|read| store.insert_read(&scene.path, read)) {
                 Ok(doc) => {
@@ -210,7 +210,7 @@ impl WorkspaceSession {
             .collect();
         // The lock is held: what a stopped program left in the journal is
         // looked at now, before anything else is written.
-        let journal = recovery::Journal::open(&project, store.gate(), slow_saves);
+        let journal = recovery::Journal::open(&project, store.gate());
         Ok((
             Self {
                 store,
@@ -228,9 +228,14 @@ impl WorkspaceSession {
                 text_revision: crate::next_revision(),
                 manuscript_total: Default::default(),
                 journal,
+                story: StorySettings::NoProject,
             },
             skipped,
         ))
+        .map(|(mut session, skipped)| {
+            session.story = session.read_story_settings(&project.root);
+            (session, skipped)
+        })
     }
 
     pub fn store(&self) -> &DocumentStore {
@@ -709,7 +714,14 @@ impl WorkspaceSession {
         stamp: Stamp,
         cx: &mut Context<Self>,
     ) -> Result<DocSelection, EditError> {
-        let after = self.put(doc, &edit, ChangeKind::Edited, stamp.origin, place, cx)?;
+        let after = self.put(
+            doc,
+            &edit,
+            ChangeKind::Edited,
+            (stamp.origin, place),
+            stamp.now,
+            cx,
+        )?;
         let closes = intent == Intent::Typing && typed_space_after_word(&edit.change, &after);
         let live = self.store.ids().to_vec();
         self.history.record(
@@ -729,16 +741,25 @@ impl WorkspaceSession {
 
     /// Puts the blocks of an edit in the scene without a step of the history:
     /// the text of a composition, which is not final until it is committed.
+    /// `starts` are where the composition starts in the scene; other views
+    /// move their places by the earliest of them that the change holds.
     pub fn apply_untracked(
         &mut self,
         doc: DocId,
         edit: &Edit,
         origin: Option<EntityId>,
+        starts: &[estel_core::edit::Cursor],
         cx: &mut Context<Self>,
     ) -> Result<DocSelection, EditError> {
-        // The text of a composition, rewritten as a whole: its place is not
-        // known here, and other views find it from the texts.
-        self.put(doc, edit, ChangeKind::Rewritten, origin, None, cx)
+        let place = edit.change.place_of(starts);
+        self.put(
+            doc,
+            edit,
+            ChangeKind::Rewritten,
+            (origin, place),
+            Instant::now(),
+            cx,
+        )
     }
 
     /// Puts a change in the history that is in the scene already: the commit
@@ -767,15 +788,18 @@ impl WorkspaceSession {
         );
     }
 
+    /// `told` is the view that made the change and where it began, for the
+    /// views that hear of it; `now` is when it was made.
     fn put(
         &mut self,
         doc: DocId,
         edit: &Edit,
         kind: ChangeKind,
-        origin: Option<EntityId>,
-        place: Option<usize>,
+        told: (Option<EntityId>, Option<usize>),
+        now: Instant,
         cx: &mut Context<Self>,
     ) -> Result<DocSelection, EditError> {
+        let (origin, place) = told;
         let open = self.store.get_mut(doc).ok_or(EditError::NotOpen)?;
         edit.change
             .apply(&mut open.doc.blocks)
@@ -784,7 +808,7 @@ impl WorkspaceSession {
         let before = open.words;
         count_change(open, &edit.change, false);
         self.follow_words(doc, before);
-        self.mark_for_mirror(doc, cx);
+        self.mark_for_mirror(doc, now, cx);
         let after = DocSelection {
             doc,
             anchor: edit.anchor,
@@ -906,7 +930,7 @@ impl WorkspaceSession {
             count_change(open, operation, backwards);
         }
         self.follow_words(doc, before);
-        self.mark_for_mirror(doc, cx);
+        self.mark_for_mirror(doc, Instant::now(), cx);
         for (index, operation) in operations.iter().enumerate() {
             // Told as a change that was applied.
             let change = if backwards {
@@ -944,109 +968,9 @@ fn count_change(open: &mut crate::document_store::OpenDoc, change: &Change, back
     open.words = (open.words + came).saturating_sub(gone);
 }
 
-/// Reads and parses `scenes` on a few threads at once. The results are in
-/// the order of `scenes`, whatever order the threads finish in; a thread that
-/// panics makes this panic too.
-fn read_scenes(
-    root: &Path,
-    scenes: &[&estel_io::project::ListedScene],
-) -> Vec<Result<crate::document_store::ReadScene, StoreError>> {
-    const MOST_THREADS: usize = 8;
-    let threads = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZero::get)
-        .clamp(1, MOST_THREADS);
-    let per_thread = scenes.len().div_ceil(threads).max(1);
-    std::thread::scope(|scope| {
-        let workers: Vec<_> = scenes
-            .chunks(per_thread)
-            .map(|chunk| {
-                scope.spawn(move || {
-                    chunk
-                        .iter()
-                        .map(|scene| {
-                            DocumentStore::read_scene(
-                                Some(root),
-                                &scene.path,
-                                scene.walked.as_ref(),
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                })
-            })
-            .collect();
-        workers
-            .into_iter()
-            .flat_map(|worker| {
-                worker
-                    .join()
-                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-            })
-            .collect()
-    })
-}
-
-/// The place `byte` of block `index` as one offset into the scene's text:
-/// the bytes of the blocks before it, with one byte between two blocks.
-pub fn offset_in_scene(doc: &SceneDoc, index: usize, byte: usize) -> usize {
-    doc.blocks[..index.min(doc.blocks.len())]
-        .iter()
-        .map(|block| block.text().len() + 1)
-        .sum::<usize>()
-        + byte
-}
-
-/// The block and byte of an offset into the scene's text, as
-/// [`offset_in_scene`] counts it. An offset past the end is the end; a byte
-/// inside a character or a grapheme moves to the start of it.
-pub fn place_in_scene(doc: &SceneDoc, offset: usize) -> Option<(usize, usize)> {
-    let last = doc.blocks.len().checked_sub(1)?;
-    let mut rest = offset;
-    for (index, block) in doc.blocks.iter().enumerate() {
-        let text = block.text();
-        if rest <= text.len() || index == last {
-            let byte = rest.min(text.len());
-            let at_boundary = byte == 0
-                || byte == text.len()
-                || estel_core::grapheme_starts(text).contains(&byte);
-            let byte = if at_boundary {
-                byte
-            } else {
-                estel_core::grapheme_before(text, byte)
-            };
-            return Some((index, byte));
-        }
-        rest -= text.len() + 1;
-    }
-    None
-}
-
-/// A first guess at how tall a scene is, until the page measures it: rows of
-/// 66 characters at 28.875 px (16.5 px text at a line height of 1.75), with
-/// the gap between paragraphs.
-pub fn estimate_scene_height(doc: &SceneDoc) -> f64 {
-    const ROW_PX: f64 = 28.875;
-    const GAP_PX: f64 = 14.025;
-    const CHARACTERS_PER_ROW: usize = 66;
-    let rows: usize = doc
-        .blocks
-        .iter()
-        .map(|block| match block.kind() {
-            BlockKind::SceneDivider => 1,
-            _ => block
-                .text()
-                .split('\n')
-                .map(|line| line.chars().count().div_ceil(CHARACTERS_PER_ROW).max(1))
-                .sum(),
-        })
-        .sum();
-    let gaps = doc.blocks.len().saturating_sub(1);
-    ROW_PX * rows.max(1) as f64 + GAP_PX * gaps as f64
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{WorkspaceSession, estimate_scene_height};
-    use estel_core::SceneDoc;
+    use super::WorkspaceSession;
 
     #[test]
     fn a_session_of_three_files_has_three_scenes_and_the_folders_name() {
@@ -1069,36 +993,5 @@ mod tests {
             folder.path().file_name().unwrap().to_str()
         );
         assert_eq!(WorkspaceSession::empty().folder_name(), None);
-    }
-
-    #[test]
-    fn a_place_survives_the_trip_through_one_offset() {
-        let doc = SceneDoc::parse("One é.\n\nTwo 👩‍👩‍👧 words.\n\nThree.\n").unwrap();
-        for (index, block) in doc.blocks.iter().enumerate() {
-            for byte in [0, block.text().len()] {
-                let offset = super::offset_in_scene(&doc, index, byte);
-                let back = super::place_in_scene(&doc, offset).unwrap();
-                // The end of one block and the start of the next are two places.
-                assert_eq!(back, (index, byte), "{index} {byte}");
-            }
-        }
-        // Past the end is the end; inside a character is its start.
-        let last = doc.blocks.len() - 1;
-        let end = doc.blocks[last].text().len();
-        assert_eq!(super::place_in_scene(&doc, 10_000), Some((last, end)));
-        let inside = super::offset_in_scene(&doc, 0, 5);
-        assert_eq!(super::place_in_scene(&doc, inside), Some((0, 4)));
-        let family = doc.blocks[1].text().find('👩').unwrap();
-        let inside = super::offset_in_scene(&doc, 1, family + 4);
-        assert_eq!(super::place_in_scene(&doc, inside), Some((1, family)));
-        assert_eq!(super::place_in_scene(&SceneDoc::default(), 3), None);
-    }
-
-    #[test]
-    fn a_longer_scene_is_estimated_taller() {
-        let short = SceneDoc::parse("One line.\n").unwrap();
-        let long = SceneDoc::parse(&format!("{}\n\nSecond.\n", "word ".repeat(100))).unwrap();
-        assert!(estimate_scene_height(&long) > estimate_scene_height(&short));
-        assert_eq!(estimate_scene_height(&SceneDoc::default()), 28.875);
     }
 }

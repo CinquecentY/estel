@@ -215,7 +215,7 @@ async fn a_history_that_does_not_fit_the_text_changes_nothing_and_is_cleared(
         )
         .unwrap();
         // Applied without a step: the history cannot know of it.
-        session.apply_untracked(doc, &edit, None, cx).unwrap();
+        session.apply_untracked(doc, &edit, None, &[], cx).unwrap();
         assert!(session.undo(&[doc], None, cx).is_none());
         assert!(session.history().transactions().is_empty());
     });

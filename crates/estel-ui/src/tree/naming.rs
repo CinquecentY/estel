@@ -9,8 +9,6 @@
 //! in its page; after Enter on a new container the tree has the focus on its
 //! row.
 
-use std::rc::Rc;
-
 use estel_io::creation::{Kind, Origin};
 use estel_workspace::Preview;
 use estel_workspace::outline::{Item, Scope};
@@ -30,7 +28,7 @@ use crate::theme::{ActiveTheme, Token};
 /// The key context of the name field, in which Tab and Shift+Tab are
 /// taken so that the keys never move the focus out of it, and the page's
 /// chord does nothing.
-const NAME_CONTEXT: &str = "TreeNameField";
+pub(crate) const NAME_CONTEXT: &str = "TreeNameField";
 
 gpui_kit::actions!(estel, [StayInNameField]);
 
@@ -39,8 +37,6 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         gpui_kit::KeyBinding::new("tab", StayInNameField, Some(NAME_CONTEXT)),
         gpui_kit::KeyBinding::new("shift-tab", StayInNameField, Some(NAME_CONTEXT)),
-        // The page's chord does nothing here, and its second key is no text.
-        gpui_kit::KeyBinding::new("ctrl-k m", StayInNameField, Some(NAME_CONTEXT)),
     ]);
 }
 
@@ -165,21 +161,15 @@ impl MainWindow {
             if !possible && matches!(origin, Origin::Row(_)) {
                 continue;
             }
-            let (this, origin) = (this.clone(), origin.clone());
-            let action = Rc::new(move |window: &mut Window, cx: &mut App| {
-                // The window is busy with the menu's close; the item acts
-                // right after.
-                let (this, origin) = (this.clone(), origin.clone());
-                window.defer(cx, move |window, cx| {
-                    let _ = this.update(cx, |main, cx| {
-                        main.start_naming(kind, origin, window, cx);
-                    });
-                });
-            }) as crate::kit::menu::MenuAction;
+            let origin_now = origin.clone();
+            let action = crate::kit::menu::after_close(this.clone(), move |main, window, cx| {
+                main.start_naming(kind, origin_now.clone(), window, cx);
+            });
             entries.push(MenuEntry::Item(MenuItem {
                 icon: Some(icon),
                 label: label.into(),
                 shortcut: None,
+                hint: None,
                 action,
                 muted: !possible,
             }));
@@ -192,6 +182,7 @@ impl MainWindow {
             name: shown::NEW_MENU.into(),
             entries,
             width: NEW_MENU_WIDTH,
+            icon: crate::kit::menu::ICON,
         };
         self.open_menu(menu, anchor, by_key, window, cx);
         let opened = self
@@ -365,9 +356,21 @@ impl MainWindow {
             }
             Err(error) => {
                 eprintln!("estel: {}", stopped(&error));
+                // A scene made and listed but not opened is there to see.
+                if !matches!(error, estel_workspace::CreateError::Unopened(_)) {
+                    let content = crate::kit::toast::ToastContent {
+                        text: shown::couldnt_create(naming.kind, name.as_deref()).into(),
+                        links: Vec::new(),
+                        offers_undo: false,
+                    };
+                    self.overlays
+                        .toast
+                        .update(cx, |toast, cx| toast.show(content, window, cx));
+                }
                 self.tree.model.set_focus(None);
+                // The keys go where Esc on the name sends them: the page.
                 if refocus {
-                    window.focus(&self.dock_focus, cx);
+                    self.focus_page(window, cx);
                 }
             }
         }

@@ -3,23 +3,29 @@
 //!
 //! The right of the status bar says `Saving…` while a write has taken more
 //! than a second, `Couldn’t save · Retry` while any scene's last save
-//! failed, and `Recovery pending · Review` while recovered text waits.
+//! failed, `Crash recovery is off` while the journal cannot be written or
+//! is far behind, and `Recovery pending · Review` while recovered text
+//! waits.
 //!
-//! Closing the window, opening another project and making a new one first
-//! save every changed scene. When a scene cannot be saved, a prompt asks:
+//! Closing the window and closing the project first save every changed
+//! scene. When a scene cannot be saved, a prompt asks:
 //! `Retry Save` tries again and goes on once all is saved, `Close Anyway`
-//! goes on with the unsaved text kept in the journal, `Cancel` stays.
+//! goes on with the unsaved text kept in the journal, `Cancel` stays. The
+//! prompt says the text is in the journal only when all of it is.
 
-use std::path::PathBuf;
+use std::cell::Cell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use estel_assets::icons::{self, Weight};
+use estel_workspace::DocId;
 use estel_workspace::overlay::Floating;
 use gpui_kit::base::Placement;
 use gpui_kit::{
-    AnyElement, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Role,
-    SharedString, StatefulInteractiveElement, Styled, Task, TestSupportExt, Window, div, px, svg,
+    AnyElement, App, Context, FocusHandle, InteractiveElement, IntoElement, ParentElement, Role,
+    SharedString, StatefulInteractiveElement, Styled, Task, TestSupportExt, Window, canvas, div,
+    px, svg,
 };
 
 use crate::MainWindow;
@@ -37,25 +43,25 @@ pub const LINK_SIZE: f32 = 12.0;
 
 /// What goes on once everything is saved, or the writer chose to go on
 /// without it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AfterSave {
     /// The window closes.
     Close,
-    /// The project in this folder opens in the window.
-    Open(PathBuf),
-    /// A new project is made, then opens.
-    Create {
-        parent: PathBuf,
-        folder: String,
-        title: String,
-    },
+    /// The project closes and the window shows the Launcher.
+    Launcher,
+    /// The program quits: every window closes.
+    Quit,
 }
 
 /// The prompt while it shows.
 pub struct SavePrompt {
     pub failed: usize,
+    /// The journal holds the current text of every unsaved scene.
+    pub kept: bool,
     pub then: AfterSave,
     give_back: Option<FocusHandle>,
+    /// Whether the ring showed before the prompt opened.
+    ring_before: bool,
     opened: Instant,
     reduced: bool,
 }
@@ -97,18 +103,20 @@ impl MainWindow {
         if self.recovery.is_some() {
             self.decide_later(window, cx);
         }
-        // What the prompt says is true at once: the unsaved text is in the
-        // journal.
-        self.session
-            .update(cx, |session, _| session.mirror_unsaved());
+        let kept = self.journal_takes_unsaved(cx);
         let failed = self.session.read(cx).save_state().failed.len().max(1);
         self.close_menu(cx);
         self.overlays.controller.open_floating(Floating::Dialog);
         gpui_kit::base::apply_system_reduce_motion(cx);
+        // The ring shows once a key moves the focus, as everywhere.
+        let ring_before = self.keyboard_ring;
+        self.hide_ring(cx);
         self.save_prompt = Some(SavePrompt {
             failed,
+            kept,
             then,
             give_back: window.focused(cx),
+            ring_before,
             opened: Instant::now(),
             reduced: cx.reduce_motion(),
         });
@@ -116,17 +124,37 @@ impl MainWindow {
         cx.notify();
     }
 
-    /// `Cancel`: the project stays open as it was.
+    /// Sends the text of every unsaved scene to the journal and waits for
+    /// it: whether the journal now holds all of it.
+    fn journal_takes_unsaved(&mut self, cx: &mut Context<Self>) -> bool {
+        self.session.update(cx, |session, _| {
+            session.mirror_unsaved();
+            session.wait_for_writes();
+            session.journal_holds_unsaved()
+        })
+    }
+
+    /// `Cancel`: the project stays open as it was; a quit stops, and what
+    /// Close Anyway let go of for it in any window is asked about again.
     pub(crate) fn save_prompt_cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(prompt) = self.save_prompt.take() else {
             return;
         };
+        if prompt.then == AfterSave::Quit {
+            cx.defer(|cx| crate::windows::every_window(cx, |main, _, _| main.quit_anyway = None));
+        }
         self.overlays.controller.close_floating();
+        self.give_back(prompt, window, cx);
+        cx.notify();
+    }
+
+    /// The focus and the ring go back to where they were before `prompt`.
+    fn give_back(&mut self, prompt: SavePrompt, window: &mut Window, cx: &mut Context<Self>) {
         match prompt.give_back {
             Some(focus) => window.focus(&focus, cx),
             None => self.focus_page(window, cx),
         }
-        cx.notify();
+        self.keyboard_ring = prompt.ring_before;
     }
 
     /// `Retry Save`: once all is saved, what waited goes on; otherwise the
@@ -138,10 +166,15 @@ impl MainWindow {
         if self.save_changes(cx) {
             if let Some(prompt) = self.save_prompt.take() {
                 self.overlays.controller.close_floating();
-                self.go_on(prompt.then, window, cx);
+                self.go_on(prompt, window, cx);
             }
-        } else if let Some(prompt) = self.save_prompt.as_mut() {
-            prompt.failed = self.session.read(cx).save_state().failed.len().max(1);
+        } else {
+            let kept = self.journal_takes_unsaved(cx);
+            let failed = self.session.read(cx).save_state().failed.len().max(1);
+            if let Some(prompt) = self.save_prompt.as_mut() {
+                prompt.failed = failed;
+                prompt.kept = kept;
+            }
             cx.notify();
         }
     }
@@ -150,24 +183,39 @@ impl MainWindow {
     /// journal.
     pub(crate) fn save_prompt_anyway(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(prompt) = self.save_prompt.take() {
+            if prompt.then == AfterSave::Quit {
+                self.quit_anyway = Some(self.unsaved_versions(cx));
+            }
             self.overlays.controller.close_floating();
-            self.go_on(prompt.then, window, cx);
+            self.go_on(prompt, window, cx);
         }
     }
 
-    fn go_on(&mut self, then: AfterSave, window: &mut Window, cx: &mut Context<Self>) {
-        match then {
+    fn go_on(&mut self, prompt: SavePrompt, window: &mut Window, cx: &mut Context<Self>) {
+        match prompt.then {
             AfterSave::Close => {
                 self.close_project(cx);
                 window.remove_window();
             }
-            AfterSave::Open(folder) => self.open_folder_saved(folder, window, cx),
-            AfterSave::Create {
-                parent,
-                folder,
-                title,
-            } => self.create_project_saved(&parent, &folder, &title, window, cx),
+            AfterSave::Launcher => self.closed_to_launcher(window, cx),
+            // The window may wait for the quit on another: it is written in
+            // as before.
+            AfterSave::Quit => {
+                self.give_back(prompt, window, cx);
+                cx.defer(crate::title_menus::quit_all);
+            }
         }
+    }
+
+    /// Each scene not saved now, at its version now.
+    pub(crate) fn unsaved_versions(&self, cx: &App) -> HashMap<DocId, u64> {
+        let store = self.session.read(cx).store();
+        let open = |doc: &DocId| store.get(*doc).filter(|open| open.is_dirty());
+        let unsaved = store
+            .ids()
+            .iter()
+            .filter_map(|doc| Some((*doc, open(doc)?.version)));
+        unsaved.collect()
     }
 
     /// The prompt, while it shows.
@@ -186,12 +234,17 @@ impl MainWindow {
         };
         Some(AlertDialog {
             title: shown::couldnt_save_files(prompt.failed).into(),
-            body: shown::KEPT_IN_JOURNAL.into(),
+            body: if prompt.kept {
+                shown::KEPT_IN_JOURNAL
+            } else {
+                shown::NOT_IN_JOURNAL
+            }
+            .into(),
             cancel_label: shown::CANCEL.into(),
             middle: Some((shown::CLOSE_ANYWAY.into(), act(Self::save_prompt_anyway))),
             primary_label: shown::RETRY_SAVE.into(),
             focus: self.overlays.dialog.clone(),
-            ring: true,
+            ring: self.keyboard_ring,
             top,
             opened: prompt.opened,
             reduced: prompt.reduced,
@@ -200,8 +253,9 @@ impl MainWindow {
         })
     }
 
-    /// Saves every changed scene without waiting for the writes: `Retry`.
-    /// (`Ctrl+S` waits for its writes, as the close does.)
+    /// Saves every changed scene without waiting for the writes: `Ctrl+S`
+    /// and `Retry`. The writes go in order with autosave; only a close
+    /// waits for them.
     pub(crate) fn save_in_background(&mut self, cx: &mut Context<Self>) {
         let pages: Vec<_> = self.panes.views().map(|(_, page)| page.clone()).collect();
         for page in pages {
@@ -247,44 +301,24 @@ impl MainWindow {
                 .filter_map(|doc| session.store().get(*doc).map(|open| open.title()))
                 .collect();
             let tip = shown::couldnt_save_titles(&titles);
-            let (layer, leave) = (self.tooltips.clone(), self.tooltips.clone());
-            let bar = self.layout.status_bar;
             let this = cx.entity().downgrade();
-            parts.push(
-                div()
-                    .id("status-save-failed")
-                    .role(Role::Label)
-                    .aria_label(SharedString::from(tip.clone()))
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .text_color(colour(Token::DiagError))
-                    .child(
-                        svg()
-                            .flex_none()
-                            .path(icons::path("warning-circle", Weight::Regular))
-                            .size(px(ICON))
-                            .text_color(colour(Token::DiagError)),
-                    )
-                    .child(shown::COULDNT_SAVE)
-                    .on_hover(move |hovered, window, cx| {
-                        if *hovered {
-                            tooltip::show(
-                                &layer,
-                                TooltipText::plain(tip.clone()),
-                                tooltip::rect(bar.x + bar.width - 260.0, bar.y, 120.0, bar.height),
-                                Placement::Top,
-                                4.0,
-                                window,
-                                cx,
-                            );
-                        } else {
-                            tooltip::leave(&leave, window, cx);
-                        }
-                    })
-                    .test_support()
-                    .into_any_element(),
-            );
+            let item = div()
+                .id("status-save-failed")
+                .role(Role::Label)
+                .aria_label(SharedString::from(tip.clone()))
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .text_color(colour(Token::DiagError))
+                .child(
+                    svg()
+                        .flex_none()
+                        .path(icons::path("warning-circle", Weight::Regular))
+                        .size(px(ICON))
+                        .text_color(colour(Token::DiagError)),
+                )
+                .child(shown::COULDNT_SAVE);
+            parts.push(self.with_tip(item, tip.into()));
             parts.push(
                 link("status-retry", shown::RETRY, colour(Token::DiagError))
                     .on_click(move |_, _, cx| {
@@ -307,6 +341,12 @@ impl MainWindow {
                     .test_support()
                     .into_any_element(),
             );
+        }
+        if session.recovery_off(Instant::now()) {
+            if !parts.is_empty() {
+                parts.push(dot(colour(Token::TextMuted)));
+            }
+            parts.push(self.recovery_off_item(colour(Token::DiagWarn)));
         }
         if !session.recovery().is_empty() && self.recovery.is_none() {
             if !parts.is_empty() {
@@ -348,6 +388,63 @@ impl MainWindow {
                 .test_support()
                 .into_any_element(),
         )
+    }
+}
+
+impl MainWindow {
+    /// `Crash recovery is off`, with the reason as its tooltip.
+    fn recovery_off_item(&self, ink: gpui_kit::Rgba) -> AnyElement {
+        let item = div()
+            .id("status-recovery-off")
+            .role(Role::Label)
+            .aria_label(SharedString::from(format!(
+                "{}. {}",
+                shown::RECOVERY_OFF,
+                shown::RECOVERY_OFF_TIP
+            )))
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .text_color(ink)
+            .child(
+                svg()
+                    .flex_none()
+                    .path(icons::path("warning-circle", Weight::Regular))
+                    .size(px(ICON))
+                    .text_color(ink),
+            )
+            .child(shown::RECOVERY_OFF);
+        self.with_tip(item, shown::RECOVERY_OFF_TIP.into())
+    }
+
+    /// A status item that shows `tip` above itself while hovered, on the
+    /// bounds it was last drawn in.
+    fn with_tip(&self, item: gpui_kit::Stateful<gpui_kit::Div>, tip: SharedString) -> AnyElement {
+        let drawn: Rc<Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>> = Rc::default();
+        let seen = drawn.clone();
+        let (layer, leave) = (self.tooltips.clone(), self.tooltips.clone());
+        item.relative()
+            .child(
+                canvas(move |bounds, _, _| seen.set(Some(bounds)), |_, _, _, _| {})
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+            )
+            .on_hover(move |hovered, window, cx| match (*hovered, drawn.get()) {
+                (true, Some(bounds)) => tooltip::show(
+                    &layer,
+                    TooltipText::plain(tip.clone()),
+                    bounds,
+                    Placement::Top,
+                    4.0,
+                    window,
+                    cx,
+                ),
+                _ => tooltip::leave(&leave, window, cx),
+            })
+            .test_support()
+            .into_any_element()
     }
 }
 

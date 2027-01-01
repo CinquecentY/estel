@@ -506,10 +506,10 @@ async fn ctrl_w_a_middle_click_and_the_close_mark_each_close_a_tab_and_keep_its_
         window.click(("tab-close", last.0 as usize), cx)
     });
     assert_eq!(panes(cx, &win), [(vec![], None)]);
-    // Pane 1 without tabs says so, and has no `Split Pane`.
+    const SAYS: &str = "No tab open · Press Ctrl+P to jump to a scene";
     with(cx, &win, |window, _| {
         let empty = window.find("empty-pane");
-        assert_eq!(empty.label(), Some("No tab open"));
+        assert_eq!(empty.label(), Some(SAYS));
         assert!(window.try_find("split-pane").is_none());
     });
     // The keys do nothing there.
@@ -596,6 +596,7 @@ async fn ctrl_1_and_ctrl_2_move_the_focus_between_the_panes(cx: &mut TestAppCont
 
 /// The labels of the open menu's rows, with whether each is muted.
 fn menu_rows(cx: &mut TestAppContext, win: &Win) -> Vec<String> {
+    use estel_ui::keymap::{MenuPiece, Platform};
     win.view.read_with(cx, |main, cx| {
         let menu = main.overlays.menu.as_ref().expect("a menu").view.read(cx);
         menu.entries()
@@ -604,13 +605,23 @@ fn menu_rows(cx: &mut TestAppContext, win: &Win) -> Vec<String> {
                 estel_ui::kit::menu::MenuEntry::Item(item) => {
                     let shortcut = item
                         .shortcut
-                        .clone()
-                        .map(|s| format!(" [{s}]"))
+                        .map(|s| {
+                            let shown = estel_ui::keymap::shown(s, Platform::WindowsLinux);
+                            let text: String = shown
+                                .menu
+                                .iter()
+                                .filter_map(|piece| match piece {
+                                    MenuPiece::Text(text) => Some(text.as_str()),
+                                    MenuPiece::Icon(_) => None,
+                                })
+                                .collect();
+                            format!(" [{text}]")
+                        })
                         .unwrap_or_default();
                     let muted = if item.muted { " (muted)" } else { "" };
                     format!("{}{shortcut}{muted}", item.label)
                 }
-                estel_ui::kit::menu::MenuEntry::Separator => "---".to_owned(),
+                _ => "---".to_owned(),
             })
             .collect()
     })
@@ -1552,10 +1563,16 @@ async fn tabs_that_fit_beside_split_pane_are_not_clipped(cx: &mut TestAppContext
             assert!(rect_of(cx, &win, ("tab-close", id.0 as usize)).is_some());
         }
     }
+    // `···` stands 4 px after it, and 6 px before the pane's edge.
     let pane = rect_of(cx, &win, "pane").unwrap();
+    let more = rect_of(cx, &win, "editor-menu").unwrap();
     assert!(
-        (pane.right() - button.right() - 6.0).abs() < 0.6,
-        "6 px after the button"
+        (more.x - button.right() - 4.0).abs() < 0.6,
+        "4 px between the buttons"
+    );
+    assert!(
+        (pane.right() - more.right() - 6.0).abs() < 0.6,
+        "6 px after the last button"
     );
 }
 

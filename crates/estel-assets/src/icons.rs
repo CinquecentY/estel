@@ -75,6 +75,10 @@ icons! {
     "asterisk" => ASTERISK,
     "chat-centered-text" => CHAT_CENTERED_TEXT,
     "quotes" => QUOTES,
+    // The headings of the block menu, as its design draws them.
+    "text-h-one" => TEXT_H_ONE,
+    "text-h-two" => TEXT_H_TWO,
+    "text-h-three" => TEXT_H_THREE,
     // Scene divider actions
     "scissors" => SCISSORS,
     "arrows-merge" => ARROWS_MERGE,
@@ -101,6 +105,11 @@ icons! {
     // Command Palette, Raw Markdown Peek
     "terminal-window" => TERMINAL_WINDOW,
     "code" => CODE,
+    // The Find strip's steps
+    "arrow-up" => ARROW_UP,
+    "arrow-down" => ARROW_DOWN,
+    // Zen Mode in the Editor menu
+    "arrows-out" => ARROWS_OUT,
     // Status and warnings
     "warning-circle" => WARNING_CIRCLE,
     "check-circle" => CHECK_CIRCLE,
@@ -120,6 +129,17 @@ icons! {
     "minus" => MINUS,
     "square" => SQUARE,
     "x" => X,
+    // The modifier keys of macOS, in keycaps and menus.
+    "control" => CONTROL,
+    "option" => OPTION,
+    "arrow-fat-up" => ARROW_FAT_UP,
+    "command" => COMMAND,
+    // The menu of a recent project.
+    "image" => IMAGE,
+    "folder-open" => FOLDER_OPEN,
+    // The Estel menu.
+    "info" => INFO,
+    "sign-out" => SIGN_OUT,
 }
 
 /// Where asset paths of icons start.
@@ -158,7 +178,8 @@ pub fn load(asset_path: &str) -> Option<&'static str> {
 mod tests {
     use super::*;
 
-    /// The icon names of the design's icon table, in its order.
+    /// The icon names of the design's icon table, in its order, then the
+    /// modifier keys of macOS.
     const DESIGN_NAMES: &[&str] = &[
         "book-open-text",
         "books",
@@ -187,6 +208,9 @@ mod tests {
         "asterisk",
         "chat-centered-text",
         "quotes",
+        "text-h-one",
+        "text-h-two",
+        "text-h-three",
         "scissors",
         "arrows-merge",
         "rows",
@@ -205,6 +229,9 @@ mod tests {
         "list-magnifying-glass",
         "terminal-window",
         "code",
+        "arrow-up",
+        "arrow-down",
+        "arrows-out",
         "warning-circle",
         "check-circle",
         "lifebuoy",
@@ -219,6 +246,17 @@ mod tests {
         "minus",
         "square",
         "x",
+        // Named by the design's keyboard keys, not its icon table.
+        "control",
+        "option",
+        "arrow-fat-up",
+        "command",
+        // Named by the menu of a recent project.
+        "image",
+        "folder-open",
+        // Named by the Estel menu.
+        "info",
+        "sign-out",
     ];
 
     /// The icons that are drawn in Duotone when active.

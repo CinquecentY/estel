@@ -53,9 +53,27 @@ impl ProseView {
         self.page.slots().iter().map(|slot| slot.doc).collect()
     }
 
+    /// Whether `Ctrl+Z` would undo a step of the scenes on the page.
+    pub fn can_undo(&self, cx: &App) -> bool {
+        self.session
+            .read(cx)
+            .peek_undo(&self.visible_docs())
+            .is_some()
+    }
+
+    /// Whether `Ctrl+Y` would do an undone step of the page again.
+    pub fn can_redo(&self, cx: &App) -> bool {
+        self.session
+            .read(cx)
+            .peek_redo(&self.visible_docs())
+            .is_some()
+    }
+
     /// The caret or the selection ended or moved: what typing may still join
-    /// is over, and a format toggled for the next letter is dropped.
+    /// is over, a format toggled for the next letter is dropped, and the
+    /// bubble `Esc` hid may come back.
     pub(super) fn caret_moved(&mut self, cx: &mut Context<Self>) {
+        self.forget_dismissal_if_moved();
         self.caret.pending = None;
         self.dash = None;
         self.session.update(cx, |session, _| session.close_group());
@@ -484,6 +502,7 @@ impl ProseView {
         {
             self.dash = None;
         }
+        self.find_changed(*doc, cx);
         cx.notify();
     }
 }

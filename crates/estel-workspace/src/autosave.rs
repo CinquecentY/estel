@@ -1,6 +1,7 @@
-//! Saving after a pause: two seconds after the last change of any scene's
-//! text or marks, the changed scenes are written. Moving the caret or
-//! scrolling changes nothing and starts no pause.
+//! Saving after a pause: a while after the last change of any scene's text
+//! or marks (two seconds unless the writer sets another pause), the changed
+//! scenes are written. Moving the caret or scrolling changes nothing and
+//! starts no pause.
 
 use std::time::Duration;
 
@@ -8,7 +9,8 @@ use gpui_kit::{App, Context, Entity, Subscription, Task};
 
 use crate::workspace_session::{SessionEvent, WorkspaceSession};
 
-/// How long the writer pauses before the changed scenes are written.
+/// How long the writer pauses before the changed scenes are written, until
+/// the writer sets another pause.
 pub const AUTOSAVE_DELAY: Duration = Duration::from_secs(2);
 
 /// Watches a session and saves it after a pause.
@@ -44,6 +46,18 @@ impl Autosave {
     /// Whether a save is waiting for the pause to end.
     pub fn is_pending(&self) -> bool {
         self.pending.is_some()
+    }
+
+    /// The pause from now on. A pause that is running starts again with the
+    /// new length; with nothing waiting, the next change starts one.
+    pub fn set_delay(&mut self, delay: Duration, cx: &mut Context<Self>) {
+        if delay == self.delay {
+            return;
+        }
+        self.delay = delay;
+        if self.is_pending() {
+            self.restart(cx);
+        }
     }
 
     /// Starts the pause again; a waiting save is dropped.

@@ -235,7 +235,7 @@ fn a_mirror_after_the_writer_has_ended_is_logged_once() {
     let (_dir, root) = project();
     let (mut session, _) = WorkspaceSession::open_project(&root).unwrap();
     let gate = session.store().gate().clone();
-    let writer = estel_workspace::writer::Writer::start(&root, gate, None);
+    let writer = estel_workspace::writer::Writer::start(&root, gate);
     writer.halt();
     // The halt ends the thread; a wait returns once it has.
     writer.wait();

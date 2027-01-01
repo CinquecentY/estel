@@ -3,7 +3,10 @@
 
 pub mod diff;
 pub mod edit;
+pub mod find;
+pub mod fuzzy;
 mod markdown;
+pub use markdown::peek;
 pub mod marker;
 pub mod paste;
 mod scene;

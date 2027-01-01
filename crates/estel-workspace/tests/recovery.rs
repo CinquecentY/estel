@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use common::{project, type_at_end};
+use common::{project, settle_saves, type_at_end};
 use estel_core::SceneDoc;
 use estel_io::journal::{CORRUPT, LIVE, PENDING, recovery_dir};
 use estel_workspace::writer::{Snapshot, Writer};
@@ -147,8 +147,8 @@ async fn a_save_clears_the_live_entry_it_wrote(cx: &mut TestAppContext) {
 async fn an_edit_during_a_save_keeps_the_scene_changed_and_its_live_entry(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     estel_io::project::write_plain_project(dir.path(), "Test", &[ONE]).unwrap();
-    let (session, _) =
-        WorkspaceSession::open_project_with(dir.path(), Some(Duration::from_millis(300))).unwrap();
+    let (session, _) = WorkspaceSession::open_project(dir.path()).unwrap();
+    session.slow_saves(Some(Duration::from_millis(300)));
     let doc = session.store().ids()[0];
     let session = cx.new(|_| session);
     type_at_end(&session, doc, " first", cx);
@@ -157,10 +157,7 @@ async fn an_edit_during_a_save_keeps_the_scene_changed_and_its_live_entry(cx: &m
     // Typed while the save is on its way.
     type_at_end(&session, doc, " second", cx);
     settle(&session, cx);
-    std::thread::sleep(Duration::from_millis(400));
-    cx.run_until_parked();
-    session.read_with(cx, |s, _| s.wait_for_writes());
-    cx.run_until_parked();
+    settle_saves(&session, cx);
     let file = std::fs::read_to_string(dir.path().join("manuscript/Chapter/a.md")).unwrap();
     assert!(
         file.contains("Alpha. first") && !file.contains("second"),
@@ -506,7 +503,8 @@ fn a_clear_never_removes_a_newer_live_entry() {
         stamp: None,
     };
     // A slow save holds the queue while the jobs behind it line up.
-    let writer = Writer::start(dir.path(), gate, Some(Duration::from_millis(300)));
+    let writer = Writer::start(dir.path(), gate);
+    writer.slow_saves(Some(Duration::from_millis(300)));
     let _answer = writer.save(doc, 1, 1, dir.path().join("other.md"), "x".into());
     writer.mirror(snapshot(1, "first"));
     writer.clear("scn_0000000a".into(), 1);
@@ -518,6 +516,53 @@ fn a_clear_never_removes_a_newer_live_entry() {
         .join("scn_0000000a.json");
     let text = std::fs::read_to_string(&live).expect("the newer live entry is still there");
     assert!(text.contains("second"), "{text}");
+}
+
+#[test]
+fn a_clear_removes_only_the_revision_it_names_and_the_highest_written_counts() {
+    let (dir, session) = project(&[ONE]);
+    let gate = session.store().gate().clone();
+    let snapshot = |revision: u64, text: &str| Snapshot {
+        scene: "scn_0000000a".into(),
+        path: "manuscript/Chapter/a.md".into(),
+        file: dir.path().join("manuscript/Chapter/a.md"),
+        revision,
+        base_hash: "0".into(),
+        doc: SceneDoc::parse(&format!(
+            "---\nid: scn_0000000a\ntitle: One\n---\n\n{text}\n"
+        ))
+        .unwrap(),
+        stamp: None,
+    };
+    let live = recovery_dir(dir.path())
+        .join(LIVE)
+        .join("scn_0000000a.json");
+    let written = |writer: &Writer| writer.with_report(|r| r.written.get("scn_0000000a").copied());
+    let writer = Writer::start(dir.path(), gate);
+    writer.mirror(snapshot(3, "three"));
+    writer.wait();
+    // An older text written late does not lower what the journal holds.
+    writer.mirror(snapshot(2, "two"));
+    writer.wait();
+    assert_eq!(written(&writer), Some(3));
+    let text = std::fs::read_to_string(&live).unwrap();
+    assert!(text.contains("three"), "{text}");
+    // A save of an older revision leaves the entry; one of its own removes it.
+    writer.clear("scn_0000000a".into(), 2);
+    writer.wait();
+    assert!(live.exists(), "an older save keeps the entry");
+    writer.mirror(snapshot(4, "four"));
+    writer.wait();
+    writer.clear("scn_0000000a".into(), 3);
+    writer.wait();
+    assert!(
+        live.exists(),
+        "the entry holds a newer revision than was saved"
+    );
+    writer.clear("scn_0000000a".into(), 4);
+    writer.wait();
+    assert!(!live.exists(), "the save of its own revision removes it");
+    writer.finish();
 }
 
 #[gpui_kit::test]
@@ -548,8 +593,8 @@ async fn a_restore_the_journal_cannot_take_keeps_the_entry_after_an_earlier_mirr
 async fn a_save_whose_writer_has_ended_fails_and_waits_for_nothing(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     estel_io::project::write_plain_project(dir.path(), "Test", &[ONE]).unwrap();
-    let (session, _) =
-        WorkspaceSession::open_project_with(dir.path(), Some(Duration::from_millis(300))).unwrap();
+    let (session, _) = WorkspaceSession::open_project(dir.path()).unwrap();
+    session.slow_saves(Some(Duration::from_millis(300)));
     let doc = session.store().ids()[0];
     let session = cx.new(|_| session);
     type_at_end(&session, doc, " first", cx);

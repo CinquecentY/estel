@@ -202,7 +202,7 @@ fn menu_rows(cx: &mut TestAppContext, win: &Win) -> Vec<String> {
                     item.label,
                     if item.muted { " (muted)" } else { "" }
                 )),
-                estel_ui::kit::menu::MenuEntry::Separator => None,
+                _ => None,
             })
             .collect()
     })
@@ -732,10 +732,15 @@ async fn the_windows_shortcuts_do_nothing_while_a_name_is_open(cx: &mut TestAppC
         "shift-tab",
         "ctrl-k b",
         "ctrl-k m",
+        "ctrl-f",
         "ctrl-s",
     ] {
         press(cx, &win, key);
         assert_eq!(field_text(cx, &win).as_deref(), Some("Kept"), "{key}");
+        assert!(
+            !win.view.read_with(cx, |main, _| main.find_shows(0)),
+            "{key}: no Find while a row is named"
+        );
         assert_eq!(all_tabs(cx, &win), before_tabs, "{key}");
         assert_eq!(files(&win), before_files, "{key}");
         assert_eq!(

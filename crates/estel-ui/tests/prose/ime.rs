@@ -141,7 +141,7 @@ fn saving_while_composing_keeps_every_character_and_drops_a_late_result_once() {
     with_input(&mut page, |input, cx| {
         input.compose_text(None, "\u{306b}\u{307b}\u{3093}", Some(3..3), cx);
     });
-    key(&mut page, "ctrl-s");
+    page.save();
     assert!(!composing(&page));
     assert!(saved(&page, "a.md").starts_with("\u{306b}\u{307b}\u{3093}First paragraph here."));
     // The input method then sends the result of what it composed: the same
@@ -170,7 +170,7 @@ fn a_different_text_after_a_finished_composition_is_typed_and_clears_the_record(
     with_input(&mut page, |input, cx| {
         input.compose_text(None, "ab", Some(2..2), cx);
     });
-    key(&mut page, "ctrl-s");
+    page.save();
     with_input(&mut page, |input, cx| {
         input.commit_text("cd", cx);
         input.commit_text("ab", cx);
@@ -185,7 +185,7 @@ fn a_new_composition_clears_the_record_of_the_late_result() {
     with_input(&mut page, |input, cx| {
         input.compose_text(None, "ab", Some(2..2), cx);
     });
-    key(&mut page, "ctrl-s");
+    page.save();
     with_input(&mut page, |input, cx| {
         input.compose_text(None, "q", Some(1..1), cx);
         input.unmark_text(cx);
@@ -203,7 +203,7 @@ fn a_key_action_or_a_click_ends_the_wait_for_a_late_result() {
         with_input(&mut page, |input, cx| {
             input.compose_text(None, "ab", Some(2..2), cx);
         });
-        key(&mut page, "ctrl-s");
+        page.save();
         match how {
             "a caret key" => key(&mut page, "home"),
             "a click" => {
@@ -293,7 +293,7 @@ fn a_press_of_the_pointer_alone_ends_the_wait_for_a_late_result() {
     with_input(&mut page, |input, cx| {
         input.compose_text(None, "ab", Some(2..2), cx);
     });
-    key(&mut page, "ctrl-s");
+    page.save();
     // Nothing but a press of the pointer comes between the save and the text.
     let at = point_of(&page, 0, 0, 0);
     press(&mut page, at, 1, gpui_kit::Modifiers::default());
@@ -586,6 +586,7 @@ fn no_save_is_made_while_a_composition_is_open_and_one_follows_its_end() {
             .executor()
             .advance_clock(std::time::Duration::from_millis(millis));
         page.cx.run_until_parked();
+        page.settle_saves();
     };
     wait(&mut page, 5000);
     assert_eq!(
@@ -601,4 +602,38 @@ fn no_save_is_made_while_a_composition_is_open_and_one_follows_its_end() {
         "{}",
         saved(&page, "a.md")
     );
+}
+
+#[test]
+fn a_composition_in_one_view_moves_the_other_views_caret_by_where_it_starts() {
+    use estel_ui::prose::place::Selection;
+    let mut page = open(&[("a.md".into(), "la la.\n".into())]);
+    activate(&mut page);
+    let other = super::edit::second_view(&mut page);
+    // The other caret inside the second “la”: “la l|a.”.
+    let inside = super::edit::place_in(&page, 0, 0, 4);
+    other.update(&mut page.cx, |view, _| {
+        view.set_selection(Some(Selection::caret(inside)))
+    });
+    // This view composes “la ” after the first “la ”: the text repeats.
+    let after_first = super::edit::place_in(&page, 0, 0, 3);
+    let prose = page
+        .view
+        .read_with(&page.cx, |window, _| window.prose().clone());
+    prose.update(&mut page.cx, |view, _| {
+        view.set_selection(Some(Selection::caret(after_first)))
+    });
+    let other_byte =
+        |page: &Page| other.read_with(&page.cx, |view, _| view.selection().unwrap().head.byte);
+    with_input(&mut page, |input, cx| {
+        input.compose_text(None, "l", Some(1..1), cx);
+    });
+    assert_eq!(other_byte(&page), 5, "moved past the composed letter");
+    with_input(&mut page, |input, cx| {
+        input.compose_text(None, "la", Some(2..2), cx);
+    });
+    assert_eq!(other_byte(&page), 6);
+    with_input(&mut page, |input, cx| input.commit_text("la ", cx));
+    assert_eq!(blocks(&page, 0), ["p:la la la."]);
+    assert_eq!(other_byte(&page), 7, "still inside the same “la”");
 }

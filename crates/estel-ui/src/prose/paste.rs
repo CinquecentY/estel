@@ -42,7 +42,7 @@ impl ProseView {
                 return;
             }
         };
-        let tidied = self.smart_typography && !plain_only;
+        let tidied = self.look.smart_typography && !plain_only;
         let verbatim_of = |blocks: &[estel_core::Block]| match &read.text {
             Some(text) => paste::for_raw(text),
             None => paste::text_of(blocks),

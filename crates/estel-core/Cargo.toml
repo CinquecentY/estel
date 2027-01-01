@@ -13,3 +13,5 @@ unicode-segmentation = "1"
 html5ever = "0.27"
 markup5ever_rcdom = "0.3"
 similar = { version = "2.7", default-features = false, features = ["text"] }
+nucleo-matcher = "0.3.1"
+regex = "1.13.2"

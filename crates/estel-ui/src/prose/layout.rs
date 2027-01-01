@@ -15,7 +15,7 @@ use gpui_kit::{
 
 use super::notes::{self, Fit, NoteBox, Notes, Slot};
 use super::pins::{Side, blanked, make_room, token_of};
-use super::typography::{ParagraphStyle, Typography};
+use super::typography::ParagraphStyle;
 use super::wrap::{Piece, rows_of_atoms, text_to_shape};
 use crate::theme::{Theme, Token};
 
@@ -48,8 +48,8 @@ pub enum RowKind {
 #[derive(Clone, Copy)]
 pub struct LayoutContext<'a> {
     pub text: &'a WindowTextSystem,
-    pub typography: &'a Typography,
-    pub style: ParagraphStyle,
+    /// The table, the family and the paragraph style the prose is set in.
+    pub look: &'a super::look::ProseLook,
     pub theme: &'a Theme,
     /// The width of the text column.
     pub column: f32,
@@ -149,7 +149,7 @@ impl BlockLayout {
     /// The layout with each row's lift taken to `scale` of what it is, from
     /// 0 to 1, and the rows below moved to follow it. Only the places move:
     /// nothing is wrapped or shaped again.
-    pub(super) fn slid(&self, scale: f32) -> BlockLayout {
+    pub(crate) fn slid(&self, scale: f32) -> BlockLayout {
         let mut slid = self.clone();
         let mut lifted = 0.0;
         for (index, row) in slid.rows.iter_mut().enumerate() {
@@ -176,8 +176,8 @@ pub(super) fn token_colour(theme: &Theme, token: Token) -> Paint {
 
 /// What a text block is set in before its marks change it.
 #[derive(Clone, Copy)]
-pub(super) struct Face {
-    pub(super) family: &'static str,
+pub(super) struct Face<'a> {
+    pub(super) family: &'a str,
     pub(super) size: f32,
     pub(super) weight: f32,
     pub(super) bold_weight: f32,
@@ -186,7 +186,7 @@ pub(super) struct Face {
     pub(super) color: Hsla,
 }
 
-impl Face {
+impl Face<'_> {
     pub(super) fn font(&self, flags: MarkFlags) -> Font {
         let mut requested = font(self.family);
         requested.weight = FontWeight(if flags.contains(MarkFlags::BOLD) {
@@ -440,7 +440,7 @@ fn text_rows(
             &face.shape(
                 ctx.text,
                 &spaced,
-                &runs_for(face, &looks, ctx.typography.raw_weight),
+                &runs_for(face, &looks, ctx.look.typography.raw_weight),
             ),
             &collapsed,
         );
@@ -629,10 +629,10 @@ pub(super) fn finish(
     }
 }
 
-fn body_face(ctx: &LayoutContext) -> Face {
-    let t = ctx.typography;
+fn body_face<'a>(ctx: &LayoutContext<'a>) -> Face<'a> {
+    let t = &ctx.look.typography;
     Face {
-        family: PROSE_FONT,
+        family: ctx.look.family.as_ref(),
         size: t.body_size,
         weight: t.body_weight,
         bold_weight: t.bold_weight,
@@ -655,13 +655,13 @@ pub fn layout_block_with(
     editing: Option<usize>,
 ) -> BlockLayout {
     let markers = markers_shown(block, ctx.theme, editing);
-    let t = ctx.typography;
-    let gap = t.paragraph_gap(ctx.style);
+    let t = &ctx.look.typography;
+    let gap = t.paragraph_gap(ctx.look.style);
     let width = ctx.column;
     match block.kind() {
         BlockKind::Paragraph => {
             let face = body_face(ctx);
-            let first_indent = match ctx.style {
+            let first_indent = match ctx.look.style {
                 ParagraphStyle::WebSerialBlock => 0.0,
                 ParagraphStyle::BookIndent => t.book_indent(),
             };
@@ -676,7 +676,7 @@ pub fn layout_block_with(
         BlockKind::Heading(level) => {
             let level = level.clamp(1, 3);
             let face = Face {
-                family: PROSE_FONT,
+                family: ctx.look.family.as_ref(),
                 size: t.heading_size(level),
                 weight: t.heading_weight,
                 bold_weight: t.bold_weight,
@@ -700,7 +700,7 @@ pub fn layout_block_with(
         }
         BlockKind::Blockquote => {
             let face = Face {
-                family: PROSE_FONT,
+                family: ctx.look.family.as_ref(),
                 size: t.quote_size,
                 weight: t.body_weight,
                 bold_weight: t.bold_weight,

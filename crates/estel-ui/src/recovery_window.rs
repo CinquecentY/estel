@@ -23,7 +23,7 @@ use crate::kit::menu::overlay_shadow;
 use crate::kit::ring;
 use crate::kit::toast::ToastContent;
 use crate::kit::tooltip::{self, TooltipText};
-use crate::prose::layout::{MONO_FONT, PROSE_FONT};
+use crate::prose::layout::MONO_FONT;
 use crate::shown_text as shown;
 use crate::theme::{ActiveTheme, Token};
 use crate::{MainWindow, UI_FONT};
@@ -79,6 +79,12 @@ impl RecoveryFocus {
 }
 
 impl MainWindow {
+    /// The family the window sets the text it offers back in: the pages'
+    /// own. Its size and line height are its own and never change.
+    pub fn recovered_family(&self) -> SharedString {
+        self.look.family.clone()
+    }
+
     /// What a project that just opened left behind: the toast for journal
     /// files set aside, and the window when there is text to offer back.
     pub(crate) fn offer_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -319,7 +325,7 @@ impl MainWindow {
             )
             .child(div().flex_1())
             .child({
-                let (close, space) = (close.clone(), close.clone());
+                let close = close.clone();
                 let (layer, leave) = (self.tooltips.clone(), self.tooltips.clone());
                 let viewport = window.viewport_size();
                 let left = (f32::from(viewport.width) - WIDTH) / 2.0;
@@ -363,16 +369,8 @@ impl MainWindow {
                             .size(px(14.0))
                             .text_color(colour(Token::TextSecondary)),
                     )
-                    .children(
-                        close_focused.then(|| ring::outside(colour(Token::AccentPrimary), 4.0)),
-                    )
+                    .children(close_focused.then(|| ring::found(colour(Token::AccentPrimary), 4.0)))
                     .track_focus(&focus.close)
-                    .on_key_down(move |event, window, cx| {
-                        if event.keystroke.key == "space" {
-                            cx.stop_propagation();
-                            space(window, cx);
-                        }
-                    })
                     .on_click(move |_, window, cx| close(window, cx))
                     .test_support()
             });
@@ -583,7 +581,7 @@ impl MainWindow {
                                 .test_support(),
                         ),
                 )
-                .child(diff_box(&changes, &theme));
+                .child(diff_box(&changes, self.recovered_family(), &theme));
         }
         let restore = press(Self::restore_selected);
         let discard = press(Self::discard_selected);
@@ -599,7 +597,7 @@ impl MainWindow {
                         shown::RESTORE_RECOVERED.into(),
                         ButtonKind::Primary,
                         &focus.restore,
-                        true,
+                        ring_shows,
                         &theme,
                         window,
                         restore.clone(),
@@ -609,7 +607,7 @@ impl MainWindow {
                         shown::DISCARD.into(),
                         ButtonKind::Secondary,
                         &focus.discard,
-                        true,
+                        ring_shows,
                         &theme,
                         window,
                         discard.clone(),
@@ -699,7 +697,11 @@ impl MainWindow {
 
 /// The changed paragraphs as plain body text, what went struck through on
 /// its red, what came on its green.
-fn diff_box(changes: &WordDiff, theme: &crate::theme::Theme) -> impl IntoElement {
+fn diff_box(
+    changes: &WordDiff,
+    family: gpui_kit::SharedString,
+    theme: &crate::theme::Theme,
+) -> impl IntoElement {
     let colour = |token| theme.color(token).rgba();
     let paragraphs: Vec<AnyElement> = changes
         .paragraphs
@@ -756,7 +758,7 @@ fn diff_box(changes: &WordDiff, theme: &crate::theme::Theme) -> impl IntoElement
         .bg(colour(Token::BgCanvas))
         .py(px(14.0))
         .px(px(18.0))
-        .font_family(PROSE_FONT)
+        .font_family(family)
         .text_size(px(DIFF_SIZE))
         .line_height(px(DIFF_SIZE * DIFF_LINE))
         .text_color(colour(Token::TextPrimary))

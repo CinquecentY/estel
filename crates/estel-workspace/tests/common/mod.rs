@@ -52,13 +52,14 @@ pub fn project(files: &[(&str, &str)]) -> (tempfile::TempDir, WorkspaceSession) 
     (dir, session)
 }
 
-/// Types `text` at the end of the first block of `doc`.
+/// Types `text` at the end of the first block of `doc`; the instant the
+/// edit was stamped with.
 pub fn type_at_end(
     session: &Entity<WorkspaceSession>,
     doc: DocId,
     text: &str,
     cx: &mut TestAppContext,
-) {
+) -> Instant {
     session.update(cx, |session, cx| {
         let blocks = session.store().get(doc).unwrap().doc.blocks.clone();
         let byte = blocks[0].text().len();
@@ -82,10 +83,12 @@ pub fn type_at_end(
             origin: None,
             now: Instant::now(),
         };
+        let now = stamp.now;
         session
             .apply_edit(doc, edit, Intent::Atomic, before, stamp, cx)
             .expect("the edit applies");
-    });
+        now
+    })
 }
 
 /// Where the page of the active tab was when the project was last closed.
@@ -95,4 +98,13 @@ pub fn restored_page(session: &WorkspaceSession) -> PageState {
         .active_tab()
         .and_then(|tab| pages.get(&tab.id).copied())
         .unwrap_or_default()
+}
+
+/// Waits until every write asked for is made and the session has taken
+/// the answers to its saves.
+pub fn settle_saves(session: &Entity<WorkspaceSession>, cx: &mut TestAppContext) {
+    session.read_with(cx, |s, _| s.wait_for_writes());
+    cx.executor()
+        .advance_clock(estel_workspace::SAVE_LOOK_EVERY);
+    cx.run_until_parked();
 }

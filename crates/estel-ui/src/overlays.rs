@@ -16,6 +16,7 @@ use crate::kit::dialog::{AlertDialog, DialogFocus};
 use crate::kit::menu::{Area, MenuEntry, MenuEvent, MenuItem, MenuSpec, MenuView};
 use crate::kit::toast::{ToastContent, ToastEvent, ToastLink, ToastSlot};
 use crate::notice::Notice;
+use crate::project_switch::Asker;
 use crate::prose::pin_menu::PinTarget;
 use crate::prose::view::ProseView;
 use crate::shown_text as shown;
@@ -46,10 +47,19 @@ pub struct Overlays {
     pub(crate) choosing: bool,
     /// What had the focus before the dialog of a folder that did not open.
     pub(crate) notice_return: Option<FocusHandle>,
+    /// Whether the ring showed before the dialog opened.
+    pub(crate) ring_return: bool,
     pub dialog: DialogFocus,
+    /// Quick Open or the Command Palette, while it is open.
+    pub palette: Option<crate::palette::Palette>,
+    /// The commands run from the palette in this window, newest first,
+    /// once one ran; before that `config.yaml` holds them.
+    pub(crate) recent: Option<Vec<String>>,
     dialog_opened: Instant,
     reduced: bool,
     _toast_events: Subscription,
+    /// The title bar's menus and the About window.
+    pub title: crate::title_menus::TitleState,
 }
 
 impl Overlays {
@@ -89,10 +99,14 @@ impl Overlays {
             toast_return: None,
             choosing: false,
             notice_return: None,
+            ring_return: false,
             dialog: DialogFocus::new(cx),
+            palette: None,
+            recent: None,
             dialog_opened: Instant::now(),
             reduced: cx.reduce_motion(),
             _toast_events: toast_events,
+            title: crate::title_menus::TitleState::new(cx),
         }
     }
 }
@@ -109,7 +123,15 @@ impl MainWindow {
                 this.scene_changed(cx);
             },
         );
-        self._page_watch = vec![session];
+        // Zen hides the status bar: a failed save shows as a toast there.
+        let saving = cx.observe_in(
+            &self.session,
+            window,
+            |this: &mut MainWindow, _, window, cx| this.cue_failed_save(false, window, cx),
+        );
+        self._page_watch = vec![session, saving];
+        self.hook_quick_open(cx);
+        self.hook_title_menus(cx);
         let views: Vec<_> = self
             .panes
             .views()
@@ -145,6 +167,18 @@ impl MainWindow {
         }
     }
 
+    /// Closes the open menu for a surface that opens in its place, and gives
+    /// the focus back at once, so that the new surface returns it there and
+    /// not to the menu that is gone.
+    pub(crate) fn close_menu_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(menu) = &self.overlays.menu
+            && let Some(focus) = self.overlays.controller.close_transient(menu.id)
+        {
+            window.focus(&focus, cx);
+        }
+        self.close_menu(cx);
+    }
+
     pub(crate) fn open_pin_menu(
         &mut self,
         prose: Entity<ProseView>,
@@ -160,6 +194,7 @@ impl MainWindow {
                     icon: Some(icon),
                     label: label.into(),
                     shortcut: None,
+                    hint: None,
                     action,
                     muted: false,
                 })
@@ -192,6 +227,7 @@ impl MainWindow {
             name: shown::MARKER_MENU.into(),
             entries,
             width: PIN_MENU_WIDTH,
+            icon: crate::kit::menu::ICON,
         };
         self.open_menu(menu, anchor, by_key, window, cx);
     }
@@ -207,6 +243,8 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) {
         let focused = window.focused(cx);
+        // Whoever opens this menu says again whose it is.
+        self.recents.menu_for = None;
         let from_floating = self.overlays.controller.floating().is_some();
         let Ok((id, replaced)) =
             self.overlays
@@ -249,6 +287,7 @@ impl MainWindow {
         match event {
             MenuEvent::Closed { chosen } => {
                 let give_back = self.overlays.controller.close_transient(id);
+                self.recents.menu_for = None;
                 if self
                     .overlays
                     .menu
@@ -267,6 +306,7 @@ impl MainWindow {
                 if let Some(action) = action {
                     action(window, cx);
                 }
+                self.title_menu_closed(&menu, chosen, window, cx);
                 cx.notify();
             }
             MenuEvent::Gone => {
@@ -347,7 +387,7 @@ impl MainWindow {
     }
 
     /// `root` with what floats over it, from the bottom up: the menu (and
-    /// one that still fades), the toast, the dialog.
+    /// one that still fades), the toast, the dialogs, the palette.
     pub(crate) fn with_overlays(
         &mut self,
         root: gpui_kit::Div,
@@ -362,7 +402,10 @@ impl MainWindow {
             .children(self.dialog(top, cx))
             .children(self.new_project_surface(top, window, cx))
             .children(self.recovery_surface(top, window, cx))
+            .children(self.settings_surface(top, window, cx))
+            .children(self.about_surface(top, window, cx))
             .children(self.save_prompt_surface(top, cx))
+            .children(self.palette_surface(window, cx))
     }
 
     /// The toast's first link, while a toast is up: one more stop of `F6`.
@@ -410,6 +453,7 @@ impl MainWindow {
     ) {
         if self.notice.is_none() {
             self.overlays.notice_return = window.focused(cx);
+            self.overlays.ring_return = self.keyboard_ring;
         }
         self.overlays.controller.open_floating(Floating::Dialog);
         self.close_menu(cx);
@@ -431,6 +475,7 @@ impl MainWindow {
             Some(focus) => window.focus(&focus, cx),
             None => self.focus_page(window, cx),
         }
+        self.keyboard_ring = self.overlays.ring_return;
         cx.notify();
     }
 
@@ -454,7 +499,7 @@ impl MainWindow {
     /// Opens the project in `folder` here, as a folder chosen in the
     /// system's dialog does.
     pub fn open_chosen(&mut self, folder: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_folder_here(folder, window, cx);
+        self.open_folder_here(folder, Asker::Window, window, cx);
     }
 
     /// The session of the window is replaced by `session`, as when the
@@ -465,9 +510,12 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A picker open over the old project writes its label first.
+        // A picker open over the old project writes its label first; the
+        // Settings window closes before the project does.
         self.commit_chronology(cx);
-        let parts = crate::page_parts(session, self.style, window, cx);
+        self.close_what_floats(window, cx);
+        self.recents.backdrop = Default::default();
+        let parts = crate::page_parts(session, &self.look.clone(), window, cx);
         // A new project gets a tree of its own, as a new window does.
         let folds = parts.session.read(cx).folds().to_vec();
         self.tree = crate::tree::TreeView::new(folds);
@@ -476,11 +524,13 @@ impl MainWindow {
         self.panes = parts.panes;
         self.autosave = parts.autosave;
         self.shell = parts.shell;
+        window.set_window_title(&crate::shown_text::window_title(parts.title.as_deref()));
         self.title_bar
             .update(cx, |bar, cx| bar.set_title(parts.title, cx));
         self.watch_page(window, cx);
         self.hide_ring(cx);
         self.focus_page(window, cx);
+        self.settings_opened(window, cx);
         self.offer_recovery(window, cx);
         cx.notify();
     }

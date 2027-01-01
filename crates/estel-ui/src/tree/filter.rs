@@ -18,7 +18,7 @@ use crate::theme::{ActiveTheme, Token};
 
 impl MainWindow {
     /// `/`: opens the filter field under the header, or gives it the focus.
-    pub(super) fn open_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.tree.filter.is_none() {
             let field =
                 cx.new(|cx| InputState::new(window, cx).placeholder(shown::FILTER_MANUSCRIPT));

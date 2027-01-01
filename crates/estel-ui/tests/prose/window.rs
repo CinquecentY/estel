@@ -415,10 +415,10 @@ fn the_focus_ring_follows_keyboard_traversal_and_goes_with_a_click() {
     wheel(&mut page, -50.0);
     assert!(!ring(&page), "the wheel asks for none");
 
-    // The page is the only stop, so traversal arrives at it from nowhere.
+    // Traversal arrives at the page from nowhere, after the bar's buttons.
     page.with_window(|window, cx| window.press("escape", cx));
     page.with_window(|window, cx| window.blur(cx));
-    page.with_window(|window, cx| window.focus_next(cx));
+    super::common::tab_to_page(&mut page);
     assert!(ring(&page), "arriving by traversal asks for the ring");
     assert_eq!(focused(&mut page), Some(true), "and the page has the focus");
 
@@ -447,7 +447,7 @@ fn typing_keeps_the_ring_and_a_return_to_the_window_brings_none() {
     activate(&mut page);
     page.with_window(|window, cx| window.press("escape", cx));
     page.with_window(|window, cx| window.blur(cx));
-    page.with_window(|window, cx| window.focus_next(cx));
+    super::common::tab_to_page(&mut page);
     assert!(ring(&page));
     page.with_window(|window, cx| window.press("a", cx));
     assert!(ring(&page), "typing does not hide it");
@@ -498,8 +498,12 @@ fn the_page_moves_only_its_pins_and_has_no_spacing_of_its_own() {
     for file in files {
         let text = std::fs::read_to_string(&file).expect("a source file");
         // The one timer of the page is the caret's blink, in `blink.rs`; no
-        // other file starts a task or waits for a time.
+        // other file starts a task or waits for a time, but the search of
+        // Find.
         let own = file.ends_with("blink.rs");
+        // Find searches the page off the main thread, in `find.rs`; it
+        // starts that task and nothing else.
+        let search = file.ends_with("find.rs");
         // The one motion of the page is the pins': its curves and times are
         // in `motion.rs` and nowhere else, and the page asks for a frame only
         // in `view.rs`, while one of them runs.
@@ -528,6 +532,9 @@ fn the_page_moves_only_its_pins_and_has_no_spacing_of_its_own() {
             "CursorStyle",
         ] {
             if own && matches!(word, "spawn" | "Timer" | ".timer(") {
+                continue;
+            }
+            if search && word == "spawn" {
                 continue;
             }
             if frames && word == "request_animation_frame" {

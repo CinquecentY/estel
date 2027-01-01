@@ -289,6 +289,7 @@ async fn changed_scenes_are_saved_two_seconds_after_the_last_change(cx: &mut Tes
     let step = |cx: &mut TestAppContext, millis: u64| {
         cx.executor().advance_clock(Duration::from_millis(millis));
         cx.run_until_parked();
+        session.read_with(cx, |s, _| s.wait_for_writes());
     };
     type_at_end(&session, doc, "1", cx);
     step(cx, 1500);

@@ -1,7 +1,9 @@
-//! A sweep over generated projects: open, edit, save after a pause, close
-//! or stop, open again. Every word typed into a saved scene is in its file,
-//! every scene not saved is as it was, no other file changes, and ids stay
-//! unique.
+//! A sweep over generated projects: open, edit, save after a pause the
+//! writer chose, change the story's own settings, close or stop, open again.
+//! Every word typed into a saved scene is in its file, every scene not saved
+//! is as it was, the story's settings file holds what was set and every key
+//! it had, one that could not be read stays as it was, no other file
+//! changes, and ids stay unique.
 //!
 //! It runs only when `ESTEL_SWEEP_SECONDS` names how long it may take:
 //! `ESTEL_SWEEP_SECONDS=540 cargo test -p estel-workspace --test sweep -- --nocapture`.
@@ -15,9 +17,11 @@ use std::time::{Duration, Instant};
 use common::{tree, write};
 use estel_core::edit::{Cursor, Point, Selection, splice};
 use estel_io::manifest::Manifest;
+use estel_io::settings::{Key, Settings, SettingsMap, ThemeKey, Value};
+use estel_io::story_config::{self, StoryConfig, StoryRead};
 use estel_workspace::shell::ShellState;
 use estel_workspace::{
-    AUTOSAVE_DELAY, Autosave, DocId, DocSelection, Intent, PageState, Stamp, WorkspaceSession,
+    Autosave, DocId, DocSelection, Intent, PageState, Stamp, StoryWriteError, WorkspaceSession,
 };
 use gpui_kit::{AppContext, Entity, TestAppContext};
 
@@ -152,6 +156,52 @@ fn generate(root: &Path, random: &mut Lcg) {
     }
 }
 
+/// The story's settings file a round starts with.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StoryFile {
+    None,
+    Readable,
+    Damaged,
+}
+
+const STORY_READABLE: &str = "title: Salt\nseries: [one, two]\nsettings:\n  column_width: 70\n";
+const STORY_DAMAGED: &str = "settings: [font_size: 20\n";
+
+/// A setting the writer might give the story: a key and a value inside its
+/// limits, or the global value, which takes the key out again.
+fn some_setting(random: &mut Lcg) -> (Key, Value) {
+    let (key, value) = any_setting(random);
+    match value {
+        // A number as a field gives it: rounded to its step.
+        Value::Number(raw) => (key, Value::Number(key.clamp(raw).unwrap())),
+        value => (key, value),
+    }
+}
+
+fn any_setting(random: &mut Lcg) -> (Key, Value) {
+    let global = Settings::default();
+    match random.below(6) {
+        0 => (Key::FontSize, Value::Number(12.0 + random.below(17) as f64)),
+        1 => (
+            Key::LineHeight,
+            Value::Number(1.2 + random.below(13) as f64 / 10.0),
+        ),
+        2 => (
+            Key::ColumnWidth,
+            Value::Number(45.0 + random.below(46) as f64),
+        ),
+        3 => (
+            Key::AutosaveDelay,
+            Value::Number(1.0 + random.below(30) as f64),
+        ),
+        4 => (
+            Key::Theme,
+            Value::Theme(ThemeKey::ALL[random.below(ThemeKey::ALL.len())]),
+        ),
+        _ => (Key::SmartTypography, global.get(Key::SmartTypography)),
+    }
+}
+
 fn words(text: &str) -> Vec<String> {
     let body = match text.strip_prefix("---\n") {
         Some(rest) => rest.split_once("\n---\n").map_or(text, |(_, body)| body),
@@ -215,11 +265,23 @@ async fn generated_projects_keep_every_word_through_open_edit_save_and_reopen(
     let until = Instant::now() + Duration::from_secs(seconds);
     let mut random = Lcg(0xE57E1);
     let (mut rounds, mut stopped, mut scenes_checked, mut ids_checked) = (0, 0, 0, 0);
+    let (mut setting_writes, mut damaged_kept, mut saves_after_pause) = (0, 0, 0);
     while Instant::now() < until {
         rounds += 1;
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         generate(root, &mut random);
+        let story_file = match random.below(3) {
+            0 => StoryFile::None,
+            1 => StoryFile::Readable,
+            _ => StoryFile::Damaged,
+        };
+        let story_path = root.join(".story").join(story_config::FILE_NAME);
+        match story_file {
+            StoryFile::None => {}
+            StoryFile::Readable => std::fs::write(&story_path, STORY_READABLE).unwrap(),
+            StoryFile::Damaged => std::fs::write(&story_path, STORY_DAMAGED).unwrap(),
+        }
         let files_before = tree(root);
         let (session, _) = WorkspaceSession::open_project(root).unwrap();
         let after_open = tree(root);
@@ -277,8 +339,15 @@ async fn generated_projects_keep_every_word_through_open_edit_save_and_reopen(
                 }
             }
         };
+        let mut own: SettingsMap = session
+            .story_settings()
+            .overrides()
+            .cloned()
+            .unwrap_or_default();
         let session = cx.new(|_| session);
         let autosave = cx.new(|cx| Autosave::new(session.clone(), |_| false, cx));
+        let mut delay = Duration::from_secs(1 + random.below(30) as u64);
+        autosave.update(cx, |a, cx| a.set_delay(delay, cx));
         for _ in 0..random.below(8) {
             if docs.is_empty() {
                 break;
@@ -286,13 +355,51 @@ async fn generated_projects_keep_every_word_through_open_edit_save_and_reopen(
             let doc = docs[random.below(docs.len())];
             type_somewhere(&session, doc, &mut random, cx);
             typed.insert(doc);
-            let pause = if random.chance(3) {
-                AUTOSAVE_DELAY + Duration::from_millis(10)
+            if random.chance(3) {
+                // The story's own setting, written while a pause runs.
+                let (key, value) = some_setting(&mut random);
+                let mut next = own.clone();
+                next.set_override(key, value, &Settings::default());
+                let result = session.update(cx, |s, _| s.set_story_overrides(next.clone()));
+                match story_file {
+                    StoryFile::Damaged => {
+                        assert!(
+                            matches!(result, Err(StoryWriteError::Damaged)),
+                            "round {rounds}: a damaged file takes no write"
+                        );
+                    }
+                    _ => {
+                        assert!(result.is_ok(), "round {rounds}: {result:?}");
+                        own = next;
+                        setting_writes += 1;
+                    }
+                }
+            }
+            if random.chance(4) {
+                // A new pause, set while one runs.
+                delay = Duration::from_secs(1 + random.below(30) as u64);
+                autosave.update(cx, |a, cx| a.set_delay(delay, cx));
+            }
+            let waits = random.chance(3);
+            let pause = if waits {
+                delay + Duration::from_millis(10)
             } else {
                 Duration::from_millis(300)
             };
             cx.executor().advance_clock(pause);
             cx.run_until_parked();
+            if waits {
+                session.read_with(cx, |s, _| s.wait_for_writes());
+                cx.executor()
+                    .advance_clock(estel_workspace::SAVE_LOOK_EVERY);
+                cx.run_until_parked();
+                let dirty = session.read_with(cx, |s, _| s.store().get(doc).unwrap().is_dirty());
+                assert!(
+                    !dirty,
+                    "round {rounds}: saved once the pause of {delay:?} ended"
+                );
+                saves_after_pause += 1;
+            }
             unedited_unchanged(&typed, "after a pause");
         }
         // What each scene holds now, and what it held on disk.
@@ -358,18 +465,46 @@ async fn generated_projects_keep_every_word_through_open_edit_save_and_reopen(
                 ids_checked += 1;
             }
         }
-        // Files that are not scenes are untouched, the project opens again.
+        // Files that are not scenes are untouched but for the story's own
+        // settings, which hold what was set and every key they had.
         let now = tree(root);
+        let story_key = format!(".story/{}", story_config::FILE_NAME);
         for (path, bytes) in &files_before {
-            if !path.ends_with(".md") && path != ".story/manifest.yaml" {
+            if !path.ends_with(".md") && path != ".story/manifest.yaml" && *path != story_key {
                 assert_eq!(now.get(path), Some(bytes), "round {rounds}: {path}");
             }
+        }
+        match (story_file, StoryConfig::read(&story_path)) {
+            (StoryFile::Damaged, _) => {
+                assert_eq!(
+                    std::fs::read_to_string(&story_path).unwrap(),
+                    STORY_DAMAGED,
+                    "round {rounds}"
+                );
+                damaged_kept += 1;
+            }
+            (_, StoryRead::Readable(config)) => {
+                assert_eq!(config.settings, own, "round {rounds}");
+                if story_file == StoryFile::Readable {
+                    assert!(config.extra.contains_key("title"), "round {rounds}");
+                    assert!(config.extra.contains_key("series"), "round {rounds}");
+                }
+            }
+            (StoryFile::None, StoryRead::Missing) => {
+                assert!(
+                    own.is_empty(),
+                    "round {rounds}: made at the first own setting"
+                );
+            }
+            (_, other) => panic!("round {rounds}: {other:?}"),
         }
         let (again, _) = WorkspaceSession::open_project(root).unwrap();
         assert_eq!(again.store().ids().len(), docs.len(), "round {rounds}");
     }
     println!(
-        "{rounds} projects, {stopped} stopped, {scenes_checked} scenes checked, {ids_checked} saved ids checked"
+        "{rounds} projects, {stopped} stopped, {scenes_checked} scenes checked, {ids_checked} saved ids checked, \
+         {saves_after_pause} saves after a chosen pause, {setting_writes} story settings written, \
+         {damaged_kept} damaged settings files kept"
     );
     assert!(rounds > 0);
 }

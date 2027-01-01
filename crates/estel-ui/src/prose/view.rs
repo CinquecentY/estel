@@ -27,14 +27,16 @@ use super::caret::{Caret, first_place, pos_of};
 use super::commands::Command;
 use super::flow::{SceneLayout, layout_scene_with};
 use super::frame::{FrameBuilder, FrameRows, RowGeometry};
-use super::layout::{LayoutContext, PROSE_FONT, VisualRow, layout_block_with, token_colour};
+use super::geometry::row_holding;
+use super::layout::{LayoutContext, layout_block_with, token_colour};
+use super::look::ProseLook;
 use super::motion::{PinMotions, Press};
-use super::nav::{Pos, row_of};
+use super::nav::Pos;
 use super::notes::{NoteCache, Notes};
 use super::paint::{ProseCanvasElement, Ring};
 use super::pins::EditingMarker;
 use super::place::Selection;
-use super::typography::{ParagraphStyle, Typography};
+use super::typography::Typography;
 use crate::theme::{ActiveTheme, Theme, Token};
 use crate::{
     CollapseMarker, CopySelection, CutSelection, DeleteBackward, DeleteForward, DeleteWordBackward,
@@ -69,44 +71,6 @@ struct RowPlace {
     /// How far the row's top is from the top of its scene, as the layout the
     /// place was found in had it.
     inside: f32,
-}
-
-/// The row of `rows` that holds `byte`, on the side of a wrap `upstream` says.
-fn row_holding(rows: &[VisualRow], byte: usize, upstream: bool) -> usize {
-    let ranges: Vec<_> = rows.iter().map(|row| row.range.clone()).collect();
-    row_of(&ranges, byte, upstream)
-}
-
-/// The room the rows lift in a scene above the text line that holds `byte`
-/// of block `block` (on the side of a wrap `upstream` says), that line's own
-/// included.
-pub(super) fn lift_through(scene: &SceneLayout, block: usize, byte: usize, upstream: bool) -> f32 {
-    let above: f32 = scene.blocks[..block.min(scene.blocks.len())]
-        .iter()
-        .map(|placed| placed.layout.rows.iter().map(|row| row.lift).sum::<f32>())
-        .sum();
-    let Some(placed) = scene.blocks.get(block) else {
-        return above;
-    };
-    let rows = &placed.layout.rows;
-    let held = row_holding(rows, byte, upstream);
-    above + rows.iter().take(held + 1).map(|row| row.lift).sum::<f32>()
-}
-
-/// Where the row of `block` that holds `byte` is in `scene`: how far its top is
-/// from the scene's top, and how tall it is.
-pub(super) fn row_inside(
-    scene: &SceneLayout,
-    block: usize,
-    byte: usize,
-    upstream: bool,
-) -> Option<(f32, f32)> {
-    let placed = scene.blocks.get(block)?;
-    let row = placed
-        .layout
-        .rows
-        .get(row_holding(&placed.layout.rows, byte, upstream))?;
-    Some((placed.y + row.y, row.height))
 }
 
 impl RowPlace {
@@ -259,7 +223,7 @@ pub(super) fn lay_out_scene(
     // its divider's.
     let next_space = (slot + 1 < slots.len()).then(|| {
         super::opening::space_above(&openings_of(slot + 1))
-            .unwrap_or(ctx.typography.divider_margin_above)
+            .unwrap_or(ctx.look.typography.divider_margin_above)
     });
     let first_on_page = slot == 0;
     let openings = (!here.is_empty()).then(|| {
@@ -291,14 +255,11 @@ pub(super) fn lay_out_scene(
 /// design asks for, or all the room there is where that is more. A font that
 /// cannot give the width of a character has no column of its own, so the text
 /// takes the room.
-pub(super) fn column_width(
-    text: &WindowTextSystem,
-    typography: &Typography,
-    pane_width: f32,
-) -> f32 {
+pub(super) fn column_width(text: &WindowTextSystem, look: &ProseLook, pane_width: f32) -> f32 {
+    let typography = &look.typography;
     let room = (pane_width - 2.0 * typography.pane_padding).max(typography.column_min);
     text.ch_advance(
-        text.resolve_font(&font(PROSE_FONT)),
+        text.resolve_font(&font(look.family.clone())),
         px(typography.body_size),
     )
     .map_or(room, |advance| {
@@ -319,10 +280,10 @@ pub(super) fn column_width(
 pub struct ProseView {
     pub(super) session: Entity<WorkspaceSession>,
     pub(super) page: MultibufferState,
-    style: ParagraphStyle,
+    pub(super) look: ProseLook,
     pub(super) cache: LayoutCache,
     last_column: Option<f32>,
-    last_style: Option<ParagraphStyle>,
+    last_look: Option<ProseLook>,
     /// The scenes of the last frame, to find the row being read by.
     pub(super) laid: HashMap<usize, SceneLayout>,
     frame: FrameRows,
@@ -342,9 +303,9 @@ pub struct ProseView {
     /// Where the page is in the window and how big: left, top, width and
     /// height. `None` fills the window.
     pub(super) area: Option<(f32, f32, f32, f32)>,
-    /// The text system of the window, kept for the keys and the pointer, which
-    /// lay scenes out between frames.
-    pub(super) text: Option<std::rc::Rc<WindowTextSystem>>,
+    /// The text system of the window and the theme of the last frame, kept
+    /// for the keys and the pointer, which lay scenes out between frames.
+    pub(super) text: Option<(std::rc::Rc<WindowTextSystem>, Theme)>,
     /// The text an input method is composing, if one is.
     pub(super) composition: Option<super::ime::Composition>,
     /// The result an input method may still send for text the page finished.
@@ -353,9 +314,6 @@ pub struct ProseView {
     /// composition on its side.
     pub(super) committing: bool,
     pub(super) committing_frames: u8,
-    /// Whether Smart Typography is on. One fact of the page, on by default;
-    /// no setting, key or option changes it yet.
-    pub(super) smart_typography: bool,
     /// The em dash the last keystroke made, while it is still the thing just
     /// before the caret.
     pub(super) dash: Option<estel_core::edit::DashFact>,
@@ -374,6 +332,9 @@ pub struct ProseView {
     /// page: only the key that toggles it changes it, it is never saved, and
     /// it is off when the program starts.
     pub(super) markers_expanded: bool,
+    /// The bubble and the `+` of the Bubble choice.
+    pub(super) tools: super::tools::PageTools,
+    pub(super) find: super::find::PageFind,
     /// The motions of the pins, a key press waiting for the layout that has
     /// the pins to give them to, and whether the last frame asked for another.
     pub(super) motions: PinMotions,
@@ -411,10 +372,10 @@ impl ProseView {
     pub fn new(
         cx: &mut Context<Self>,
         session: Entity<WorkspaceSession>,
-        style: ParagraphStyle,
+        look: impl Into<ProseLook>,
     ) -> Self {
         let docs = session.read(cx).store().ids().to_vec();
-        Self::of_docs(cx, session, &docs, style)
+        Self::of_docs(cx, session, &docs, look)
     }
 
     /// A page of the scenes `docs` of `session`, in that order, scrolled to
@@ -423,13 +384,14 @@ impl ProseView {
         cx: &mut Context<Self>,
         session: Entity<WorkspaceSession>,
         docs: &[DocId],
-        style: ParagraphStyle,
+        look: impl Into<ProseLook>,
     ) -> Self {
         let store = session.read(cx).store();
         let mut page = MultibufferState::new(docs.iter().filter_map(|&id| {
             let open = store.get(id)?;
             Some((id, estimate_scene_height(&open.doc)))
         }));
+        let look: ProseLook = look.into();
         let pad = f64::from(Typography::STANDARD.pane_padding);
         page.set_padding(pad, pad);
         // The caret starts at the first place of the page.
@@ -443,10 +405,10 @@ impl ProseView {
         Self {
             session,
             page,
-            style,
+            look,
             cache: LayoutCache::default(),
             last_column: None,
-            last_style: None,
+            last_look: None,
             laid: HashMap::new(),
             frame: FrameRows::default(),
             focus: cx.focus_handle().tab_stop(true),
@@ -464,13 +426,14 @@ impl ProseView {
             absorb: None,
             committing: false,
             committing_frames: 0,
-            smart_typography: true,
             dash: None,
             editing: None,
             hovered_pin: None,
             pointer: None,
             pin_pane: super::pins::Pane::default(),
             markers_expanded: false,
+            tools: Default::default(),
+            find: Default::default(),
             motions: PinMotions::default(),
             press: None,
             animating: false,
@@ -494,13 +457,13 @@ impl ProseView {
         let focus = self.focus.clone();
         self._subscriptions
             .push(cx.on_focus_in(&focus, window, |this, window, cx| {
-                // Focus that arrives while the last input was the keyboard,
-                // after it left while the window was active, came by
-                // traversal. The window's own focus at opening, the focus
-                // that comes back with the window, and a click are not that.
+                // Focus that arrives by Tab, after it left while the window
+                // was active. The focus at opening, the focus that comes back
+                // with the window or from a closed surface, and a click are
+                // not that.
                 if this.left_while_active
                     && window.is_window_active()
-                    && window.last_input_was_keyboard()
+                    && crate::keys::by_traversal(window)
                 {
                     this.show_ring();
                 }
@@ -689,8 +652,7 @@ impl ProseView {
             })
             .collect();
         let mut page = MultibufferState::new(shown.iter().copied());
-        let pad = f64::from(Typography::STANDARD.pane_padding);
-        page.set_padding(pad, pad);
+        page.take_padding_of(&self.page);
         for (at, (doc, height)) in shown.iter().enumerate() {
             if known.get(doc).is_some_and(|(_, measured)| *measured) {
                 page.set_measured_height(at, *height);
@@ -708,29 +670,9 @@ impl ProseView {
         cx.notify();
     }
 
-    /// The column the caret keeps to for the next move up or down.
-    pub fn goal_x(&self) -> Option<f32> {
-        self.caret.goal_x
-    }
-
-    /// Whether the caret bar is drawn now: only while the page has the focus
-    /// in an active window, in the shown half of the blink.
-    pub fn caret_shown(&self) -> bool {
-        self.blink.caret_shown()
-    }
-
     /// The page: where it is scrolled to and how tall each scene is.
     pub fn page(&self) -> &MultibufferState {
         &self.page
-    }
-
-    pub fn style(&self) -> ParagraphStyle {
-        self.style
-    }
-
-    /// Shows the page in another paragraph style from the next frame on.
-    pub fn set_style(&mut self, style: ParagraphStyle) {
-        self.style = style;
     }
 
     pub fn focus_handle(&self) -> &FocusHandle {
@@ -822,7 +764,7 @@ impl ProseView {
     /// Scrolls by a wheel or trackpad step. Moving the wheel down moves the
     /// text up, so the page goes down.
     pub fn scroll(&mut self, delta: ScrollDelta) {
-        let line = px(Typography::STANDARD.body_line_height());
+        let line = px(self.look.typography.body_line_height());
         let moved = f64::from(f32::from(delta.pixel_delta(line).y));
         self.page.scroll_by(-moved);
     }
@@ -841,8 +783,8 @@ impl ProseView {
         pane_height: f32,
         now: Instant,
     ) {
-        let typography = Typography::STANDARD;
-        let column = column_width(text, &typography, pane_width);
+        let look = self.look.clone();
+        let column = column_width(text, &look, pane_width);
         // The rows are lifted while the pins are open, and while they close
         // until the notes are back.
         let lifted = self.markers_expanded
@@ -859,8 +801,7 @@ impl ProseView {
         });
         let ctx = LayoutContext {
             text,
-            typography: &typography,
-            style: self.style,
+            look: &look,
             theme,
             column,
             notes: Notes {
@@ -868,7 +809,7 @@ impl ProseView {
                 lifted,
             },
         };
-        let hash = typography.hash(self.style, theme.name());
+        let hash = look.hash(theme.name());
         // A marker is only open while its scene is on the page.
         if self
             .editing
@@ -880,7 +821,10 @@ impl ProseView {
         let column_changed = self
             .last_column
             .is_some_and(|last| (last - column).abs() > SAME_COLUMN);
-        let style_changed = self.last_style.is_some_and(|last| last != self.style);
+        let style_changed = self
+            .last_look
+            .as_ref()
+            .is_some_and(|last| !last.same_layout(&look));
         let lift_changed = self.last_lifted.is_some_and(|last| last != lifted);
         // What the writer is reading is found again by its text: the row that
         // holds the byte the anchor row started at is put where the anchor
@@ -933,7 +877,7 @@ impl ProseView {
             self.caret.goal_x = None;
         }
         let mut kept_place = if changed {
-            let anchor = self.page.anchor();
+            let anchor = self.page.top_place();
             // Every measured height is stale: go back to estimates and
             // measure again right here.
             let estimates: Vec<f64> = self
@@ -953,7 +897,7 @@ impl ProseView {
             None
         };
         if let Some((slot, distance)) = kept_place {
-            self.page.restore_anchor(slot, distance);
+            self.page.put_slot_at(slot, distance);
         }
         let scroll_top = self.page.scroll_top();
         self.page.set_viewport(scroll_top, f64::from(pane_height));
@@ -994,7 +938,7 @@ impl ProseView {
                 layouts.insert(slot, scene);
             }
             if let Some((slot, distance)) = kept_place {
-                self.page.restore_anchor(slot, distance);
+                self.page.put_slot_at(slot, distance);
             }
             if self.page.materialize_range() == reach {
                 break;
@@ -1012,7 +956,7 @@ impl ProseView {
             && let Some(distance) = row.distance_in(scene)
             && (distance as f32 + row.y - row.inside).abs() > SAME_HEIGHT as f32
         {
-            self.page.restore_anchor(row.slot, distance);
+            self.page.put_slot_at(row.slot, distance);
         }
 
         let visible: Vec<(usize, f32)> = self
@@ -1081,6 +1025,8 @@ impl ProseView {
                 .filter(|_| self.blink.caret_shown()),
         );
         builder.mark_composition(self.composing_range(session));
+        builder
+            .mark_found(self.found_in(&visible.iter().map(|(slot, _)| *slot).collect::<Vec<_>>()));
         builder.hover(self.hovered_pin);
         builder.motion(&self.motions, now, self.markers_expanded);
         for (slot, top) in visible {
@@ -1113,7 +1059,7 @@ impl ProseView {
         self.cache.finish_frame();
         self.notes.borrow_mut().finish_frame();
         self.last_column = Some(column);
-        self.last_style = Some(self.style);
+        self.last_look = Some(self.look.clone());
         self.last_lifted = Some(lifted);
         self.lifted = lifted;
     }
@@ -1258,7 +1204,7 @@ impl Render for ProseView {
             window.request_animation_frame();
         }
 
-        self.text = Some(text.clone());
+        self.text = Some((text.clone(), theme));
         self.count_frame();
         self.sync_blink(window, cx);
         if self.reported_caret != self.caret.selection {
@@ -1281,6 +1227,7 @@ impl Render for ProseView {
             width: Typography::STANDARD.focus_ring_width,
             color: token_colour(&theme, Token::AccentPrimary),
         });
+        let tools = self.tool_elements(window, cx);
         let canvas = ProseCanvasElement::new(self.frame.items().to_vec(), ring)
             .pointer(cx.entity())
             .input(self.focus.clone())
@@ -1301,6 +1248,7 @@ impl Render for ProseView {
             .child(canvas)
             .children(opening_nodes)
             .children(pin_nodes)
+            .children(tools)
             .test_support()
             .track_focus(&self.focus)
             .on_scroll(

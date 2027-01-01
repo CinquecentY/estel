@@ -20,10 +20,8 @@ use super::nav::{self, Page, Pos, Step};
 use super::pins::EditingMarker;
 use super::place::{Affinity, Granularity, Place, Selection};
 use super::scene_break;
-use super::typography::Typography;
 use super::view::{ProseView, column_width, lay_out_scene};
 use crate::ClipboardGlobal;
-use crate::theme::ActiveTheme;
 
 /// Where the caret is and what the next key or drag starts from.
 #[derive(Default)]
@@ -45,6 +43,9 @@ pub struct Caret {
     /// place it was toggled at carries it. Any caret move, click or edit
     /// elsewhere ends it.
     pub pending: Option<Pending>,
+    /// A key that moves the caret or edits keeps its row in the middle of
+    /// the pane: typewriter centring in Zen Mode.
+    pub centre: bool,
 }
 
 /// A format toggled at a caret, waiting for text.
@@ -213,7 +214,7 @@ impl<'a> LivePage<'a> {
         let placed = &laid.blocks[block];
         let visual = &placed.layout.rows[row];
         super::frame::caret_rect(
-            self.ctx.typography,
+            &self.ctx.look.typography,
             visual,
             byte,
             scene_top + placed.y + visual.y,
@@ -345,6 +346,8 @@ pub struct Reach {
     /// that its place on the page is known; a scene far away is only
     /// estimated, and the caret is put in the middle of the pane instead.
     pub near: bool,
+    /// The row goes to the middle of the pane wherever it is.
+    pub centre: bool,
 }
 
 /// Where the page has to be scrolled to for a row to be in view, or none
@@ -353,7 +356,7 @@ pub struct Reach {
 pub fn scroll_to_show(scene_top: f64, row_top: f64, row_height: f64, reach: Reach) -> Option<f64> {
     let top = scene_top + row_top;
     let bottom = top + row_height;
-    if !reach.near {
+    if !reach.near || reach.centre {
         return Some(top - (reach.pane_height - row_height) / 2.0);
     }
     if top < reach.scroll_top + reach.margin {
@@ -366,6 +369,17 @@ pub fn scroll_to_show(scene_top: f64, row_top: f64, row_height: f64, reach: Reac
 }
 
 impl ProseView {
+    /// The column the caret keeps to for the next move up or down.
+    pub fn goal_x(&self) -> Option<f32> {
+        self.caret.goal_x
+    }
+
+    /// Whether the caret bar is drawn now: only while the page has the focus
+    /// in an active window, in the shown half of the blink.
+    pub fn caret_shown(&self) -> bool {
+        self.blink.caret_shown()
+    }
+
     /// Runs `body` on the page as the rules see it, laid out for the column,
     /// style and theme of the last frame, and on the page's own state. What it
     /// lays out goes through the layout cache the frames use.
@@ -374,14 +388,12 @@ impl ProseView {
         cx: &App,
         body: impl FnOnce(&LivePage<'_>, &MultibufferState) -> R,
     ) -> Option<R> {
-        let text = self.text.clone()?;
-        let theme = cx.global::<ActiveTheme>().0;
-        let typography = Typography::STANDARD;
-        let column = column_width(&text, &typography, self.pane.0);
+        let (text, theme) = self.text.clone()?;
+        let look = self.look().clone();
+        let column = column_width(&text, &look, self.pane.0);
         let ctx = LayoutContext {
             text: &text,
-            typography: &typography,
-            style: self.style(),
+            look: &look,
             theme: &theme,
             column,
             notes: super::notes::Notes {
@@ -389,7 +401,7 @@ impl ProseView {
                 lifted: self.lifted,
             },
         };
-        let hash = typography.hash(self.style(), theme.name());
+        let hash = look.hash(theme.name());
         let session = self.session.read(cx);
         let live = LivePage::new(session, self.page.slots(), ctx, hash, &mut self.cache)
             .with_editing(self.editing)
@@ -406,7 +418,7 @@ impl ProseView {
             return;
         };
         let goal = self.caret.goal_x;
-        let page_height = self.pane.1 - Typography::STANDARD.body_line_height();
+        let page_height = self.pane.1 - self.look().typography.body_line_height();
         let moved = self
             .with_page(cx, |live, _| {
                 let from = Selection {
@@ -472,6 +484,9 @@ impl ProseView {
     /// gained or lost since the last frame is not counted a second time.
     pub(super) fn show_place(&mut self, place: &Place, cx: &App) {
         let pane_height = f64::from(self.pane.1);
+        let margin = f64::from(self.look().typography.caret_margin());
+        // Only a key centres: whatever the pointer started never does.
+        let centre = self.caret.centre && crate::keys::last_press_was_key();
         // The scenes of the last frame, to see what the lifts were.
         let drawn = if self.lifted {
             std::mem::take(&mut self.laid)
@@ -491,21 +506,22 @@ impl ProseView {
                 let was = drawn.get(&head.scene);
                 let held = was.and_then(|was| {
                     let (inside, height) =
-                        super::view::row_inside(was, head.block, head.byte, head.upstream)?;
+                        super::geometry::row_inside(was, head.block, head.byte, head.upstream)?;
                     let y = page.offset(head.scene) - page.scroll_top() + f64::from(inside);
                     (y + f64::from(height) > 0.0 && y < pane_height).then_some(inside)
                 });
                 let regained = was.map_or(0.0, |was| {
                     let lift = |scene: &SceneLayout| {
-                        super::view::lift_through(scene, head.block, head.byte, head.upstream)
+                        super::geometry::lift_through(scene, head.block, head.byte, head.upstream)
                     };
                     lift(&live.scene(head.scene)) - lift(was)
                 });
                 let reach = Reach {
                     scroll_top: page.scroll_top(),
                     pane_height,
-                    margin: f64::from(Typography::STANDARD.caret_margin()),
+                    margin,
                     near: page.materialize_range().contains(&head.scene),
+                    centre,
                 };
                 let row_height = live.row_height(head.scene, head.block, row);
                 // The first row of a scene under openings is shown with them,
@@ -532,7 +548,7 @@ impl ProseView {
                     )
                 };
                 let guessed = show(live.row_top(head.scene, head.block, row) - regained);
-                let Some(held) = held else {
+                let Some(held) = held.filter(|_| !reach.centre) else {
                     return guessed;
                 };
                 let held = show(held);
@@ -609,6 +625,44 @@ impl ProseView {
             && let Err(error) = clipboard.0.write(&ClipboardContent::plain(text))
         {
             eprintln!("estel: {error}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A row near the top, in the middle and near the bottom of an 800 px
+    /// pane scrolled to 1000: off, it keeps one line of room from the edges
+    /// and a row in view stays; on, every row goes to the middle; a scene
+    /// that is only estimated goes to the middle either way.
+    #[test]
+    fn centring_sends_the_row_to_the_middle_and_otherwise_keeps_a_line_of_room() {
+        let reach = |centre, near| Reach {
+            scroll_top: 1000.0,
+            pane_height: 800.0,
+            margin: 30.0,
+            near,
+            centre,
+        };
+        // (row top on the page, centring, near) → where the page goes.
+        let table: [(f64, bool, bool, Option<f64>); 8] = [
+            (1010.0, false, true, Some(980.0)),
+            (1385.0, false, true, None),
+            (1760.0, false, true, Some(1020.0)),
+            (1010.0, true, true, Some(625.0)),
+            (1385.0, true, true, Some(1000.0)),
+            (1760.0, true, true, Some(1375.0)),
+            (1385.0, false, false, Some(1000.0)),
+            (5000.0, false, false, Some(4615.0)),
+        ];
+        for (top, centre, near, expected) in table {
+            assert_eq!(
+                scroll_to_show(0.0, top, 30.0, reach(centre, near)),
+                expected,
+                "row at {top}, centring {centre}, near {near}"
+            );
         }
     }
 }

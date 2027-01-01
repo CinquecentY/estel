@@ -106,7 +106,7 @@ fn menu_labels(page: &Page) -> Option<Vec<String>> {
                 .iter()
                 .map(|entry| match entry {
                     MenuEntry::Item(item) => item.label.to_string(),
-                    MenuEntry::Separator => "—".to_owned(),
+                    MenuEntry::Separator | MenuEntry::Heading(_) => "—".to_owned(),
                 })
                 .collect(),
         )
@@ -198,7 +198,7 @@ fn keep_as_text_writes_the_escape_as_one_step_that_undo_takes_back() {
     assert!(!menu_open(&page));
     assert_eq!(text(&page), "Some words \\[TODO: check the seal] here.\n");
     assert_eq!(steps(&page), steps_before + 1);
-    key(&mut page, "ctrl-s");
+    page.save();
     let saved = page.saved("a.md").expect("saved");
     assert!(saved.ends_with("Some words \\[TODO: check the seal] here.\n"));
     key(&mut page, "ctrl-z");
@@ -707,7 +707,7 @@ fn nth_pin_point(page: &Page, nth: usize) -> (f32, f32) {
 }
 
 #[test]
-fn a_right_click_on_another_pin_opens_its_menu_at_once() {
+fn a_right_click_on_another_pin_only_closes_the_menu_and_the_next_opens_its_own() {
     let mut page = with_text("One [TODO] two [RETCON] three.\n");
     // The second pin first: its menu hangs to the right of it, clear of the
     // first pin.
@@ -715,6 +715,9 @@ fn a_right_click_on_another_pin_opens_its_menu_at_once() {
     press(&mut page, first, MouseButton::Right);
     let first_menu = menu_target_id(&page).expect("a menu");
     let second = nth_pin_point(&page, 0);
+    // While a menu is open a press outside it only closes it.
+    press(&mut page, second, MouseButton::Right);
+    assert!(!menu_open(&page), "the press only closed the menu");
     press(&mut page, second, MouseButton::Right);
     let second_menu = menu_target_id(&page).expect("the other pin's menu");
     assert_ne!(first_menu, second_menu);

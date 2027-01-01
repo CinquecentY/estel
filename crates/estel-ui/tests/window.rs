@@ -1,3 +1,5 @@
+mod support;
+
 use estel_core::edit::{Point, Selection, splice};
 use estel_ui::prose::typography::ParagraphStyle;
 use estel_ui::theme::{ActiveTheme, ThemeName};
@@ -72,14 +74,24 @@ async fn a_window_without_a_project_shows_the_title_bar_and_nothing_else(cx: &mu
 #[gpui_kit::test]
 async fn a_start_without_an_argument_is_slate_dark(cx: &mut TestAppContext) {
     let options = Options::parse([]);
-    open(cx, options.theme, WorkspaceSession::empty()).await;
+    open(
+        cx,
+        options.theme.unwrap_or_default(),
+        WorkspaceSession::empty(),
+    )
+    .await;
     assert_eq!(running_theme(cx), ThemeName::SlateDark);
 }
 
 #[gpui_kit::test]
 async fn a_theme_argument_chooses_the_theme(cx: &mut TestAppContext) {
     let options = Options::parse(["--theme=warm-light".to_owned()]);
-    open(cx, options.theme, WorkspaceSession::empty()).await;
+    open(
+        cx,
+        options.theme.unwrap_or_default(),
+        WorkspaceSession::empty(),
+    )
+    .await;
     assert_eq!(running_theme(cx), ThemeName::WarmLight);
 }
 
@@ -166,6 +178,7 @@ async fn the_save_action_writes_a_changed_scene_through_the_save_path(cx: &mut T
     let (handle, view) = open(cx, ThemeName::SlateDark, session).await;
     type_at_end_of_first_scene(cx, &view, "!");
     cx.dispatch_action(handle, SaveAll);
+    support::settle_saves(cx, &view);
     let saved = std::fs::read_to_string(scene_file(&folder, "a.md")).expect("the file");
     assert_eq!(saved, "---\nid: a\n---\n\nOne **bold** word.!\n");
     // The other scene was not changed and is not written.
@@ -250,11 +263,13 @@ async fn the_chords_of_the_driver_build_choose_the_theme_and_save(cx: &mut TestA
     assert_eq!(running_theme(cx), ThemeName::SlateDark);
     // Nothing was edited: the save chord leaves the file as it was read.
     cx.simulate_keystrokes(handle, "ctrl-shift-f4");
+    support::settle_saves(cx, &view);
     let saved = std::fs::read(scene_file(&folder, "a.md")).expect("the file");
     assert_eq!(saved, original.as_bytes());
     // After an edit the same chord writes the scene, with line ends as LF.
     type_at_end_of_first_scene(cx, &view, "!");
     cx.simulate_keystrokes(handle, "ctrl-shift-f4");
+    support::settle_saves(cx, &view);
     let saved = std::fs::read_to_string(scene_file(&folder, "a.md")).expect("the file");
     assert!(
         saved.starts_with("---\nid: scn_"),
@@ -301,6 +316,7 @@ async fn the_save_key_writes_at_once_before_the_pause_ends(cx: &mut TestAppConte
         .expect("the main window opens");
     type_at_end_of_first_scene(cx, &view, "!");
     cx.simulate_keystrokes(handle, "ctrl-s");
+    support::settle_saves(cx, &view);
     let saved = std::fs::read_to_string(scene_file(&folder, "a.md")).expect("the file");
     assert_eq!(saved, "---\nid: a\n---\n\nOne.!\n");
 }
@@ -319,6 +335,7 @@ async fn a_changed_scene_is_saved_after_a_pause_of_two_seconds(cx: &mut TestAppC
     cx.executor()
         .advance_clock(std::time::Duration::from_millis(200));
     cx.run_until_parked();
+    support::settle_saves(cx, &view);
     assert_eq!(read(), "---\nid: a\n---\n\nOne.!\n");
     assert_eq!(
         std::fs::read(scene_file(&folder, "b.md")).expect("the file"),
@@ -391,7 +408,7 @@ async fn a_close_that_cannot_save_keeps_the_lock_until_the_window_really_closes(
         view.read_with(cx, |main, _| {
             main.save_prompt
                 .as_ref()
-                .map(|prompt| (prompt.failed, prompt.then.clone()))
+                .map(|prompt| (prompt.failed, prompt.then))
         })
     };
     let asked = prompt(cx);

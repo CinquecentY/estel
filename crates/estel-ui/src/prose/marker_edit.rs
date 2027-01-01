@@ -673,8 +673,24 @@ impl ProseView {
     /// head.
     pub fn collapse_marker_key(&mut self, cx: &mut Context<Self>) {
         self.begin_action(cx);
-        let Some((editing, range)) = self.editing(cx) else {
-            self.collapse_selection(cx);
+        let editing = self.editing(cx);
+        let selection = self.caret.selection.is_some_and(|s| !s.is_empty());
+        let step = escape_step(
+            editing.is_some(),
+            self.tools.shown,
+            self.find_open() && !self.tools.zen,
+            selection,
+        );
+        let Some((editing, range)) = editing else {
+            match step {
+                Escape::Bubble => {
+                    self.dismiss_bubble();
+                    cx.notify();
+                }
+                Escape::Find => cx.emit(super::pin_menu::PageEvent::CloseFind),
+                Escape::Selection => self.collapse_selection(cx),
+                Escape::Marker | Escape::Nothing => {}
+            }
             return;
         };
         self.caret.selection = Some(Selection::caret(place(
@@ -688,5 +704,36 @@ impl ProseView {
         self.show_head(cx);
         self.touch_caret(cx);
         cx.notify();
+    }
+}
+
+/// What one `Esc` in the page takes away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Escape {
+    /// The marker being edited goes back to a pin.
+    Marker,
+    /// The bubble over the selection hides; the selection stays.
+    Bubble,
+    /// The Find strip of the page's pane closes.
+    Find,
+    /// The selection collapses to its head.
+    Selection,
+    Nothing,
+}
+
+/// What one `Esc` takes away when the page has the focus, one thing per
+/// press, the nearest first: the marker being edited, the bubble, the Find
+/// strip, the selection.
+pub fn escape_step(editing: bool, bubble: bool, find: bool, selection: bool) -> Escape {
+    if editing {
+        Escape::Marker
+    } else if bubble {
+        Escape::Bubble
+    } else if find {
+        Escape::Find
+    } else if selection {
+        Escape::Selection
+    } else {
+        Escape::Nothing
     }
 }

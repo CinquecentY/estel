@@ -3,6 +3,9 @@
 //! status bar with the word counts. Each bar keeps its height in every state,
 //! so the text below never moves.
 
+pub mod find_strip;
+pub mod tools;
+
 use std::sync::Arc;
 
 use estel_assets::icons::{self, Weight};
@@ -16,7 +19,8 @@ use gpui_kit::{
 };
 
 use crate::MainWindow;
-use crate::kit::menu::{Area, MenuEntry, MenuItem, MenuSpec};
+use crate::keymap::{Platform, Shortcut, shown};
+use crate::kit::menu::{Area, MenuEntry, MenuEvent, MenuItem, MenuSpec};
 use crate::kit::tooltip::{self, TooltipText};
 use crate::prose::commands::Command;
 use crate::prose::layout::MONO_FONT;
@@ -77,51 +81,52 @@ pub struct Button {
     pub command: Command,
     pub icon: &'static str,
     pub name: &'static str,
-    pub key: Option<&'static str>,
+    pub key: Option<Shortcut>,
 }
 
-/// The buttons, left to right, in their groups.
+/// The buttons, left to right, in their groups. The lists and the scene
+/// break are the block menu's own rows.
 pub const BUTTONS: [Button; 6] = [
     Button {
         left: 131.0,
         command: Command::Bold,
         icon: "text-b",
         name: shown::BOLD,
-        key: Some(shown::BOLD_KEY),
+        key: Some(Shortcut::Bold),
     },
     Button {
         left: 160.0,
         command: Command::Italic,
         icon: "text-italic",
         name: shown::ITALIC,
-        key: Some(shown::ITALIC_KEY),
+        key: Some(Shortcut::Italic),
     },
     Button {
         left: 189.0,
         command: Command::Strike,
         icon: "text-strikethrough",
         name: shown::STRIKETHROUGH,
-        key: Some(shown::STRIKETHROUGH_KEY),
+        key: Some(Shortcut::Strikethrough),
     },
     Button {
         left: 232.0,
-        command: Command::BulletList,
-        icon: "list-bullets",
-        name: shown::BULLET_LIST,
+        command: tools::BLOCKS[4].command,
+        icon: tools::BLOCKS[4].icon,
+        name: tools::BLOCKS[4].name,
         key: None,
     },
     Button {
         left: 261.0,
-        command: Command::NumberedList,
-        icon: "list-numbers",
-        name: shown::NUMBERED_LIST,
+        command: tools::BLOCKS[5].command,
+        icon: tools::BLOCKS[5].icon,
+        name: tools::BLOCKS[5].name,
         key: None,
     },
     Button {
         left: 304.0,
-        command: Command::SceneBreak,
-        icon: "asterisk",
-        name: shown::SCENE_BREAK,
+        command: tools::BLOCKS[6].command,
+        icon: tools::BLOCKS[6].icon,
+        name: tools::BLOCKS[6].name,
         key: None,
     },
 ];
@@ -135,15 +140,12 @@ pub const STYLES: [Style; 5] = [
     Style::Quote,
 ];
 
-/// The name a style shows by.
+/// The name a style shows by: a block's name, as the block menu shows it.
 pub fn style_name(style: Style) -> &'static str {
-    match style {
-        Style::Body => shown::BODY,
-        Style::Heading(1) => shown::HEADING_1,
-        Style::Heading(2) => shown::HEADING_2,
-        Style::Heading(_) => shown::HEADING_3,
-        Style::Quote => shown::QUOTE,
-    }
+    tools::BLOCKS
+        .iter()
+        .find(|block| block.command == Command::Style(style))
+        .map_or(shown::BODY, |block| block.name)
 }
 
 /// How many of the path's parts, counted from the left, give way to an
@@ -172,7 +174,13 @@ fn tabular() -> FontFeatures {
 
 /// How wide `text` is in the interface font. The ink plays no part in the
 /// width, so any colour of the theme does.
-fn text_width(window: &Window, text: &str, size: f32, weight: FontWeight, ink: Hsla) -> f32 {
+pub(crate) fn text_width(
+    window: &Window,
+    text: &str,
+    size: f32,
+    weight: FontWeight,
+    ink: Hsla,
+) -> f32 {
     let mut face = gpui_kit::font(crate::UI_FONT);
     face.weight = weight;
     let run = gpui_kit::TextRun {
@@ -201,14 +209,18 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let breadcrumb = self.breadcrumb(pane, rect, view, window, cx);
-        let bar = self.format_bar(pane, rect, view, cx);
+        // Peek draws its own strip where the bar stands.
+        let bar = (tools::tools(self.settings.toolbar).bar && !self.peek_shows(pane))
+            .then(|| self.format_bar(pane, rect, view, cx));
+        let find = self.find_strip(pane, rect.width, window, cx);
         div()
             .flex()
             .flex_col()
             .flex_none()
             .w_full()
             .child(breadcrumb)
-            .child(bar)
+            .children(bar)
+            .children(find)
             .into_any_element()
     }
 
@@ -510,10 +522,9 @@ impl MainWindow {
                     .on_hover(move |hovered, window, cx| {
                         if *hovered {
                             let text = match key {
-                                Some(key) => TooltipText::pieces(vec![
-                                    (name.into(), false),
-                                    (format!("  {key}").into(), true),
-                                ]),
+                                Some(key) => {
+                                    TooltipText::plain(name).with_keys(shown(key, Platform::of(cx)))
+                                }
                                 None => TooltipText::plain(name),
                             };
                             tooltip::show(
@@ -613,6 +624,7 @@ impl MainWindow {
                     icon: None,
                     label: style_name(style).into(),
                     shortcut: None,
+                    hint: None,
                     action: std::rc::Rc::new(move |_: &mut Window, cx: &mut App| {
                         if style != shown_style {
                             page.update(cx, |page, cx| page.run_command(Command::Style(style), cx));
@@ -626,8 +638,61 @@ impl MainWindow {
             name: shown::PARAGRAPH_STYLE.into(),
             entries,
             width: STYLE_MENU_WIDTH,
+            icon: crate::kit::menu::ICON,
         };
         self.open_menu(menu, anchor, by_key, window, cx);
+    }
+
+    /// Opens the line format menu of the `+` on `page`'s caret line. The
+    /// `+` keeps its open look until the menu closes.
+    pub(crate) fn open_block_menu(
+        &mut self,
+        page: Entity<ProseView>,
+        anchor: Area,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let entries = tools::BLOCKS
+            .iter()
+            .map(|block| {
+                let page = page.clone();
+                let command = block.command;
+                MenuEntry::Item(MenuItem {
+                    icon: Some(block.icon),
+                    label: block.name.into(),
+                    shortcut: None,
+                    hint: Some(block.hint.into()),
+                    action: std::rc::Rc::new(move |_: &mut Window, cx: &mut App| {
+                        page.update(cx, |page, cx| page.run_command(command, cx));
+                    }),
+                    muted: false,
+                })
+            })
+            .collect();
+        let menu = MenuSpec {
+            name: shown::LINE_FORMAT.into(),
+            entries,
+            width: tools::BLOCK_MENU_WIDTH,
+            icon: tools::BLOCK_MENU_ICON,
+        };
+        self.open_menu(menu, anchor, false, window, cx);
+        let Some(open) = &self.overlays.menu else {
+            return;
+        };
+        let menu = open.view.downgrade();
+        let watched = page.clone();
+        let watch = cx.subscribe(&open.view, move |_, _, event, cx| {
+            if let MenuEvent::Closed { .. } = event {
+                watched.update(cx, |page, cx| {
+                    page.set_block_menu(None);
+                    cx.notify();
+                });
+            }
+        });
+        page.update(cx, |page, cx| {
+            page.set_block_menu(Some((menu, watch)));
+            cx.notify();
+        });
     }
 
     /// The page shown in `pane` takes the focus.

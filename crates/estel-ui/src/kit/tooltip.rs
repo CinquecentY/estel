@@ -3,13 +3,18 @@
 //! side it shows on; it shows after the toolkit's delay of 500 ms and goes
 //! when the pointer leaves or presses.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui_kit::base::{Placement, TooltipDefaults, TooltipOverlay, TooltipRequest};
 use gpui_kit::{
-    AnyView, App, AppContext, Bounds, Context, Entity, InteractiveElement, IntoElement,
+    AnyElement, AnyView, App, AppContext, Bounds, Context, Entity, InteractiveElement, IntoElement,
     ParentElement, Pixels, Render, Role, SharedString, StatefulInteractiveElement, Styled,
-    TestSupportExt, Window, div, point, px, size,
+    TestSupportExt, Window, canvas, div, point, px, size,
 };
 
+use crate::keymap::Shown;
+use crate::kit::keycap::keycaps;
 use crate::theme::{ActiveTheme, Token};
 
 /// The look of a tooltip in the design: its padding, corners and type.
@@ -22,37 +27,53 @@ const LINE_HEIGHT: f32 = 1.45;
 /// How long the pointer rests before a tooltip shows, in milliseconds.
 pub const DELAY_MS: u64 = 500;
 
-/// The text of one tooltip: pieces in the primary ink, or in the muted ink.
-pub struct TooltipText(Vec<(SharedString, bool)>);
+/// The room between a tooltip's text and its keycaps.
+pub const KEYS_GAP: f32 = 10.0;
+
+/// The text of one tooltip: pieces in the primary ink, or in the muted ink,
+/// and the keycaps of a shortcut after them, if it has one.
+pub struct TooltipText {
+    pieces: Vec<(SharedString, bool)>,
+    keys: Option<Shown>,
+}
 
 impl TooltipText {
     /// One piece of text in the primary ink.
     pub fn plain(text: impl Into<SharedString>) -> Self {
-        Self(vec![(text.into(), false)])
+        Self::pieces(vec![(text.into(), false)])
     }
 
     /// Pieces of text; those marked true are muted.
     pub fn pieces(pieces: Vec<(SharedString, bool)>) -> Self {
-        Self(pieces)
+        Self { pieces, keys: None }
     }
 
-    /// The whole text, as it reads.
+    /// The text followed by the keycaps of `keys`.
+    pub fn with_keys(mut self, keys: Shown) -> Self {
+        self.keys = Some(keys);
+        self
+    }
+
+    /// The whole text, as it reads; the keycaps say their own label.
     pub fn text(&self) -> String {
-        self.0.iter().map(|(piece, _)| piece.as_ref()).collect()
+        self.pieces
+            .iter()
+            .map(|(piece, _)| piece.as_ref())
+            .collect()
     }
 }
 
 impl Render for TooltipText {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<ActiveTheme>().0;
-        div()
+        let text = div()
             .id("tooltip-text")
             .role(Role::Label)
             .aria_label(self.text())
             .flex()
             .whitespace_nowrap()
             .test_support()
-            .children(self.0.iter().map(|(piece, muted)| {
+            .children(self.pieces.iter().map(|(piece, muted)| {
                 let token = if *muted {
                     Token::TextMuted
                 } else {
@@ -61,7 +82,17 @@ impl Render for TooltipText {
                 div()
                     .text_color(theme.color(token).rgba())
                     .child(piece.clone())
-            }))
+            }));
+        div()
+            .flex()
+            .items_center()
+            .gap(px(KEYS_GAP))
+            .child(text)
+            .children(
+                self.keys
+                    .as_ref()
+                    .map(|keys| keycaps("tooltip-keys", keys, &theme)),
+            )
     }
 }
 
@@ -93,6 +124,26 @@ pub fn layer(cx: &mut App) -> Entity<TooltipOverlay> {
     })
 }
 
+/// How far a tooltip stands clear of the outer edge of the bar, strip or
+/// frame its control sits in, on every side it can take.
+pub const CLEAR: f32 = 4.0;
+
+/// Where an element was drawn last, for a tooltip to stand next to: the
+/// drawn place, not the sum of the bars above, which rounds to device pixels
+/// at each bar.
+pub type Seen = Rc<Cell<Option<Bounds<Pixels>>>>;
+
+/// An empty child that records where its parent was drawn into `seen`.
+pub fn seen_by(seen: &Seen) -> AnyElement {
+    let seen = seen.clone();
+    canvas(move |bounds, _, _| seen.set(Some(bounds)), |_, _, _, _| {})
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .into_any_element()
+}
+
 /// A rectangle of the window, for a tooltip to stand next to.
 pub fn rect(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
     Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
@@ -114,6 +165,43 @@ pub fn show(
         .with_placement(side)
         .with_offset(px(offset));
     layer.update(cx, |layer, cx| layer.request_show(request, window, cx));
+}
+
+/// The rectangle a tooltip stands beside: across, the control as drawn;
+/// up and down, the surface it sits in, so the tooltip keeps [`CLEAR`] from
+/// the surface's edge rather than the control's.
+pub fn beside(control: &Seen, surface: &Seen) -> Option<Bounds<Pixels>> {
+    let (control, surface) = (control.get()?, surface.get()?);
+    Some(Bounds::new(
+        point(control.origin.x, surface.origin.y),
+        size(control.size.width, surface.size.height),
+    ))
+}
+
+/// A plain tooltip `text` above the control drawn at `control` while it is
+/// `hovered`, [`CLEAR`] from the surface drawn at `surface`; it goes when
+/// the pointer leaves.
+pub fn hover(
+    layer: &Entity<TooltipOverlay>,
+    text: &'static str,
+    hovered: bool,
+    control: &Seen,
+    surface: &Seen,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    match beside(control, surface) {
+        Some(place) if hovered => show(
+            layer,
+            TooltipText::plain(text),
+            place,
+            Placement::Top,
+            CLEAR,
+            window,
+            cx,
+        ),
+        _ => leave(layer, window, cx),
+    }
 }
 
 /// The pointer left the trigger.

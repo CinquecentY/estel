@@ -24,6 +24,7 @@ use gpui_kit::{
     Styled, Subscription, TestSupportExt, Window, div, px, size, svg,
 };
 use gpui_kit::{Pixels, Size, prelude::FluentBuilder};
+pub(crate) use naming::{NAME_CONTEXT, StayInNameField};
 pub use naming::{NAME_FIELD, NEW_MENU_WIDTH, Naming, first_words};
 
 use crate::MainWindow;

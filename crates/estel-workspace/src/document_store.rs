@@ -422,6 +422,24 @@ impl DocumentStore {
         ))
     }
 
+    /// The body of a document's file as the next save writes it, without its
+    /// frontmatter and the blank line under it: the save's own text, made from a copy, so nothing is
+    /// written, stamped or marked.
+    pub fn markdown(&self, id: DocId) -> Result<String, StoreError> {
+        let open = self.docs.get(&id).ok_or(StoreError::NotOpen(id))?;
+        let unwritable = |source| StoreError::Unwritable {
+            path: open.path.clone(),
+            source,
+        };
+        let text = text_of(&mut open.doc.clone(), open.stamp.as_deref(), &open.path)
+            .map_err(unwritable)?;
+        let body = estel_io::frontmatter::split(&text)
+            .map_err(|error| unwritable(error.into()))?
+            .body;
+        // The blank line a save puts under the frontmatter belongs to it.
+        Ok(body.trim_start_matches('\n').to_owned())
+    }
+
     /// The file of a document now holds its text at `revision`: it counts
     /// as saved when it is still at that revision.
     pub fn mark_saved(&mut self, id: DocId, revision: u64, text_hash: String) {

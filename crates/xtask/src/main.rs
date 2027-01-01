@@ -2,13 +2,15 @@
 
 mod fixture;
 mod icon;
+mod licences;
+mod png;
 mod prose;
 mod rng;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: cargo xtask build-500k-fixture | build-icon";
+const USAGE: &str = "usage: cargo xtask build-500k-fixture | build-icon | build-licences [--check]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -19,7 +21,9 @@ fn main() -> ExitCode {
         .as_slice()
     {
         ["build-500k-fixture"] => build_fixture(&fixture_folder()),
-        ["build-icon"] => build_icon(&icon_path()),
+        ["build-icon"] => build_icon(&icon_path(), &tile_folder()),
+        ["build-licences"] => build_licences(false),
+        ["build-licences", "--check"] => build_licences(true),
         _ => {
             eprintln!("{USAGE}");
             ExitCode::from(2)
@@ -36,6 +40,35 @@ fn icon_path() -> PathBuf {
         .join("estel.ico")
 }
 
+/// The folder of the app icon tiles, one PNG per theme.
+fn tile_folder() -> PathBuf {
+    workspace_root()
+        .join("crates")
+        .join("estel-assets")
+        .join("app-icons")
+}
+
+/// The licence texts built into the program, beside its other assets.
+fn licences_path() -> PathBuf {
+    workspace_root()
+        .join("crates")
+        .join("estel-assets")
+        .join("licences.txt")
+}
+
+fn build_licences(check: bool) -> ExitCode {
+    match licences::run(&workspace_root(), &licences_path(), check) {
+        Ok(said) => {
+            println!("{said}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("xtask: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
@@ -44,14 +77,18 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
-fn build_icon(out: &Path) -> ExitCode {
-    match icon::write(out) {
+fn build_icon(ico: &Path, tiles: &Path) -> ExitCode {
+    match icon::write(ico, tiles) {
         Ok(bytes) => {
-            println!("wrote {bytes} bytes to {}", out.display());
+            println!(
+                "wrote {bytes} bytes to {} and {}",
+                ico.display(),
+                tiles.display()
+            );
             ExitCode::SUCCESS
         }
         Err(error) => {
-            eprintln!("xtask: cannot write {}: {error}", out.display());
+            eprintln!("xtask: cannot write the icons: {error}");
             ExitCode::FAILURE
         }
     }

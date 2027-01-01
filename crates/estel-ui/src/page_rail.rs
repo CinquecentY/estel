@@ -304,13 +304,8 @@ impl MainWindow {
         } else {
             shown::HIDE_TIMELINE
         };
-        // The menu's rows run while the window is busy with the menu, so the
-        // change waits for that to end.
-        let action = Rc::new(move |_: &mut Window, cx: &mut App| {
-            let main = main.clone();
-            cx.defer(move |cx| {
-                let _ = main.update(cx, |main, cx| main.set_timeline_collapsed(!show, cx));
-            });
+        let action = crate::kit::menu::after_close(main, move |main, _, cx| {
+            main.set_timeline_collapsed(!show, cx)
         });
         let menu = MenuSpec {
             name: shown::STORY_TIMELINE.into(),
@@ -318,10 +313,12 @@ impl MainWindow {
                 icon: None,
                 label: label.into(),
                 shortcut: None,
+                hint: None,
                 action,
                 muted: false,
             })],
             width: MENU_WIDTH,
+            icon: crate::kit::menu::ICON,
         };
         self.open_menu(menu, anchor, false, window, cx);
     }

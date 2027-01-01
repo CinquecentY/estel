@@ -1,16 +1,18 @@
 //! `config.yaml`, the settings that belong to the program rather than to a
-//! project: the size and place of the window, and where the last new
-//! project was made.
+//! project: the size and place of the window, where the last new project was
+//! made, and the writer's Global Defaults.
 //!
-//! Every key Estel does not know is kept. A file that cannot be read is never
-//! written over, because a later version may keep the writer's settings in it.
+//! Every key Estel does not know is kept. A file that cannot be read is left
+//! where it is until Estel first writes the file again; just before that
+//! write, a copy of it is kept beside it ([`keep_damaged_copy`]).
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::fs::{FileError, read_text, write_atomic};
+use crate::fs::{FileError, read_text, write_atomic, write_new};
 use crate::manifest::Extra;
+use crate::settings::SettingsMap;
 
 /// The name of the file in the config folder.
 pub const FILE_NAME: &str = "config.yaml";
@@ -47,8 +49,57 @@ pub struct GlobalConfig {
     /// The folder the last new project was made in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_parent_folder: Option<PathBuf>,
+    /// The Global Defaults the writer changed; a key not here has its
+    /// default value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<SettingsMap>,
+    /// The ids of the commands last run from the Command Palette, newest
+    /// first; ids a build does not know stay in the list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recent_commands: Option<Vec<String>>,
+    /// How the launcher shows recent projects: `tiles`, or rows for any
+    /// other value. Kept as written, so a value a build does not know
+    /// never makes the file unreadable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launcher_view_mode: Option<String>,
+    /// The place in the splash pool of the line the launcher showed last.
+    /// A value that is not a whole number is none.
+    #[serde(
+        default,
+        deserialize_with = "whole_or_none",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub last_splash_index: Option<i64>,
+    /// Whether the launcher has been shown once. A value that is not true
+    /// or false is none.
+    #[serde(
+        default,
+        deserialize_with = "yes_no_or_none",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub first_launch_completed: Option<bool>,
     #[serde(flatten)]
     pub extra: Extra,
+}
+
+fn whole_or_none<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<i64>, D::Error> {
+    Ok(serde_json::Value::deserialize(value)?.as_i64())
+}
+
+fn yes_no_or_none<'de, D: serde::Deserializer<'de>>(value: D) -> Result<Option<bool>, D::Error> {
+    Ok(serde_json::Value::deserialize(value)?.as_bool())
+}
+
+/// How many command ids `recent_commands` keeps.
+pub const RECENT_KEPT: usize = 16;
+
+/// `list` with `id` first, its earlier place removed, and at most
+/// [`RECENT_KEPT`] ids.
+pub fn remember(list: &[String], id: &str) -> Vec<String> {
+    std::iter::once(id.to_owned())
+        .chain(list.iter().filter(|each| *each != id).cloned())
+        .take(RECENT_KEPT)
+        .collect()
 }
 
 /// Where the window was and how big, in logical pixels on the screen.
@@ -77,8 +128,10 @@ impl WindowPlace {
     }
 }
 
-/// The result of reading `config.yaml`.
+/// The result of reading `config.yaml`. It is made once for each read of
+/// the file, so its size does not matter.
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum Read {
     /// The file was read.
     Readable(GlobalConfig),
@@ -129,6 +182,52 @@ impl GlobalConfig {
         })?;
         write_atomic(path, &text)
     }
+}
+
+/// The name of the first copy of a `config.yaml` that could not be read.
+pub const DAMAGED_COPY: &str = "config.damaged.yaml";
+
+/// The name of the `n`th copy: `config.damaged.yaml`, then
+/// `config.damaged (2).yaml` and so on.
+pub fn damaged_copy_name(n: u32) -> String {
+    if n <= 1 {
+        DAMAGED_COPY.to_owned()
+    } else {
+        format!("config.damaged ({n}).yaml")
+    }
+}
+
+/// Keeps a copy of the file at `path`, which could not be read, beside it,
+/// before Estel writes a new one there. The copy is a new file, never one
+/// written over an earlier copy; when a copy with the same bytes is already
+/// there no other is made. Returns the copy's path. When the file cannot be
+/// read at all, or no copy can be made, nothing is made and the error says
+/// why: the new file must not be written then.
+pub fn keep_damaged_copy(path: &Path) -> Result<PathBuf, FileError> {
+    let bytes = std::fs::read(path).map_err(|source| FileError::Read {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let folder = path.parent().unwrap_or(Path::new("."));
+    for n in 1..=1000 {
+        let copy = folder.join(damaged_copy_name(n));
+        match std::fs::read(&copy) {
+            Ok(existing) if existing == bytes => return Ok(copy),
+            Ok(_) => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                match write_new(&copy, &bytes) {
+                    Ok(()) => return Ok(copy),
+                    Err(error) if crate::fs::already_there(&error) => continue,
+                    Err(error) => return Err(error),
+                }
+            }
+            Err(_) => continue,
+        }
+    }
+    Err(FileError::Write {
+        path: folder.join(DAMAGED_COPY),
+        source: std::io::Error::other("too many copies of a damaged config.yaml"),
+    })
 }
 
 impl WindowPlace {
@@ -209,6 +308,120 @@ pub fn place_on(saved: Option<&WindowPlace>, displays: &[Rect], primary: Rect) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_launch_keys_read_leniently_and_never_damage_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        for (text, index, done) in [
+            (
+                "last_splash_index: 7\nfirst_launch_completed: true\n",
+                Some(7),
+                Some(true),
+            ),
+            (
+                "last_splash_index: -3\nfirst_launch_completed: false\n",
+                Some(-3),
+                Some(false),
+            ),
+            (
+                "last_splash_index: seven\nfirst_launch_completed: 3\n",
+                None,
+                None,
+            ),
+            (
+                "last_splash_index: [1]\nfirst_launch_completed: {a: 1}\n",
+                None,
+                None,
+            ),
+            ("last_splash_index: 2.5\n", None, None),
+            ("future_key: 1\n", None, None),
+        ] {
+            std::fs::write(&path, text).unwrap();
+            let Read::Readable(config) = GlobalConfig::read(&path) else {
+                panic!("readable: {text}");
+            };
+            assert_eq!(config.last_splash_index, index, "{text}");
+            assert_eq!(config.first_launch_completed, done, "{text}");
+        }
+        std::fs::write(&path, "future_key: 1\n").unwrap();
+        let Read::Readable(mut config) = GlobalConfig::read(&path) else {
+            panic!("readable");
+        };
+        config.last_splash_index = Some(4);
+        config.first_launch_completed = Some(true);
+        config.write(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        for line in [
+            "future_key: 1",
+            "last_splash_index: 4",
+            "first_launch_completed: true",
+        ] {
+            assert!(text.contains(line), "{text}");
+        }
+    }
+
+    #[test]
+    fn recent_commands_round_trip_beside_keys_estel_does_not_know() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        std::fs::write(
+            &path,
+            "future_key: 3\nrecent_commands:\n  - save-now\n  - from-a-later-build\n",
+        )
+        .unwrap();
+        let Read::Readable(mut config) = GlobalConfig::read(&path) else {
+            panic!("readable");
+        };
+        assert_eq!(
+            config.recent_commands.as_deref(),
+            Some(&["save-now".to_owned(), "from-a-later-build".to_owned()][..])
+        );
+        config.recent_commands = Some(remember(
+            config.recent_commands.as_deref().unwrap_or_default(),
+            "bold",
+        ));
+        config.write(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("future_key: 3"), "{text}");
+        let Read::Readable(again) = GlobalConfig::read(&path) else {
+            panic!("readable");
+        };
+        assert_eq!(
+            again.recent_commands.unwrap(),
+            ["bold", "save-now", "from-a-later-build"]
+        );
+    }
+
+    #[test]
+    fn recent_commands_that_are_not_a_list_of_names_damage_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        for text in [
+            "recent_commands: 5\n",
+            "recent_commands:\n  save: now\n",
+            "recent_commands:\n  - save-now\n  - [1, 2]\n",
+        ] {
+            std::fs::write(&path, text).unwrap();
+            assert!(
+                matches!(GlobalConfig::read(&path), Read::Unreadable(_)),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn remembering_a_command_puts_it_first_once_and_keeps_sixteen() {
+        let list: Vec<String> = (0..20).map(|n| format!("c{n}")).collect();
+        let kept = remember(&list, "c5");
+        assert_eq!(kept.len(), RECENT_KEPT);
+        assert_eq!(kept[0], "c5");
+        assert_eq!(kept.iter().filter(|id| *id == "c5").count(), 1);
+        assert_eq!(kept[1], "c0");
+        assert_eq!(remember(&[], "save-now"), ["save-now"]);
+        let unknown = vec!["later-build".to_owned()];
+        assert_eq!(remember(&unknown, "bold"), ["bold", "later-build"]);
+    }
 
     const SCREEN: Rect = Rect {
         x: 0.0,
@@ -440,6 +653,86 @@ mod tests {
         }
         std::fs::write(&path, [0xff_u8, 0xfe]).unwrap();
         assert!(matches!(GlobalConfig::read(&path), Read::Unreadable(_)));
+    }
+
+    #[test]
+    fn the_settings_and_their_unknown_keys_survive_a_write_with_no_version_key() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(FILE_NAME);
+        std::fs::write(
+            &path,
+            "settings:\n  font_size: 40\n  sky: blue\n  formatting_toolbar: off\nother: 1\n",
+        )
+        .unwrap();
+        let Read::Readable(config) = GlobalConfig::read(&path) else {
+            panic!("a number out of range does not damage the file");
+        };
+        let settings = config.settings.clone().expect("settings");
+        assert_eq!(
+            settings.get(crate::settings::Key::FontSize),
+            Some(&crate::settings::Value::Number(28.0))
+        );
+        config.write(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        for kept in [
+            "font_size: 28",
+            "sky: blue",
+            "formatting_toolbar: \"off\"",
+            "other: 1",
+        ] {
+            assert!(text.contains(kept), "{kept} in {text}");
+        }
+        assert!(!text.contains("version"), "{text}");
+    }
+
+    #[test]
+    fn a_setting_of_the_wrong_kind_makes_the_whole_file_unreadable() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(FILE_NAME);
+        for text in [
+            "settings:\n  theme: neon\n",
+            "settings:\n  font_size: big\n",
+            "settings:\n  font_size: .nan\n",
+            "settings: [1]\n",
+            "window:\n  x: 1\n  y: 2\n  width: 1100\n  height: 700\n  maximized: false\nsettings:\n  smart_typography: maybe\n",
+        ] {
+            std::fs::write(&path, text).unwrap();
+            assert!(
+                matches!(GlobalConfig::read(&path), Read::Unreadable(_)),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_damaged_file_is_copied_once_beside_itself_and_never_over_an_earlier_copy() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(FILE_NAME);
+        std::fs::write(&path, "settings: [first]\n").unwrap();
+        let first = keep_damaged_copy(&path).unwrap();
+        assert_eq!(first, folder.path().join("config.damaged.yaml"));
+        // The same bytes again: no second copy.
+        assert_eq!(keep_damaged_copy(&path).unwrap(), first);
+        // Other damaged bytes: the next free name; the first copy stays.
+        std::fs::write(&path, "settings: [second]\n").unwrap();
+        let second = keep_damaged_copy(&path).unwrap();
+        assert_eq!(second, folder.path().join("config.damaged (2).yaml"));
+        assert_eq!(
+            std::fs::read_to_string(&first).unwrap(),
+            "settings: [first]\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&second).unwrap(),
+            "settings: [second]\n"
+        );
+        // The damaged file itself is never touched by the copy.
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "settings: [second]\n"
+        );
+        // A file that cannot be read makes no copy.
+        let gone = folder.path().join("missing").join(FILE_NAME);
+        assert!(keep_damaged_copy(&gone).is_err());
     }
 
     #[test]

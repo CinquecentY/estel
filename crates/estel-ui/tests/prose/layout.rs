@@ -3,7 +3,7 @@
 
 use estel_core::Block;
 use estel_ui::prose::layout::{BlockLayout, LayoutContext, RowKind, layout_block};
-use estel_ui::prose::typography::{ParagraphStyle, Typography};
+use estel_ui::prose::typography::ParagraphStyle;
 use estel_ui::theme::{Theme, ThemeName};
 use gpui_kit::{FontId, WindowTextSystem};
 
@@ -29,8 +29,7 @@ fn layout_in(
         block,
         &LayoutContext {
             text: system,
-            typography: &Typography::STANDARD,
-            style,
+            look: &estel_ui::prose::look::ProseLook::standard(style),
             theme: &theme,
             column,
             notes: estel_ui::prose::notes::Notes::OFF,

@@ -234,7 +234,8 @@ impl Outline {
     /// first. `shown` says which scenes the page shows: an opening stands
     /// above the first of its container's scenes that the page shows. A
     /// scene's own page shows none; Full Manuscript starts with the story's;
-    /// arcs show theirs only where the page holds more than one arc.
+    /// arcs show theirs only where two arcs count (see
+    /// [`Self::arcs_counting`]).
     pub fn openings_above(
         &self,
         scope: &Scope,
@@ -251,22 +252,7 @@ impl Outline {
             },
         };
         let first_shown = |scenes: &[String]| scenes.iter().find(|id| shown(id)).cloned();
-        // The arcs the page holds: those in its scope that show a scene.
-        let on_page = |arc: &str| match scope {
-            Scope::Container(id) => self.within(arc, id),
-            _ => true,
-        };
-        let arcs = self
-            .arcs
-            .iter()
-            .filter(|arc| on_page(arc))
-            .filter(|arc| {
-                self.containers
-                    .get(*arc)
-                    .is_some_and(|entry| entry.scenes.iter().any(|id| shown(id)))
-            })
-            .take(2)
-            .count();
+        let arcs = self.arcs_counting(scope, &shown);
         let mut openings = Vec::new();
         if story && first_shown(&self.order).as_deref() == Some(scene) {
             openings.push(Opening {
@@ -301,6 +287,30 @@ impl Outline {
         openings
     }
 
+    /// How many arcs count for the arc openings of a page of `scope`, up to
+    /// two: one counting arc or none means no arc opening. An arc counts
+    /// when anything of it shows on the page: a scene, or the opening of a
+    /// chapter, which stands above a scene. An arc's own page is that arc,
+    /// so only the arcs inside it count there; a page of a chapter or a
+    /// scene holds no arc.
+    pub fn arcs_counting(&self, scope: &Scope, shown: impl Fn(&str) -> bool) -> usize {
+        let on_page = |arc: &str| match scope {
+            Scope::Manuscript => true,
+            Scope::Container(id) => arc != id && self.within(arc, id),
+            Scope::Scene(_) => false,
+        };
+        self.arcs
+            .iter()
+            .filter(|arc| on_page(arc))
+            .filter(|arc| {
+                self.containers
+                    .get(*arc)
+                    .is_some_and(|entry| entry.scenes.iter().any(|id| shown(id)))
+            })
+            .take(2)
+            .count()
+    }
+
     /// Whether the container `inner` is `outer` or stands inside it.
     fn within(&self, inner: &str, outer: &str) -> bool {
         let mut at = Some(inner.to_owned());
@@ -333,9 +343,7 @@ impl Outline {
                 None => CHAPTER.to_owned(),
             },
             Scope::Scene(id) => {
-                let title = scene_title
-                    .and_then(one_line)
-                    .unwrap_or_else(|| UNTITLED_SCENE.to_owned());
+                let title = scene_name(scene_title);
                 match self.scene_numbers.get(id) {
                     Some(number) => format!("{number:02}. {title}"),
                     None => title.to_owned(),
@@ -343,6 +351,14 @@ impl Outline {
             }
         }
     }
+}
+
+/// A scene's name as the tree and Quick Open show it, without its number:
+/// its title on one line, or "Untitled Scene".
+pub fn scene_name(scene_title: Option<&str>) -> String {
+    scene_title
+        .and_then(one_line)
+        .unwrap_or_else(|| UNTITLED_SCENE.to_owned())
 }
 
 /// A title on one line: a line break or a tab counts as a space, and the
@@ -687,10 +703,10 @@ manuscript:
                 (Chapter, "Chapter 1".into(), None),
             ]
         );
-        // The part's page holds two arcs: the part's own and the one in it.
+        // The part's page is the part: the one arc in it shows no opening.
         assert_eq!(
-            openings(&outline, &Scope::Container("part_1".into()), "s1", &[]).len(),
-            3
+            openings(&outline, &Scope::Container("part_1".into()), "s1", &[]),
+            [(Chapter, "Chapter 1".into(), None)]
         );
         // The inner arc's page holds one.
         assert_eq!(

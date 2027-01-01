@@ -348,7 +348,10 @@ impl ProseView {
                 edit.change.inserted.len(),
             );
             let start = core.start().byte;
-            let after = session.apply_untracked(doc, &edit, stamp.origin, cx).ok()?;
+            let starts = [before.anchor, before.head];
+            let after = session
+                .apply_untracked(doc, &edit, stamp.origin, &starts, cx)
+                .ok()?;
             // The text is where the caret stands after it, unless a joining
             // mark after it moved the caret on.
             let end = after.head.byte;
@@ -421,7 +424,13 @@ impl ProseView {
                 },
             };
             let edit = edit::splice(blocks, core, text, flags)?;
-            session.apply_untracked(doc, &edit, stamp.origin, cx).ok()?;
+            let start = Cursor {
+                block,
+                byte: marked.start,
+            };
+            session
+                .apply_untracked(doc, &edit, stamp.origin, &[start], cx)
+                .ok()?;
             Some(marked.start..marked.start + text.len())
         });
         match done {
@@ -461,7 +470,10 @@ impl ProseView {
                 anchor: c.selection_before.anchor,
                 head: c.selection_before.head,
             };
-            session.apply_untracked(c.doc, &edit, stamp.origin, cx).ok()
+            let starts = [c.selection_before.anchor, c.selection_before.head];
+            session
+                .apply_untracked(c.doc, &edit, stamp.origin, &starts, cx)
+                .ok()
         });
         if let Some(at) = restored {
             self.caret.selection = Some(Selection {

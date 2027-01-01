@@ -3,10 +3,15 @@
 // GPUI's macros name the library `gpui`; this program reaches it as `gpui_kit`.
 extern crate gpui_kit as gpui;
 
+pub mod about;
 mod actions;
 mod assets;
 mod chronology_picker;
+pub mod commands;
+pub mod config_file;
 mod empty_page;
+pub mod floating_keys;
+pub mod keymap;
 mod keys;
 pub mod kit;
 pub mod launcher;
@@ -18,34 +23,43 @@ mod options;
 pub mod overlays;
 pub mod page_bars;
 mod page_rail;
+pub mod palette;
 pub mod panes;
+pub mod peek;
 #[cfg(feature = "driver")]
 mod probe;
 mod project_switch;
 pub mod prose;
 pub mod recovery_window;
 pub mod save_guard;
+pub mod second_launch;
+pub mod settings_state;
+pub mod settings_window;
 mod shell;
 pub mod shown_text;
 mod startup;
 pub mod tab_strip;
 pub mod theme;
 pub mod title_bar;
+pub mod title_menus;
 pub mod tree;
+pub mod window_settings;
+mod windows;
+mod zen;
 
 use std::borrow::Cow;
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use estel_io::clipboard::{Clipboard, SystemClipboard};
-use estel_io::config::{self, GlobalConfig, WindowPlace};
+use estel_io::config::WindowPlace;
+use estel_io::settings::{Key, Value};
 use estel_workspace::shell::{ShellLayout, ShellState, solve_shell_layout};
 use estel_workspace::{Autosave, WorkspaceSession};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Context, Entity, FocusHandle, Global, InteractiveElement,
     IntoElement, ParentElement, QuitMode, Render, Styled, Task, TaskExt, Window, WindowBounds, div,
 };
-use prose::typography::ParagraphStyle;
 use prose::view::ProseView;
 use title_bar::TitleBar;
 
@@ -61,11 +75,19 @@ pub use actions::{
     PasteAsPlainText, Redo, SaveAll, SelectAll, SetParagraphStyle, SetTheme, StartChord,
     ToggleBold, ToggleItalic, ToggleLeftDock, ToggleMarkerNotes, ToggleStrike, Undo,
 };
+pub use actions::{CommandPalette, OpenSettings, PressRail, QuickOpen, RailDown, RailUp};
 pub use actions::{InsertSceneBreak, SetBlockStyle, ToggleBulletList, ToggleNumberedList};
+pub use config_file::ConfigFile;
+use config_file::{config_folder, documents_folder, log_folder};
 pub use new_project::{Check, NewProject as NewProjectDialog, breadcrumb, check};
 pub use notice::Notice;
 pub use options::Options;
-use theme::{ActiveTheme, Theme, ThemeName, Token};
+use settings_state::Scope;
+use theme::{ActiveTheme, Theme, Token};
+pub use windows::{
+    main_windows, open_main_window, open_main_window_keeping_place, open_main_window_styled,
+    open_main_window_with_settings, open_notice_window,
+};
 
 /// The title the system shows for the main window.
 pub const WINDOW_TITLE: &str = shown_text::ESTEL;
@@ -83,7 +105,7 @@ impl Global for ClipboardGlobal {}
 
 /// The key context of the page, in which the caret keys are bound.
 pub(crate) const EDITOR_CONTEXT: &str = "ProseEditor";
-pub(crate) const WINDOW_CONTEXT: &str = "EstelWindow";
+pub const WINDOW_CONTEXT: &str = "EstelWindow";
 
 /// The main window: the scenes of the folder as one page of prose. A folder
 /// without scenes shows the theme's background and nothing else.
@@ -118,6 +140,8 @@ pub struct MainWindow {
     /// Where every region was put in the last frame.
     layout: ShellLayout,
     rail_focus: FocusHandle,
+    /// The icon of the rail the keyboard is on.
+    rail_stop: shell::RailStop,
     /// The Manuscript tree's keyboard focus, and the whole dock's.
     dock_focus: FocusHandle,
     dock_area: FocusHandle,
@@ -155,10 +179,15 @@ pub struct MainWindow {
     /// How many frames the window has drawn, for the driver.
     #[cfg(feature = "driver")]
     frames: u64,
-    /// The paragraph style the page is drawn in.
-    style: ParagraphStyle,
+    /// How every page of the window sets its prose.
+    look: prose::look::ProseLook,
+    /// What the writer set, and what the command line named.
+    settings: window_settings::WindowSettings,
     /// What floats over the window: the menu, the toast, the dialog.
     pub overlays: overlays::Overlays,
+    /// What Close Anyway let go of in a quit that waits on another window:
+    /// each scene unsaved then, at its version then.
+    quit_anyway: Option<std::collections::HashMap<estel_workspace::DocId, u64>>,
     /// The day-label picker, while it is open.
     pub picker: Option<chronology_picker::Picker>,
     /// What each pane's story timeline keeps between frames, where its
@@ -175,86 +204,7 @@ pub struct MainWindow {
     /// Every key the window takes, also those a shortcut uses up: the
     /// focus ring of the launcher and the empty page follows the keyboard.
     _keys: gpui_kit::Subscription,
-}
-
-/// The program's `config.yaml` as it was read when the window opened.
-pub struct ConfigFile {
-    path: PathBuf,
-    config: GlobalConfig,
-    /// False when the file was there but could not be read: it is then
-    /// never written over.
-    writable: bool,
-}
-
-impl ConfigFile {
-    /// Reads the file at `path`. One that cannot be read is named on
-    /// standard error and kept from being written.
-    pub fn read(path: PathBuf) -> Self {
-        let (config, writable) = match GlobalConfig::read(&path) {
-            config::Read::Readable(config) => (config, true),
-            config::Read::Missing => (GlobalConfig::default(), true),
-            config::Read::Unreadable(reason) => {
-                eprintln!(
-                    "estel: {reason}; the window opens at its first size and {} is left as it is",
-                    path.display()
-                );
-                (GlobalConfig::default(), false)
-            }
-        };
-        Self {
-            path,
-            config,
-            writable,
-        }
-    }
-
-    /// The window's saved size and place, when there are any.
-    pub fn window(&self) -> Option<&WindowPlace> {
-        self.config.window.as_ref()
-    }
-
-    /// The folder the last new project was made in, when one is kept.
-    pub fn last_parent_folder(&self) -> Option<&std::path::Path> {
-        self.config.last_parent_folder.as_deref()
-    }
-
-    /// Keeps `folder` as the place of the last new project. Nothing is
-    /// written into a file that could not be read.
-    fn set_last_parent_folder(&mut self, folder: &std::path::Path) {
-        if !self.writable {
-            return;
-        }
-        self.config.last_parent_folder = Some(folder.to_path_buf());
-        if let Err(error) = self.config.write(&self.path) {
-            eprintln!("estel: {error}");
-        }
-    }
-
-    /// The list of projects opened lately lives beside this file.
-    fn recent_file(&self) -> PathBuf {
-        self.path.with_file_name(estel_io::recent::FILE_NAME)
-    }
-
-    /// Writes `place` into the file, keeping every other key. Nothing is
-    /// written into a file that could not be read.
-    fn save(&mut self, place: &WindowPlace) {
-        if !self.writable {
-            return;
-        }
-        let extra = self
-            .config
-            .window
-            .take()
-            .map(|old| old.extra)
-            .unwrap_or_default();
-        self.config.window = Some(WindowPlace {
-            extra,
-            ..place.clone()
-        });
-        if let Err(error) = self.config.write(&self.path) {
-            eprintln!("estel: {error}");
-        }
-    }
+    zen: zen::ZenState,
 }
 
 impl MainWindow {
@@ -281,6 +231,7 @@ impl MainWindow {
     /// Closing writes the changed scenes, then where the page was, and
     /// only when the window really closes lets go of the project's lock.
     fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.close_what_floats(window, cx);
         if !self.save_or_ask(save_guard::AfterSave::Close, window, cx) {
             return false;
         }
@@ -293,7 +244,8 @@ impl MainWindow {
     pub(crate) fn close_project(&mut self, cx: &mut Context<Self>) {
         self.write_tabs(cx);
         self.save_place();
-        self.session.update(cx, |session, _| session.release());
+        self.end_zen();
+        self.let_go(cx);
     }
 
     /// The program quits: what can be saved is saved, the page is written
@@ -307,7 +259,8 @@ impl MainWindow {
         self.save_changes(cx);
         self.write_tabs(cx);
         self.save_place();
-        self.session.update(cx, |session, _| session.release());
+        self.zen = zen::ZenState::default();
+        self.let_go(cx);
     }
 
     /// Notes the window's size and place, unless it is minimised or full
@@ -411,11 +364,11 @@ impl MainWindow {
 
     /// Lays the shell out for a window `width` by `height` and gives the
     /// page its place.
-    fn lay_out(&mut self, width: f32, height: f32, cx: &mut App) {
+    fn lay_out(&mut self, (width, height): (f32, f32), scale: f32, cx: &mut App) {
         self.shell.split = self.panes.workspace.panes().len() == 2;
         self.layout = solve_shell_layout(width, height, &self.shell);
         let panes = self.layout.panes.clone();
-        self.place_pages(&panes, cx);
+        self.place_pages(&panes, scale, cx);
         self.place_toast(width, cx);
     }
 
@@ -478,7 +431,8 @@ impl MainWindow {
             if self.shell.left.open {
                 regions.push((self.dock_area.clone(), self.dock_focus.clone()));
             }
-            // A project with no scene shows one page with `+ New Scene`.
+            // A project with no scene shows one page with `+ New Scene` and
+            // the `Command Palette` row.
             let panes = if self.has_no_scene(cx) {
                 &[][..]
             } else {
@@ -486,6 +440,7 @@ impl MainWindow {
             };
             if panes.is_empty() {
                 regions.push(both(&self.panes.empty_focus));
+                regions.push(both(&self.panes.palette_row_focus));
             }
             for (pane, p) in panes.iter().enumerate() {
                 match (p.active_tab(), self.panes.shown(pane)) {
@@ -550,12 +505,13 @@ impl Render for MainWindow {
             self.frames += 1;
             probe::frame_began();
         }
+        self.show_own_theme(cx);
         let has_page = self.has_page(cx);
         let has_project = self.has_project(cx);
-        let viewport = window.viewport_size();
+        let viewport = window.viewport_size().map(f32::from);
         self.follow_scrollbars(cx);
         self.watch_saving(cx);
-        self.lay_out(f32::from(viewport.width), f32::from(viewport.height), cx);
+        self.lay_out((viewport.width, viewport.height), window.scale_factor(), cx);
         let token = if has_page {
             Token::BgCanvas
         } else {
@@ -565,16 +521,19 @@ impl Render for MainWindow {
         let mut root = div()
             .key_context(WINDOW_CONTEXT)
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, action: &SetTheme, _, cx| {
+            .on_action(cx.listener(|this, action: &SetTheme, window, cx| {
                 this.close_menu(cx);
-                cx.set_global(ActiveTheme(Theme::new(action.0)));
-                cx.notify();
+                let theme = Value::Theme(settings_state::theme_key(action.0));
+                this.change_setting(Scope::Global, Key::Theme, theme, window, cx);
             }))
-            .on_action(cx.listener(|this, action: &SetParagraphStyle, _, cx| {
-                this.set_style(action.0, cx);
+            .on_action(cx.listener(|this, action: &SetParagraphStyle, window, cx| {
+                let style = Value::Paragraph(settings_state::paragraph_key(action.0));
+                this.change_setting(Scope::Global, Key::ParagraphStyle, style, window, cx);
             }))
             .on_action(cx.listener(|this, _: &SaveAll, _, cx| {
-                this.save_changes(cx);
+                if this.key_acts(floating_keys::WindowKey::Save) {
+                    this.save_in_background(cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &NewProject, window, cx| {
                 if this.may_switch() {
@@ -586,59 +545,19 @@ impl Render for MainWindow {
                     this.open_project_folder(window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &ToggleLeftDock, window, cx| {
-                if !this.something_floats() {
+            .on_action(cx.listener(|this, action: &ToggleLeftDock, window, cx| {
+                if !this.something_floats() && this.chrome_key_acts(action) {
                     this.toggle_left_dock(window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &FocusNextRegion, window, cx| {
-                if !this.something_floats() {
+                if !this.something_floats() && !this.zen_on() {
                     this.cycle_focus(false, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &FocusPreviousRegion, window, cx| {
-                if !this.something_floats() {
+                if !this.something_floats() && !this.zen_on() {
                     this.cycle_focus(true, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &CloseTab, window, cx| {
-                if !this.something_floats() {
-                    this.close_active_tab(window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &NextRecentTab, window, cx| {
-                if !this.something_floats() {
-                    this.walk_tabs(false, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &PreviousRecentTab, window, cx| {
-                if !this.something_floats() {
-                    this.walk_tabs(true, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &NextTab, window, cx| {
-                if !this.something_floats() {
-                    this.step_tabs(true, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &PreviousTab, window, cx| {
-                if !this.something_floats() {
-                    this.step_tabs(false, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &FocusFirstPane, window, cx| {
-                if !this.something_floats() {
-                    this.focus_pane_number(0, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &FocusSecondPane, window, cx| {
-                if !this.something_floats() {
-                    this.focus_pane_number(1, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &SplitPane, window, cx| {
-                if !this.something_floats() {
-                    this.split_pane(window, cx);
                 }
             }))
             // A walk through the last-used tabs ends when Ctrl is let go,
@@ -671,13 +590,14 @@ impl Render for MainWindow {
             .flex()
             .flex_col()
             .font_family(UI_FONT)
-            .bg(background)
-            .child(self.title_bar.clone());
+            .bg(background);
+        let mut chrome = vec![self.title_bar.clone().into_any_element()];
         if has_project {
+            self.recents.covers.let_go();
             let layout = self.layout.clone();
             let mut panes = Vec::new();
             if self.has_no_scene(cx) {
-                panes.push(self.empty_page(panes_area(&layout.panes), window, cx));
+                panes.push(self.empty_page(panes::panes_area(&layout.panes), window, cx));
             } else {
                 for (index, rect) in layout.panes.iter().enumerate() {
                     panes.push(self.pane(index, *rect, window, cx));
@@ -694,22 +614,25 @@ impl Render for MainWindow {
                 .left_0()
                 .size_full()
                 .children(panes);
-            root = root
-                .child(self.rail(layout.rail, window, cx))
-                .child(content);
+            chrome.push(self.rail(layout.rail, window, cx));
+            chrome.push(content.into_any_element());
             if let Some(dock) = layout.left_dock {
-                root = root
-                    .child(self.left_dock(dock, window, cx))
-                    .child(self.dock_edge(dock, cx));
+                chrome.push(self.left_dock(dock, window, cx));
+                chrome.push(self.dock_edge(dock, cx));
             }
-            root = root.child(self.status_bar(cx));
-            root = root.child(self.tooltips.clone());
+            chrome.push(self.status_bar(cx));
+            root = self.zen_layers(root, chrome, window, cx);
         } else {
-            root = root.child(self.launcher(window, cx));
+            root = root.children(chrome).child(self.launcher(window, cx));
         }
+        root = root.child(self.tooltips.clone());
+        root = self.with_zen_keys(self.with_pane_keys(root, cx), cx);
+        root = self.with_palette_keys(self.with_settings_keys(root, cx), cx);
+        root = self.with_quit_key(root, cx);
         root = self.with_overlays(root, window, cx);
         root = root.children(self.chronology_panel(window, cx));
-        root = root.children(frame_counter(self, cx));
+        #[cfg(feature = "driver")]
+        let root = root.child(probe::frame_counter(self, cx));
         let framed = kit::chrome::with_resize_bands(root, window);
         // The times of the driver's probe end with the paint of its node,
         // which comes after everything else.
@@ -719,127 +642,31 @@ impl Render for MainWindow {
     }
 }
 
-/// The place all panes take together.
-fn panes_area(panes: &[estel_workspace::shell::Rect]) -> estel_workspace::shell::Rect {
-    let Some(first) = panes.first().copied() else {
-        return estel_workspace::shell::Rect::default();
-    };
-    panes.iter().skip(1).fold(first, |area, rect| {
-        let (x, y) = (area.x.min(rect.x), area.y.min(rect.y));
-        let right = (area.x + area.width).max(rect.x + rect.width);
-        let bottom = (area.y + area.height).max(rect.y + rect.height);
-        estel_workspace::shell::Rect {
-            x,
-            y,
-            width: right - x,
-            height: bottom - y,
-        }
-    })
-}
-
-/// A node only the driver reads: how many frames the window has drawn and
-/// how often the caret has blinked, as "frames N; blinks M".
-#[cfg(feature = "driver")]
-fn frame_counter(main: &MainWindow, cx: &App) -> Option<gpui_kit::AnyElement> {
-    use gpui_kit::{StatefulInteractiveElement, TestSupportExt};
-    let blinks: u64 = main
-        .panes
-        .views()
-        .map(|(_, page)| page.read(cx).blink_flips())
-        .sum();
-    Some(
-        div()
-            .id("frame-counter")
-            .role(gpui_kit::Role::Label)
-            .aria_label("frames")
-            .aria_value(format!("frames {}; blinks {blinks}", main.frames))
-            .absolute()
-            .size_0()
-            .test_support()
-            .into_any_element(),
-    )
-}
-
-#[cfg(not(feature = "driver"))]
-fn frame_counter(_: &MainWindow, _: &App) -> Option<gpui_kit::AnyElement> {
-    None
-}
-
-/// Opens the main window in `theme` and the Web-Serial Block paragraph style,
-/// holding `session`.
-pub fn open_main_window(
+/// Opens a main window holding `session` with what `opener` gives it.
+pub(crate) fn open_window_from(
     cx: &mut App,
-    theme: ThemeName,
-    session: WorkspaceSession,
-) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<MainWindow>)>> {
-    open_main_window_styled(cx, theme, ParagraphStyle::default(), session)
-}
-
-/// Opens the main window in `theme` and `style`, holding `session`.
-pub fn open_main_window_styled(
-    cx: &mut App,
-    theme: ThemeName,
-    style: ParagraphStyle,
-    session: WorkspaceSession,
-) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<MainWindow>)>> {
-    open_window_of(cx, theme, style, session, None, None, None)
-}
-
-/// Opens the main window holding `session`, at the size and place kept in
-/// `config` and keeping them there when it closes.
-pub fn open_main_window_keeping_place(
-    cx: &mut App,
-    theme: ThemeName,
-    session: WorkspaceSession,
-    config: ConfigFile,
-) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<MainWindow>)>> {
-    open_window_of(
-        cx,
-        theme,
-        ParagraphStyle::default(),
-        session,
-        None,
-        Some(config),
-        None,
-    )
-}
-
-/// Opens the main window with nothing in it but `notice`.
-pub fn open_notice_window(
-    cx: &mut App,
-    theme: ThemeName,
-    notice: Notice,
-) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<MainWindow>)>> {
-    open_window_of(
-        cx,
-        theme,
-        ParagraphStyle::default(),
-        WorkspaceSession::empty(),
-        Some(notice),
-        None,
-        None,
-    )
-}
-
-fn open_window_of(
-    cx: &mut App,
-    theme: ThemeName,
-    style: ParagraphStyle,
+    opener: project_switch::Opener,
     session: WorkspaceSession,
     notice: Option<Notice>,
-    config: Option<ConfigFile>,
-    documents: Option<PathBuf>,
 ) -> Task<gpui_kit::Result<(AnyWindowHandle, Entity<MainWindow>)>> {
-    cx.set_global(ActiveTheme(Theme::new(theme)));
-    let bounds = config
-        .as_ref()
-        .and_then(|config| opening::opening_bounds(config, cx));
+    let project_switch::Opener {
+        mut settings,
+        config,
+        documents,
+        place: bounds,
+    } = opener;
+    let effective = settings.effective(session.story_settings());
+    let look = settings.look(&effective, cx);
+    settings.theme = settings_state::theme_name(effective.theme);
+    cx.set_global(ActiveTheme(Theme::new(settings.theme)));
+    let title = shown_text::window_title(session.title());
     gpui_kit::open_window(
-        kit::chrome::window_options(WINDOW_TITLE, bounds),
+        kit::chrome::window_options(&title, bounds),
         cx,
         move |window, cx| {
+            window.set_window_title(&title);
             let view = cx.new(|cx| {
-                let parts = page_parts(session, style, window, cx);
+                let parts = page_parts(session, &look, window, cx);
                 let main = cx.entity().downgrade();
                 // The bar's own close button, where the window draws its own
                 // frame: the same steps as a close the system asks for.
@@ -867,6 +694,7 @@ fn open_window_of(
                     shell,
                     layout: solve_shell_layout(0.0, 0.0, &shell),
                     rail_focus: cx.focus_handle(),
+                    rail_stop: shell::RailStop::default(),
                     dock_focus: cx.focus_handle(),
                     dock_area: cx.focus_handle(),
                     tree: tree::TreeView::new(folds),
@@ -874,7 +702,7 @@ fn open_window_of(
                     edge_grab: None,
                     edge_dragged: false,
                     edge_click: None,
-                    recents: launcher::Recents::read(config.as_ref().map(ConfigFile::recent_file)),
+                    recents: launcher::Recents::read(config.as_ref()),
                     launcher: launcher::LauncherFocus::new(cx),
                     documents,
                     new_project: None,
@@ -884,9 +712,11 @@ fn open_window_of(
                     place: None,
                     #[cfg(feature = "driver")]
                     frames: 0,
-                    style,
+                    look,
+                    settings,
                     overlays: overlays::Overlays::new(window, cx),
                     picker: None,
+                    quit_anyway: None,
                     timelines: Default::default(),
                     rail_grab: Default::default(),
                     page_scroll: Default::default(),
@@ -901,14 +731,17 @@ fn open_window_of(
                         this.close_menu(cx);
                     }),
                     _keys: keyboard_ring_follows_keys(window, cx),
+                    zen: Default::default(),
                 };
                 main.track_place(window);
+                second_launch::track_use(window, cx);
                 main.watch_page(window, cx);
-                main.remember_project(cx);
+                main.opened(cx);
                 match notice {
                     Some(notice) => main.show_dialog(notice, window, cx),
                     None => {
                         main.focus_page(window, cx);
+                        main.settings_opened(window, cx);
                         main.offer_recovery(window, cx);
                     }
                 }
@@ -923,10 +756,10 @@ fn open_window_of(
     )
 }
 
-/// Any key but a lone modifier, taken by this window, shows the focus ring
-/// of the launcher and the empty page; the pointer hides it again. Keys
-/// are watched after the window has dealt with them, so a key a shortcut
-/// uses up (`Tab` moving the focus) counts as much as any other.
+/// `Tab`, or an arrow that moved the focus, taken by this window, lights
+/// the focus ring; the pointer puts it out and no other key touches it.
+/// Keys are watched after the window has dealt with them, so a key a
+/// shortcut uses up (`Tab` moving the focus) counts as much as any other.
 fn keyboard_ring_follows_keys(
     window: &Window,
     cx: &mut Context<MainWindow>,
@@ -934,7 +767,7 @@ fn keyboard_ring_follows_keys(
     let own = window.window_handle().window_id();
     cx.observe_keystrokes(move |main, event, window, cx| {
         if window.window_handle().window_id() == own
-            && !event.keystroke.is_modifier_key()
+            && keys::lights_ring(&event.keystroke.key, window, cx)
             && !main.keyboard_ring
             && !main.ring_quiet
         {
@@ -959,7 +792,7 @@ pub(crate) struct PageParts {
 /// closed.
 pub(crate) fn page_parts(
     session: WorkspaceSession,
-    style: ParagraphStyle,
+    look: &prose::look::ProseLook,
     window: &mut Window,
     cx: &mut App,
 ) -> PageParts {
@@ -968,11 +801,11 @@ pub(crate) fn page_parts(
     let has_project = session.folder().is_some();
     let title = session.title().map(|title| title.to_owned().into());
     let session = cx.new(|_| session);
-    let panes = panes::Panes::new(workspace, &pages, &session, style, window, cx);
+    let panes = panes::Panes::new(workspace, &pages, &session, look, window, cx);
     let prose = match panes.shown(panes.workspace.active_pane()) {
         Some(page) => page.clone(),
         None => {
-            let page = cx.new(|cx| ProseView::new(cx, session.clone(), style));
+            let page = cx.new(|cx| ProseView::new(cx, session.clone(), look.clone()));
             page.update(cx, |page, cx| page.attach(window, cx));
             page
         }
@@ -1019,6 +852,8 @@ pub fn install_fonts(cx: &App) {
 #[cfg(feature = "driver")]
 fn bind_driver_chords(cx: &mut App) {
     use gpui_kit::KeyBinding;
+    use prose::typography::ParagraphStyle;
+    use theme::ThemeName;
     cx.bind_keys([
         KeyBinding::new("ctrl-shift-f1", SetTheme(ThemeName::SlateDark), None),
         KeyBinding::new("ctrl-shift-f2", SetTheme(ThemeName::WarmLight), None),
@@ -1041,13 +876,9 @@ fn bind_driver_chords(cx: &mut App) {
 /// bundled fonts and, in a build for the verification driver only, the keys.
 pub fn prepare_app(cx: &mut App) {
     gpui_kit::init(cx);
+    second_launch::prepare(cx);
     install_fonts(cx);
-    keys::bind_caret_keys(cx);
-    keys::bind_edit_keys(cx);
-    kit::menu::bind_keys(cx);
-    kit::toast::bind_keys(cx);
-    tab_strip::bind_keys(cx, WINDOW_CONTEXT);
-    tree::bind_keys(cx);
+    keys::bind_all(cx);
     #[cfg(feature = "driver")]
     {
         bind_driver_chords(cx);
@@ -1057,82 +888,18 @@ pub fn prepare_app(cx: &mut App) {
     }
 }
 
-/// The folder the program keeps its settings in, given the value of
-/// `ESTEL_CONFIG_DIR`: the folder it names, in every build, when it names
-/// one. Otherwise a build for the verification driver keeps none, so a test
-/// run never reads or writes the real settings, and the program people use
-/// keeps them in the system's folder.
-fn config_folder(variable: Option<std::ffi::OsString>) -> Option<PathBuf> {
-    if let Some(folder) = variable.filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(folder));
-    }
-    if cfg!(feature = "driver") {
-        None
-    } else {
-        config::system_folder()
-    }
-}
-
-/// The folder the program logs into, given the value of
-/// `ESTEL_CONFIG_DIR`: `logs` in the folder it names, in every build, when
-/// it names one. Otherwise a build for the verification driver logs
-/// nothing, and the program people use logs into the system's folder.
-fn log_folder(variable: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
-    if let Some(folder) = variable.filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(folder).join("logs"));
-    }
-    if cfg!(feature = "driver") {
-        None
-    } else {
-        config::system_log_folder()
-    }
-}
-
-/// How long every scene save is held back in a driver build, from
-/// `ESTEL_SLOW_WRITES_MS`: a stand-in for a slow disk. Never in the
-/// program people use.
-fn slow_writes() -> Option<std::time::Duration> {
-    if !cfg!(feature = "driver") {
-        return None;
-    }
-    let millis: u64 = std::env::var("ESTEL_SLOW_WRITES_MS").ok()?.parse().ok()?;
-    Some(std::time::Duration::from_millis(millis))
-}
-
-/// The system's Documents folder, the first place offered for a new
-/// project: known only to the program people use running with the real
-/// settings, never to a driver build or a run whose settings are elsewhere.
-fn documents_folder(variable: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
-    let redirected = variable.is_some_and(|v| !v.is_empty());
-    if cfg!(feature = "driver") || redirected {
-        return None;
-    }
-    config::documents_folder()
-}
-
-/// Opens the project in `folder`, or says why it does not open. Nothing in
-/// a folder that does not open is changed.
-pub(crate) fn open_project_folder(folder: &std::path::Path) -> Result<WorkspaceSession, Notice> {
-    match WorkspaceSession::open_project_with(folder, slow_writes()) {
-        Ok((session, skipped)) => {
-            for file in skipped {
-                eprintln!("estel: {}", file.reason);
-            }
-            Ok(session)
-        }
-        Err(error) => {
-            eprintln!("estel: {error}");
-            Err(Notice::of(&error))
-        }
-    }
-}
-
 /// Starts the program and returns when the last window has closed.
 pub fn run() {
     #[cfg(feature = "driver")]
     probe::program_began();
-    estel_io::log::set_folder(log_folder(std::env::var_os("ESTEL_CONFIG_DIR").as_deref()));
     let options = Options::parse(std::env::args().skip(1));
+    let variable = std::env::var_os("ESTEL_CONFIG_DIR");
+    let config = config_folder(variable.clone());
+    let channel = match second_launch::begin(options.folder.as_deref(), config.as_deref()) {
+        second_launch::Begun::HandedOver => return,
+        second_launch::Begun::Runs(channel) => channel,
+    };
+    estel_io::log::set_folder(log_folder(variable.as_deref()));
     for problem in &options.problems {
         eprintln!("estel: {problem}");
     }
@@ -1144,14 +911,15 @@ pub fn run() {
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
             prepare_app(cx);
+            let settings_folder = config.clone();
+            cx.set_global(launcher::Hands::system());
             match SystemClipboard::new() {
                 Ok(clipboard) => cx.set_global(ClipboardGlobal(Rc::new(clipboard))),
                 Err(error) => eprintln!("estel: {error}"),
             }
-            let variable = std::env::var_os("ESTEL_CONFIG_DIR");
             let documents = documents_folder(variable.as_deref());
-            let config = config_folder(variable)
-                .map(|folder| ConfigFile::read(folder.join(config::FILE_NAME)));
+            let config =
+                config.map(|folder| ConfigFile::read(folder.join(estel_io::config::FILE_NAME)));
             // Without a folder, or with one that does not open, the window
             // shows the launcher.
             let (session, notice) = match opening.finish() {
@@ -1159,57 +927,9 @@ pub fn run() {
                 Some(Err(notice)) => (WorkspaceSession::empty(), Some(notice)),
                 None => (WorkspaceSession::empty(), None),
             };
-            open_window_of(
-                cx,
-                options.theme,
-                options.paragraph_style,
-                session,
-                notice,
-                config,
-                documents,
-            )
-            .detach_and_log_err(cx);
+            let first =
+                windows::open_window_of(cx, options.switches(), session, notice, config, documents);
+            second_launch::listen(channel, settings_folder.as_deref(), first, cx)
+                .detach_and_log_err(cx);
         });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{config_folder, documents_folder, log_folder};
-
-    #[test]
-    fn a_named_settings_folder_is_used_in_every_build() {
-        assert_eq!(
-            config_folder(Some("elsewhere".into())),
-            Some(std::path::PathBuf::from("elsewhere"))
-        );
-        assert_eq!(
-            log_folder(Some(std::ffi::OsStr::new("elsewhere"))),
-            Some(std::path::Path::new("elsewhere").join("logs"))
-        );
-        // Settings kept elsewhere never lead to the real Documents folder.
-        assert_eq!(
-            documents_folder(Some(std::ffi::OsStr::new("elsewhere"))),
-            None
-        );
-    }
-
-    #[cfg(feature = "driver")]
-    #[test]
-    fn a_driver_build_without_the_variable_keeps_no_settings_and_knows_no_documents() {
-        assert_eq!(config_folder(None), None);
-        assert_eq!(config_folder(Some("".into())), None);
-        assert_eq!(documents_folder(None), None);
-        assert_eq!(log_folder(None), None);
-        assert_eq!(log_folder(Some(std::ffi::OsStr::new(""))), None);
-    }
-
-    #[cfg(not(feature = "driver"))]
-    #[test]
-    fn the_program_people_use_without_the_variable_keeps_settings_in_the_system_folder() {
-        let system = estel_io::config::system_folder();
-        assert_eq!(config_folder(None), system);
-        assert_eq!(config_folder(Some("".into())), system);
-        let logs = estel_io::config::system_log_folder();
-        assert_eq!(log_folder(None), logs);
-    }
 }

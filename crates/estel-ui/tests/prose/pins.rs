@@ -587,7 +587,7 @@ fn format_keys_do_nothing_in_an_open_marker() {
     key(&mut page, "ctrl-b");
     type_text(&mut page, "x");
     assert_eq!(blocks(&page, 0), ["p:a [TODO: xnote] b"]);
-    key(&mut page, "ctrl-s");
+    page.save();
     let saved = page.saved("a.md").expect("the file");
     assert_eq!(saved, "a [TODO: xnote] b\n");
 }
@@ -890,7 +890,7 @@ fn laid(
     editing: Option<usize>,
 ) -> estel_ui::prose::layout::BlockLayout {
     use estel_ui::prose::layout::{LayoutContext, layout_block_with};
-    use estel_ui::prose::typography::{ParagraphStyle, Typography};
+    use estel_ui::prose::typography::ParagraphStyle;
     use estel_ui::theme::{Theme, ThemeName};
     let blocks = super::common::blocks_of(markdown);
     let theme = Theme::new(ThemeName::SlateDark);
@@ -898,8 +898,7 @@ fn laid(
         &blocks[0],
         &LayoutContext {
             text: system,
-            typography: &Typography::STANDARD,
-            style: ParagraphStyle::WebSerialBlock,
+            look: &estel_ui::prose::look::ProseLook::standard(ParagraphStyle::WebSerialBlock),
             theme: &theme,
             column: 700.0,
             notes: estel_ui::prose::notes::Notes::OFF,
@@ -1021,7 +1020,7 @@ fn the_caret_resting_before_the_opening_bracket_closes_the_marker_and_normalises
     type_text(&mut page, "x");
     assert_eq!(blocks(&page, 0), ["p:x[TODO]"]);
     assert_eq!(pins_of(&page), [(1..7, true)]);
-    key(&mut page, "ctrl-s");
+    page.save();
     let saved = page.saved("a.md").expect("the file");
     assert_eq!(saved, "x[TODO]\n");
 
@@ -1035,7 +1034,7 @@ fn the_caret_resting_before_the_opening_bracket_closes_the_marker_and_normalises
     assert_eq!(head(&page), (0, 0, 3));
     key(&mut page, "backspace");
     assert_eq!(blocks(&page, 0), ["p:ab[TODO] c"]);
-    key(&mut page, "ctrl-s");
+    page.save();
     let saved = page.saved("a.md").expect("the file");
     assert_eq!(saved, "ab[TODO] c\n");
 }
@@ -1227,7 +1226,7 @@ fn a_marker_typed_with_a_format_armed_is_saved_whole_and_the_format_stays_armed(
             assert_eq!(editing(&page), Some(1..7), "open at the closing bracket");
             typed(&mut page, "c");
             assert_eq!(blocks(&page, 0), ["p:a[TODO]cb"]);
-            key(&mut page, "ctrl-s");
+            page.save();
             let saved = page.saved("a.md").expect("the file");
             assert_eq!(
                 saved,

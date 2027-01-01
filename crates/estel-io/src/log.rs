@@ -23,6 +23,11 @@ pub fn set_folder(folder: Option<PathBuf>) {
     let _ = FOLDER.set(folder);
 }
 
+/// The folder the program logs into, once it is set and when it has one.
+pub fn folder() -> Option<&'static Path> {
+    FOLDER.get()?.as_deref()
+}
+
 /// Writes `line` into the program's log, when it has one. A log that
 /// cannot be written is passed over.
 pub fn line(project: &Path, line: &str) {

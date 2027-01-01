@@ -1,6 +1,7 @@
 //! The one menu of the program: a floating list of rows, each with an
-//! optional 14 px icon, its label and an optional shortcut in mono on the
-//! right, with hairline separators between groups.
+//! optional icon (14 px unless the menu says otherwise), its label and an
+//! optional shortcut or typed hint in mono on the right, with hairline
+//! separators between groups.
 //!
 //! It opens at an anchor and stays inside the window: below and to the right
 //! of the anchor, flipped above or to the left when it does not fit there,
@@ -9,8 +10,9 @@
 //! out over 80 ms; opened by a key, or with reduced motion, it appears and
 //! goes at once. It takes the keyboard focus while open (arrows, Home, End,
 //! Enter, Space, `Esc`, a row's first letter) and closes on a press outside
-//! it, when it loses the focus and on `Esc`; the press that closes it is
-//! marked as handled, so nothing under it acts on it. Whoever opened it gives
+//! it, when it loses the focus and on `Esc`. While it is open the shared
+//! cover lies under it: a press outside, left or right, only closes it, and
+//! nothing under it takes the pointer or the wheel. Whoever opened it gives
 //! the focus back.
 
 use std::rc::Rc;
@@ -21,12 +23,15 @@ use gpui_kit::base::{A11yDisabledExt, Positioner};
 use gpui_kit::{
     Anchor, App, BoxShadow, Context, EventEmitter, FocusHandle, InteractiveElement, IntoElement,
     KeyBinding, KeyDownEvent, MouseButton, ParentElement, Render, Role, SharedString,
-    StatefulInteractiveElement, Styled, TestSupportExt, Window, deferred, div, point, prelude::*,
-    px, svg,
+    StatefulInteractiveElement, Styled, TestSupportExt, Window, anchored, deferred, div, point,
+    prelude::*, px, svg,
 };
 
 use estel_workspace::overlay::Layer;
 
+use crate::keymap::{Platform, Shortcut, shown};
+use crate::kit::keycap::menu_keys;
+use crate::kit::text::MENU_HEADING;
 use crate::prose::layout::MONO_FONT;
 use crate::prose::motion::ease_out;
 use crate::theme::{ActiveTheme, Theme, Token, TokenValue};
@@ -51,6 +56,8 @@ pub const SHORTCUT_GAP: f32 = 20.0;
 pub const SEPARATOR: f32 = 1.0;
 pub const SEPARATOR_MARGIN_Y: f32 = 4.0;
 pub const SEPARATOR_MARGIN_X: f32 = 6.0;
+/// A heading: 6 px above its words, 4 px below, 8 px at the sides.
+pub const HEADING_PADDING: (f32, f32, f32) = (6.0, 4.0, 8.0);
 /// How far a menu keeps from the window's edges.
 pub const WINDOW_MARGIN: f32 = 8.0;
 /// How far a menu opened by the pointer drifts into place.
@@ -62,23 +69,43 @@ pub const FADE_OUT: Duration = Duration::from_millis(80);
 /// What a chosen row does.
 pub type MenuAction = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// One row: icon, label, shortcut and what it does.
+/// A row that acts on `view` once its menu has closed: while the row is
+/// chosen the window is still busy with the close.
+pub fn after_close<V: 'static>(
+    view: gpui_kit::WeakEntity<V>,
+    act: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+) -> MenuAction {
+    let act = Rc::new(act);
+    Rc::new(move |window, cx| {
+        let (view, act) = (view.clone(), act.clone());
+        window.defer(cx, move |window, cx| {
+            let _ = view.update(cx, |view, cx| act(view, window, cx));
+        });
+    })
+}
+
+/// One row: icon, label, shortcut or hint, and what it does.
 #[derive(Clone)]
 pub struct MenuItem {
     /// The Phosphor name of its icon, if it has one.
     pub icon: Option<&'static str>,
     pub label: SharedString,
-    pub shortcut: Option<SharedString>,
+    pub shortcut: Option<Shortcut>,
+    /// Plain text in mono on the right, where a row shows what to type
+    /// instead of a key.
+    pub hint: Option<SharedString>,
     pub action: MenuAction,
     /// Shown in the muted ink; choosing it does nothing.
     pub muted: bool,
 }
 
-/// A row, or a hairline between groups of rows.
+/// A row, a hairline between groups of rows, or the heading of a group,
+/// which the keys and the pointer pass over as they pass the hairline.
 #[derive(Clone)]
 pub enum MenuEntry {
     Item(MenuItem),
     Separator,
+    Heading(SharedString),
 }
 
 /// What the menu tells whoever opened it.
@@ -114,7 +141,9 @@ pub struct Placed {
 /// Puts a menu of `size` next to `anchor`: under it and from its left edge
 /// when that fits, else above it, else on the side with more room; from
 /// its left edge when that fits, else ending at its right edge; then kept
-/// [`WINDOW_MARGIN`] inside the window.
+/// [`WINDOW_MARGIN`] inside the window, or as near the edge as the anchor
+/// is when that is nearer. A menu hung off a button never covers it, even
+/// where the window is too short for it on either side.
 pub fn place_menu(anchor: Area, size: (f32, f32), window: (f32, f32)) -> Placed {
     let (width, height) = size;
     let (right_limit, bottom_limit) = (window.0 - WINDOW_MARGIN, window.1 - WINDOW_MARGIN);
@@ -134,10 +163,36 @@ pub fn place_menu(anchor: Area, size: (f32, f32), window: (f32, f32)) -> Placed 
     } else {
         anchor.x
     };
-    let clamp = |value: f32, size: f32, limit: f32| value.min(limit - size).max(WINDOW_MARGIN);
+    // Hung off a button, a menu is never pushed further from the window's
+    // edge than its button is; at the pointer it keeps the margin.
+    let hung = anchor.width > 0.0 || anchor.height > 0.0;
+    let margin = |room: f32| match hung {
+        true => WINDOW_MARGIN.min(room.max(0.0)),
+        false => WINDOW_MARGIN,
+    };
+    let clamp = |value: f32, size: f32, near: f32, far: f32, whole: f32| {
+        value.min(whole - margin(far) - size).max(margin(near))
+    };
+    let inside_y = clamp(
+        y,
+        height,
+        anchor.y,
+        window.1 - anchor.y - anchor.height,
+        window.1,
+    );
     Placed {
-        x: clamp(x, width, right_limit),
-        y: clamp(y, height, bottom_limit),
+        x: clamp(
+            x,
+            width,
+            anchor.x,
+            window.0 - anchor.x - anchor.width,
+            window.0,
+        ),
+        y: match (hung, above) {
+            (false, _) => inside_y,
+            (true, true) => inside_y.min(anchor.y - height),
+            (true, false) => inside_y.max(anchor.y + anchor.height),
+        },
         above,
         left,
     }
@@ -203,13 +258,10 @@ pub fn menu_pose(
 }
 
 /// The tokens of a row: its background (none unless it is highlighted, by
-/// the pointer or a key) and its shortcut's ink.
+/// the pointer or a key) and the ink of its keys and hint, muted in every
+/// state.
 pub fn row_tokens(highlighted: bool) -> (Option<Token>, Token) {
-    if highlighted {
-        (Some(Token::BgActive), Token::TextSecondary)
-    } else {
-        (None, Token::TextMuted)
-    }
+    (highlighted.then_some(Token::BgActive), Token::TextMuted)
 }
 
 /// The height of a menu with these entries.
@@ -219,6 +271,9 @@ pub fn menu_height(entries: &[MenuEntry]) -> f32 {
         .map(|entry| match entry {
             MenuEntry::Item(_) => ROW_HEIGHT,
             MenuEntry::Separator => SEPARATOR + 2.0 * SEPARATOR_MARGIN_Y,
+            MenuEntry::Heading(_) => {
+                HEADING_PADDING.0 + MENU_HEADING.line_height + HEADING_PADDING.1
+            }
         })
         .sum();
     rows + 2.0 * (PADDING + BORDER)
@@ -261,7 +316,7 @@ pub fn row_by_letter(entries: &[MenuEntry], from: Option<usize>, letter: char) -
         .map(|offset| (start + offset) % count)
         .find(|&index| match &entries[index] {
             MenuEntry::Item(item) => !item.muted && item.label.to_lowercase().starts_with(&wanted),
-            MenuEntry::Separator => false,
+            MenuEntry::Separator | MenuEntry::Heading(_) => false,
         })
 }
 
@@ -306,11 +361,13 @@ pub fn overlay_shadow(theme: &Theme) -> Vec<BoxShadow> {
     }
 }
 
-/// What a menu is: its spoken name, its rows and its width.
+/// What a menu is: its spoken name, its rows, its width and the size of
+/// its rows' icons.
 pub struct MenuSpec {
     pub name: SharedString,
     pub entries: Vec<MenuEntry>,
     pub width: f32,
+    pub icon: f32,
 }
 
 /// An open menu.
@@ -319,6 +376,7 @@ pub struct MenuView {
     name: SharedString,
     entries: Vec<MenuEntry>,
     width: f32,
+    icon: f32,
     placed: Placed,
     animated: bool,
     opened: Instant,
@@ -347,6 +405,7 @@ impl MenuView {
             name,
             entries,
             width,
+            icon,
         } = menu;
         let viewport = window.viewport_size();
         let placed = place_menu(
@@ -359,6 +418,7 @@ impl MenuView {
             name,
             entries,
             width,
+            icon,
             placed,
             animated: !by_key && !reduced,
             opened: Instant::now(),
@@ -474,7 +534,7 @@ impl MenuView {
             .children(item.icon.map(|name| {
                 svg()
                     .path(icons::path(name, Weight::Regular))
-                    .size(px(ICON))
+                    .size(px(self.icon))
                     .flex_none()
                     .text_color(colour(if item.muted {
                         Token::TextMuted
@@ -482,16 +542,21 @@ impl MenuView {
                         Token::TextSecondary
                     }))
             }))
-            .child(item.label.clone())
-            .children(item.shortcut.clone().map(|keys| {
-                div()
-                    .ml_auto()
-                    .pl(px(SHORTCUT_GAP))
-                    .font_family(MONO_FONT)
-                    .text_size(px(SHORTCUT_SIZE))
-                    .text_color(colour(shortcut_token))
-                    .child(keys)
+            // A label too long for the menu ends in an ellipsis.
+            .child(div().min_w_0().truncate().child(item.label.clone()))
+            .children(item.shortcut.map(|shortcut| {
+                trailing().child(menu_keys(
+                    &format!("menu-keys-{index}"),
+                    &shown(shortcut, Platform::of(cx)),
+                    shortcut_token,
+                    theme,
+                ))
             }))
+            .children(
+                item.hint
+                    .clone()
+                    .map(|hint| trailing().text_color(colour(shortcut_token)).child(hint)),
+            )
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 let muted =
                     matches!(this.entries.get(index), Some(MenuEntry::Item(item)) if item.muted);
@@ -508,6 +573,15 @@ impl MenuView {
             .test_support()
             .into_any_element()
     }
+}
+
+/// The mono text at a row's right end: a shortcut's caps or a typed hint.
+fn trailing() -> gpui_kit::Div {
+    div()
+        .ml_auto()
+        .pl(px(SHORTCUT_GAP))
+        .font_family(MONO_FONT)
+        .text_size(px(SHORTCUT_SIZE))
 }
 
 impl Render for MenuView {
@@ -538,6 +612,18 @@ impl Render for MenuView {
                     .flex_none()
                     .bg(colour(Token::BorderSubtle))
                     .into_any_element(),
+                MenuEntry::Heading(words) => MENU_HEADING
+                    .apply(div(), &theme)
+                    .id(("menu-heading", index))
+                    .role(Role::Heading)
+                    .aria_label(words.clone())
+                    .pt(px(HEADING_PADDING.0))
+                    .pb(px(HEADING_PADDING.1))
+                    .px(px(HEADING_PADDING.2))
+                    .flex_none()
+                    .child(MENU_HEADING.text(words))
+                    .test_support()
+                    .into_any_element(),
             })
             .collect();
         let closing = self.closing.is_some();
@@ -562,18 +648,7 @@ impl Render for MenuView {
             .test_support()
             .track_focus(&self.focus)
             .when(!closing, |menu| {
-                menu.on_mouse_down_out(cx.listener(
-                    |this, event: &gpui_kit::MouseDownEvent, window, cx| {
-                        // The press that closes the menu is the menu's, except
-                        // a right press, which may open another menu where it
-                        // lands.
-                        if event.button != MouseButton::Right {
-                            window.prevent_default();
-                        }
-                        this.close(None, cx);
-                    },
-                ))
-                .on_action(cx.listener(|this, _: &MenuNext, _, cx| {
+                menu.on_action(cx.listener(|this, _: &MenuNext, _, cx| {
                     let next = step(&this.entries, this.highlighted, false);
                     this.highlight(next, cx);
                 }))
@@ -616,14 +691,37 @@ impl Render for MenuView {
                 }))
             });
         let origin = point(px(self.placed.x + pose.dx), px(self.placed.y + pose.dy));
-        let positioner = Positioner::corner(Anchor::TopLeft, origin).margin(px(WINDOW_MARGIN));
+        // The placement already keeps the menu inside the window, nearer
+        // the edge than the margin only where its button is.
+        let viewport = window.viewport_size();
+        let room = [
+            self.placed.x,
+            self.placed.y,
+            f32::from(viewport.width) - self.placed.x - self.width,
+            f32::from(viewport.height) - self.placed.y - menu_height(&self.entries),
+        ];
+        let margin = room.into_iter().fold(WINDOW_MARGIN, f32::min).max(0.0);
+        let positioner = Positioner::corner(Anchor::TopLeft, origin).margin(px(margin));
         // A menu that is going takes no press any more.
         let positioner = if closing {
             positioner
         } else {
             positioner.occlude()
         };
-        deferred(positioner.child(surface))
+        let menu = positioner.child(surface);
+        // While the menu is open the cover under it takes every press, the
+        // pointer and the wheel: a press outside only closes the menu.
+        let layer = if closing {
+            menu.into_any_element()
+        } else {
+            let this = cx.entity().downgrade();
+            crate::kit::cover::outside("menu-cover", window.viewport_size(), move |_, cx| {
+                let _ = this.update(cx, |menu, cx| menu.close(None, cx));
+            })
+            .child(menu)
+            .into_any_element()
+        };
+        deferred(anchored().position(point(px(0.0), px(0.0))).child(layer))
             .with_priority(Layer::Transient.priority())
             .into_any_element()
     }
@@ -689,6 +787,37 @@ mod tests {
         assert_eq!((placed.x, placed.y), (WINDOW_MARGIN, WINDOW_MARGIN));
     }
 
+    /// A menu hung off a button is never pushed further from the window's
+    /// edge than its button is; at the pointer it keeps the margin.
+    #[test]
+    fn a_menu_hung_off_a_button_stays_as_near_the_edge_as_its_button() {
+        let button = |x: f32, width: f32| Area {
+            x,
+            y: 6.0,
+            width,
+            height: 30.0,
+        };
+        let cases = [
+            // (anchor, the menu's left edge)
+            (button(4.0, 70.0), 4.0),
+            (button(0.0, 70.0), 0.0),
+            (button(20.0, 70.0), 20.0),
+            // At the right edge it ends where its button ends.
+            (button(1366.0, 70.0), 1164.0),
+            (button(1370.0, 70.0), 1168.0),
+            (button(1300.0, 70.0), 1098.0),
+            (point_at(2.0, 2.0), WINDOW_MARGIN),
+            (point_at(1439.0, 2.0), 1440.0 - WINDOW_MARGIN - 272.0),
+        ];
+        let wrong: Vec<String> = cases
+            .iter()
+            .map(|(anchor, x)| (anchor, x, place_menu(*anchor, (272.0, 158.0), WINDOW).x))
+            .filter(|(_, x, got)| (*got - **x).abs() > 0.001)
+            .map(|(anchor, x, got)| format!("{anchor:?}: at {got}, not {x}"))
+            .collect();
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
     fn placed(above: bool, left: bool) -> Placed {
         Placed {
             x: 0.0,
@@ -751,6 +880,7 @@ mod tests {
                 icon: None,
                 label: label.into(),
                 shortcut: None,
+                hint: None,
                 action: Rc::new(|_, _| {}),
                 muted: false,
             })
@@ -788,27 +918,22 @@ mod tests {
     }
 
     #[test]
-    fn a_highlighted_row_is_bg_active_with_its_shortcut_in_the_secondary_ink() {
+    fn a_row_s_hint_and_keys_are_the_muted_ink_at_rest_and_highlighted_in_every_theme() {
         use crate::theme::ThemeName;
-        assert_eq!(
-            row_tokens(true),
-            (Some(Token::BgActive), Token::TextSecondary)
-        );
-        assert_eq!(row_tokens(false), (None, Token::TextMuted));
-        for name in [
-            ThemeName::SlateDark,
-            ThemeName::WarmLight,
-            ThemeName::SepiaDark,
-        ] {
+        let muted = [
+            (ThemeName::SlateDark, (0x8A, 0x94, 0xA5)),
+            (ThemeName::WarmLight, (0x67, 0x60, 0x57)),
+            (ThemeName::SepiaDark, (0xA1, 0x94, 0x85)),
+        ];
+        for (name, rgb) in muted {
             let theme = Theme::new(name);
-            // The row stands out from the menu, and its shortcut from the muted
-            // shortcuts of the others.
-            assert_ne!(theme.color(Token::BgActive), theme.color(Token::BgOverlay));
-            assert_ne!(
-                theme.color(Token::TextSecondary),
-                theme.color(Token::TextMuted)
-            );
+            for lit in [false, true] {
+                let ink = theme.color(row_tokens(lit).1);
+                assert_eq!((ink.red, ink.green, ink.blue), rgb, "{name:?}, lit {lit}");
+            }
         }
+        assert_eq!(row_tokens(true).0, Some(Token::BgActive));
+        assert_eq!(row_tokens(false).0, None);
     }
 
     #[test]

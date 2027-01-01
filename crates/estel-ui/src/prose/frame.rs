@@ -21,6 +21,9 @@ use super::scene_break;
 use super::typography::Typography;
 use crate::theme::{Token, brightened, tinted};
 
+/// The corner radius of the tint behind a match of Find.
+const FOUND_RADIUS: f32 = 2.0;
+
 /// One row of the last frame, in pane coordinates: logical pixels from the
 /// pane's top-left corner.
 #[derive(Debug, Clone, PartialEq)]
@@ -85,8 +88,9 @@ pub enum PaintItem {
         bottom: f32,
         color: Hsla,
     },
-    /// The tint behind the source of a marker that is being edited: a box a
-    /// little larger than its text, with rounded corners.
+    /// A box with rounded corners behind text: the source of a marker being
+    /// edited, a little larger than its text, or a match of Find, with a
+    /// ring for the current one.
     Tint {
         left: f32,
         top: f32,
@@ -94,6 +98,7 @@ pub enum PaintItem {
         bottom: f32,
         radius: f32,
         color: Hsla,
+        ring: Option<Hsla>,
     },
     /// A line of an opening, each glyph moved right by `tracking` per glyph
     /// before it.
@@ -332,6 +337,9 @@ struct Marks {
     composing: Option<(usize, usize, Range<usize>)>,
     /// The pin the pointer is over.
     hovered: Option<Hovered>,
+    /// The matches of Find: scene place, block, bytes, and whether it is
+    /// the current one.
+    found: Vec<(usize, usize, Range<usize>, bool)>,
 }
 
 /// Collects the scenes of a frame.
@@ -367,14 +375,68 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
     pub fn mark(&mut self, selection: Option<Selection<Pos>>, caret: Option<Pos>) {
         let composing = self.marks.composing.take();
         let hovered = self.marks.hovered;
+        let found = std::mem::take(&mut self.marks.found);
         self.marks = Marks {
             composing,
             hovered,
+            found,
             selection: selection
                 .filter(|selection| !selection.is_empty())
                 .map(|selection| (selection.start_by(Pos::order), selection.end_by(Pos::order))),
             caret,
         };
+    }
+
+    /// Draws the matches of Find behind their text.
+    pub fn mark_found(&mut self, found: Vec<(usize, usize, Range<usize>, bool)>) {
+        self.marks.found = found;
+    }
+
+    /// The tints of the matches of Find on a row: the current one with a
+    /// ring, and its fill left to the selection when it is selected.
+    fn found_row(&mut self, slot: usize, block: usize, row: &VisualRow, top: f32, bottom: f32) {
+        let theme = self.ctx.theme;
+        let selected = self.selected_in(slot, block);
+        let mut tints = Vec::new();
+        for (_, _, range, current) in self
+            .marks
+            .found
+            .iter()
+            .filter(|(at_slot, at_block, ..)| (*at_slot, *at_block) == (slot, block))
+        {
+            let (from, to) = (
+                range.start.max(row.range.start),
+                range.end.min(row.range.end),
+            );
+            if from >= to {
+                continue;
+            }
+            let is_selection = selected.as_ref() == Some(range);
+            let (color, ring) = match (current, is_selection) {
+                // The selection's own fill is under it already.
+                (true, true) => (
+                    tinted(token_colour(theme, Token::SelectionBg), 0.0),
+                    Some(Token::AccentPrimary),
+                ),
+                (true, false) => (
+                    token_colour(theme, Token::SelectionBg),
+                    Some(Token::AccentPrimary),
+                ),
+                (false, _) => (token_colour(theme, Token::AccentSubtle), None),
+            };
+            for (left, right) in RowPoints::new(row).spans(from, to, self.ctx.column) {
+                tints.push(PaintItem::Tint {
+                    left: self.column_left + left,
+                    top,
+                    right: self.column_left + right,
+                    bottom,
+                    radius: FOUND_RADIUS,
+                    color,
+                    ring: ring.map(|token| token_colour(theme, token)),
+                });
+            }
+        }
+        self.frame.items.extend(tints);
     }
 
     /// Draws the pin the pointer is over brighter.
@@ -399,7 +461,7 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
         if from >= to {
             return;
         }
-        let t = self.ctx.typography;
+        let t = &self.ctx.look.typography;
         let (ascent, descent) = row.pieces.first().map_or((0.0, 0.0), |piece| {
             (f32::from(piece.line.ascent), f32::from(piece.line.descent))
         });
@@ -488,7 +550,7 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
     /// a line that has no height of its own gets it centred in the box.
     fn caret_bar(&mut self, row: &VisualRow, byte: usize, y: f32, scene_break: bool) {
         let (x, top, width, height) = caret_rect(
-            self.ctx.typography,
+            &self.ctx.look.typography,
             row,
             byte,
             y,
@@ -559,7 +621,7 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
     /// Adds the visible rows of the scene at place `slot`, whose top is `top`
     /// pixels below the top of the pane.
     pub fn add_scene(&mut self, slot: usize, top: f32, scene: &SceneLayout) {
-        let t = self.ctx.typography;
+        let t = &self.ctx.look.typography;
         let left = self.column_left;
         if let Some(openings) = &scene.openings
             && self.shows(top, openings.height)
@@ -662,6 +724,10 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
                         block.kind == RowKind::SceneBreak,
                     );
                 }
+                if !self.marks.found.is_empty() {
+                    let top = block_top + row.y;
+                    self.found_row(slot, index, row, top, top + row.height);
+                }
                 for pin in row.pins.iter().filter(|pin| !pin.collapsed) {
                     // The source of the marker being edited, on a tint of its
                     // own colour.
@@ -712,6 +778,7 @@ impl<'a, 'b> FrameBuilder<'a, 'b> {
                                 bottom: baseline + descent + pins::TINT_PAD_Y,
                                 radius: pins::TINT_RADIUS,
                                 color: tint,
+                                ring: None,
                             });
                         }
                     }

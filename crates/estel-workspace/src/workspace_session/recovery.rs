@@ -8,6 +8,10 @@
 //! Saves go to the same writer with the document's revision. A scene counts
 //! as saved, and its live entry is cleared, only when the reply comes for
 //! the revision it still has.
+//!
+//! Crash recovery is off while the journal cannot be written or is too far
+//! behind the text (see `crate::lag`). While it is off and text is unsaved,
+//! the session keeps sending that text to the writer.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -21,15 +25,26 @@ use estel_io::gate::WriteGate;
 use estel_io::journal::{self, Entry, Offered, Quarantined, SceneOnDisk, body_of};
 use estel_io::manifest::Node;
 use estel_io::project::OpenedProject;
-use gpui_kit::{AppContext, Context, Task};
+use gpui_kit::{Context, Task};
+use std::collections::BTreeMap;
 
 use super::{Stamp, WorkspaceSession};
 use crate::document_store::{DocId, StoreError, text_of};
 use crate::history::{DocSelection, Intent};
+use crate::lag::{Lag, recovery_off};
+use crate::reply::Taken;
 use crate::writer::{SaveReply, Snapshot, Writer};
 
 /// The longest a changed scene waits before its text is in the journal.
 pub const MIRROR_EVERY: Duration = Duration::from_millis(250);
+/// How often a save on its way is looked at for its answer.
+pub const SAVE_LOOK_EVERY: Duration = Duration::from_millis(20);
+/// How often the session looks again at a journal that is behind or cannot
+/// be written, and tries again.
+pub const JOURNAL_CHECK_EVERY: Duration = Duration::from_millis(500);
+
+mod retry;
+pub use retry::RETRY_EVERY;
 
 /// Why Restore or Discard did nothing.
 #[derive(Debug, thiserror::Error)]
@@ -49,6 +64,9 @@ pub struct SaveState {
     pub saving_since: Option<Instant>,
     /// The scenes whose last save failed and that have not saved since.
     pub failed: Vec<DocId>,
+    /// How many times a scene's saves began to fail: a new count is a new
+    /// failure to tell, however often a failing scene is tried again.
+    pub failures: u64,
 }
 
 /// The journal's part of a session.
@@ -60,12 +78,22 @@ pub(super) struct Journal {
     marked: BTreeSet<DocId>,
     timer: Option<Task<()>>,
     failed: BTreeSet<DocId>,
+    /// See [`SaveState::failures`].
+    failures: u64,
+    /// Failed saves are being tried again on a timer.
+    retrying: bool,
     in_flight: usize,
     saving_since: Option<Instant>,
     /// How many saves were sent to the writer in this session.
     attempts: u64,
     /// The newest save sent of each scene: only its answer counts.
     newest: HashMap<DocId, Attempt>,
+    /// The changes of each scene the journal may not hold yet.
+    lag: BTreeMap<DocId, Lag>,
+    /// Looks at the journal again while it is behind or cannot be written.
+    check: Option<Task<()>>,
+    /// Whether crash recovery was off when last looked at.
+    off: bool,
 }
 
 /// One save sent to the writer.
@@ -87,13 +115,15 @@ impl std::fmt::Debug for Journal {
 }
 
 impl Journal {
+    fn mark_failed(&mut self, doc: DocId) {
+        if self.failed.insert(doc) {
+            self.failures += 1;
+        }
+    }
+
     /// Looks at what a stopped program left, then starts the writer. The
     /// project's lock is held.
-    pub(super) fn open(
-        project: &OpenedProject,
-        gate: &WriteGate,
-        slow_saves: Option<Duration>,
-    ) -> Self {
+    pub(super) fn open(project: &OpenedProject, gate: &WriteGate) -> Self {
         let root = project.root.clone();
         let scenes: Vec<SceneOnDisk> = project
             .manifest
@@ -115,7 +145,7 @@ impl Journal {
             estel_io::log::line(&root, &damaged_line(&root, damaged));
         }
         Self {
-            writer: Some(Writer::start(&root, gate.clone(), slow_saves)),
+            writer: Some(Writer::start(&root, gate.clone())),
             offered: promotion.offered,
             damaged: promotion.damaged,
             ..Self::default()
@@ -130,6 +160,7 @@ impl Journal {
 
     pub(super) fn finish(&mut self) {
         self.timer = None;
+        self.check = None;
         if let Some(writer) = self.writer.take() {
             writer.finish();
         }
@@ -137,6 +168,7 @@ impl Journal {
 
     pub(super) fn drop_now(&mut self) {
         self.timer = None;
+        self.check = None;
         if let Some(writer) = self.writer.take() {
             writer.drop_now();
         }
@@ -144,11 +176,14 @@ impl Journal {
 }
 
 impl WorkspaceSession {
-    /// The scene of `doc` changed: its text goes to the journal soon.
-    pub(super) fn mark_for_mirror(&mut self, doc: DocId, cx: &mut Context<Self>) {
+    /// The scene of `doc` changed at `now`: its text goes to the journal
+    /// soon.
+    pub(super) fn mark_for_mirror(&mut self, doc: DocId, now: Instant, cx: &mut Context<Self>) {
         if self.journal.writer.is_none() {
             return;
         }
+        self.journal.lag.entry(doc).or_default().changed(now);
+        self.watch_journal(cx);
         self.journal.marked.insert(doc);
         if self.journal.timer.is_none() {
             self.journal.timer = Some(cx.spawn(async move |this, cx| {
@@ -184,6 +219,180 @@ impl WorkspaceSession {
         }
     }
 
+    /// Holds every scene save back while `held`, as a write that hangs
+    /// would. For tests.
+    #[cfg(feature = "driver")]
+    #[doc(hidden)]
+    pub fn hold_saves(&self, held: bool) {
+        if let Some(writer) = &self.journal.writer {
+            writer.hold_saves(held);
+        }
+    }
+
+    /// Whether the session will look at its journal again. For tests.
+    #[cfg(feature = "driver")]
+    #[doc(hidden)]
+    pub fn journal_watched(&self) -> bool {
+        self.journal.check.is_some()
+    }
+
+    /// Holds every journal write back while `held`, as a write that hangs
+    /// would. For tests.
+    #[cfg(feature = "driver")]
+    #[doc(hidden)]
+    pub fn hold_journal(&self, held: bool) {
+        if let Some(writer) = &self.journal.writer {
+            writer.hold_journal(held);
+        }
+    }
+
+    /// Makes every scene save wait `delay` first: a stand-in for a slow
+    /// disk. For tests and the driver.
+    #[cfg(feature = "driver")]
+    #[doc(hidden)]
+    pub fn slow_saves(&self, delay: Option<Duration>) {
+        if let Some(writer) = &self.journal.writer {
+            writer.slow_saves(delay);
+        }
+    }
+
+    /// Whether crash recovery is off at `now`: the journal of this project
+    /// has stopped, the newest journal write of a scene with unsaved text
+    /// failed, or the journal holds the unsaved text of a scene only as it
+    /// was more than five seconds before. A scene saved since its failed
+    /// write counts no more. Never for a session without a project.
+    pub fn recovery_off(&self, now: Instant) -> bool {
+        let Some(writer) = &self.journal.writer else {
+            return false;
+        };
+        writer.with_report(|report| {
+            let failing_unsaved = self.store.ids().iter().any(|doc| {
+                self.store.get(*doc).is_some_and(|open| {
+                    open.is_dirty()
+                        && open
+                            .scene_id
+                            .as_ref()
+                            .is_some_and(|scene| report.failing.contains(scene))
+                })
+            });
+            let cannot_write = report.ended || failing_unsaved;
+            let oldest = self
+                .journal
+                .lag
+                .iter()
+                .filter(|(doc, _)| self.is_dirty(**doc))
+                .filter_map(|(doc, lag)| {
+                    let written = self
+                        .store
+                        .get(*doc)
+                        .and_then(|open| open.scene_id.as_ref())
+                        .and_then(|scene| report.written.get(scene).copied())
+                        .unwrap_or(0);
+                    lag.oldest(written)
+                })
+                .min();
+            recovery_off(cannot_write, oldest, now)
+        })
+    }
+
+    /// Whether the journal holds the current text of every scene that is
+    /// not saved.
+    pub fn journal_holds_unsaved(&self) -> bool {
+        let Some(writer) = &self.journal.writer else {
+            return false;
+        };
+        writer.with_report(|report| {
+            !report.ended
+                && self.store.ids().iter().all(|doc| {
+                    self.store.get(*doc).is_none_or(|open| {
+                        !open.is_dirty()
+                            || open.scene_id.as_ref().is_some_and(|scene| {
+                                report
+                                    .written
+                                    .get(scene)
+                                    .is_some_and(|written| *written >= open.version)
+                            })
+                    })
+                })
+        })
+    }
+
+    /// Starts looking at the journal again and again, unless it is looked
+    /// at already: until nothing waits to be known written, and nothing
+    /// unsaved waits for a journal that cannot be written. Never once the
+    /// journal has stopped: nothing could change then.
+    fn watch_journal(&mut self, cx: &mut Context<Self>) {
+        let Some(writer) = &self.journal.writer else {
+            return;
+        };
+        if self.journal.check.is_some() || writer.with_report(|report| report.ended) {
+            return;
+        }
+        self.journal.check = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(JOURNAL_CHECK_EVERY).await;
+                let again = this
+                    .update(cx, |session, cx| session.check_journal(Instant::now(), cx))
+                    .unwrap_or(false);
+                if !again {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// Looks at the journal at `now`: forgets what it holds, tells the
+    /// window when crash recovery went off or on, and while it is off sends
+    /// the unsaved text again. Returns whether to look again.
+    fn check_journal(&mut self, now: Instant, cx: &mut Context<Self>) -> bool {
+        let Some(writer) = &self.journal.writer else {
+            self.journal.check = None;
+            return false;
+        };
+        let (written, ended): (HashMap<DocId, u64>, bool) = writer.with_report(|report| {
+            let written = self
+                .journal
+                .lag
+                .keys()
+                .filter_map(|doc| {
+                    let scene = self.store.get(*doc)?.scene_id.as_ref()?;
+                    Some((*doc, *report.written.get(scene)?))
+                })
+                .collect();
+            (written, report.ended)
+        });
+        let store = &self.store;
+        self.journal.lag.retain(|doc, lag| {
+            if let Some(revision) = written.get(doc) {
+                lag.written(*revision);
+            }
+            store.get(*doc).is_some_and(|open| open.is_dirty()) && !lag.is_empty()
+        });
+        let off = self.recovery_off(now);
+        if off != self.journal.off {
+            self.journal.off = off;
+            cx.notify();
+        }
+        let unsaved = self.any_dirty();
+        if off && !ended && unsaved {
+            // The journal is tried again with the text as it is now.
+            self.journal.marked.clear();
+            for doc in self.store.ids().to_vec() {
+                let behind = self.store.get(doc).is_some_and(|open| {
+                    open.is_dirty() && written.get(&doc).is_none_or(|w| *w < open.version)
+                });
+                if behind {
+                    self.mirror_now(doc);
+                }
+            }
+        }
+        let again = !ended && (!self.journal.lag.is_empty() || (off && unsaved));
+        if !again {
+            self.journal.check = None;
+        }
+        again
+    }
+
     /// Whether a mirror is waiting to go out.
     pub fn mirror_waiting(&self) -> bool {
         self.journal.timer.is_some()
@@ -209,9 +418,13 @@ impl WorkspaceSession {
 
     /// Sends a copy of the scene of `doc` to the writer, when it has
     /// unsaved text and a place in the reading order.
-    fn mirror_now(&self, doc: DocId) {
+    fn mirror_now(&mut self, doc: DocId) {
         if let (Some(writer), Some(snapshot)) = (&self.journal.writer, self.snapshot(doc)) {
+            let revision = snapshot.revision;
             writer.mirror(snapshot);
+            if let Some(lag) = self.journal.lag.get_mut(&doc) {
+                lag.sent(revision);
+            }
         }
     }
 
@@ -270,13 +483,13 @@ impl WorkspaceSession {
                     answers.push((doc, attempt, saved.path, answer));
                 }
                 Err(error) => {
-                    self.journal.failed.insert(doc);
+                    self.journal.mark_failed(doc);
                     failed.push((doc, error));
                 }
             }
         }
         for (doc, attempt, path, answer) in answers {
-            let reply = answer.recv().unwrap_or_else(|_| lost(doc, attempt, path));
+            let reply = answer.recv().unwrap_or_else(|| lost(doc, attempt, path));
             if let Some(error) = self.take_reply(reply) {
                 failed.push(error);
             }
@@ -320,6 +533,9 @@ impl WorkspaceSession {
                 self.journal.failed.remove(&doc);
                 self.store.mark_saved(doc, revision, text_hash);
                 let open = self.store.get(doc)?;
+                if !open.is_dirty() {
+                    self.journal.lag.remove(&doc);
+                }
                 if open.version == revision
                     && let (Some(writer), Some(scene)) = (&self.journal.writer, &open.scene_id)
                 {
@@ -328,7 +544,7 @@ impl WorkspaceSession {
                 None
             }
             Err(error) => {
-                self.journal.failed.insert(doc);
+                self.journal.mark_failed(doc);
                 Some((doc, error.into()))
             }
         }
@@ -345,6 +561,11 @@ impl WorkspaceSession {
             .copied()
             .filter(|doc| self.is_dirty(*doc))
             .collect();
+        self.save_in_background(dirty, cx);
+    }
+
+    /// [`Self::save_dirty_in_background`] for the changed scenes of `docs`.
+    pub(super) fn save_in_background(&mut self, dirty: Vec<DocId>, cx: &mut Context<Self>) {
         if self.journal.writer.is_none() {
             for (_, error) in self.save_now(&dirty) {
                 eprintln!("estel: {error}");
@@ -353,9 +574,7 @@ impl WorkspaceSession {
         }
         for doc in dirty {
             // A save of this very text is still on its way.
-            let version = self.store.get(doc).map(|open| open.version);
-            let newest = self.journal.newest.get(&doc);
-            if newest.is_some_and(|a| a.running && Some(a.revision) == version) {
+            if self.on_its_way(doc) {
                 continue;
             }
             let prepared = self.store.prepare_save(doc);
@@ -374,8 +593,13 @@ impl WorkspaceSession {
                     )
                 }
                 Err(error) => {
-                    eprintln!("estel: {error}");
-                    self.journal.failed.insert(doc);
+                    // One line for a failure, not one for each try.
+                    let told = self.journal.failures;
+                    self.journal.mark_failed(doc);
+                    if self.journal.failures != told {
+                        eprintln!("estel: {error}");
+                    }
+                    self.keep_trying(cx);
                     cx.notify();
                     continue;
                 }
@@ -383,18 +607,27 @@ impl WorkspaceSession {
             self.journal.in_flight += 1;
             self.journal.saving_since.get_or_insert_with(Instant::now);
             cx.spawn(async move |this, cx| {
-                let reply = cx
-                    .background_spawn(async move {
-                        answer.recv().unwrap_or_else(|_| lost(doc, attempt, path))
-                    })
-                    .await;
+                // Looks for the answer now and then: no thread is held while
+                // a write hangs.
+                let reply = loop {
+                    match answer.take() {
+                        Taken::Came(reply) => break reply,
+                        Taken::Lost => break lost(doc, attempt, path),
+                        Taken::Waiting => cx.background_executor().timer(SAVE_LOOK_EVERY).await,
+                    }
+                };
                 let _ = this.update(cx, |session, cx| {
                     session.journal.in_flight = session.journal.in_flight.saturating_sub(1);
                     if session.journal.in_flight == 0 {
                         session.journal.saving_since = None;
                     }
+                    let told = session.journal.failures;
                     if let Some((_, error)) = session.take_reply(reply) {
-                        eprintln!("estel: {error}");
+                        // One line for a failure, not one for each try.
+                        if session.journal.failures != told {
+                            eprintln!("estel: {error}");
+                        }
+                        session.keep_trying(cx);
                     }
                     cx.notify();
                 });
@@ -408,6 +641,7 @@ impl WorkspaceSession {
         SaveState {
             saving_since: self.journal.saving_since,
             failed: self.journal.failed.iter().copied().collect(),
+            failures: self.journal.failures,
         }
     }
 
@@ -631,6 +865,7 @@ fn holder_of(nodes: &[Node], folder: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::AppContext;
 
     fn reply(doc: DocId, revision: u64, attempt: u64, worked: bool) -> SaveReply {
         let path = PathBuf::from("a.md");
@@ -692,8 +927,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = ("a.md", "---\nid: scn_0000000a\ntitle: One\n---\n\nAlpha.\n");
         estel_io::project::write_plain_project(dir.path(), "Test", &[file]).unwrap();
-        let slow = Some(Duration::from_millis(300));
-        let (session, _) = WorkspaceSession::open_project_with(dir.path(), slow).unwrap();
+        let (session, _) = WorkspaceSession::open_project(dir.path()).unwrap();
+        session.slow_saves(Some(Duration::from_millis(300)));
         let doc = session.store.ids()[0];
         let session = cx.new(|_| session);
         session.update(cx, |s, cx| {

@@ -188,7 +188,7 @@ fn a_pasted_fence_and_table_are_source_text_unchanged_by_an_edit_elsewhere_and_a
     key(&mut page, "ctrl-end");
     key(&mut page, "ctrl-v");
     with_input(&mut page, |input, cx| input.commit_text("!", cx));
-    key(&mut page, "ctrl-s");
+    page.save();
     let saved = page.saved("a.md").expect("the file");
     assert!(saved.contains("```\nlet a = \"x\" -- 1;\n```"), "{saved}");
     assert!(saved.contains("| a | b |\n|---|---|\n| 1 | 2 |"), "{saved}");
@@ -276,7 +276,7 @@ fn each_recorded_page_goes_in_and_saves_as_a_file_that_reads_back() {
         let (mut page, _) = page_with_clipboard(rich(&fixture_html(name), "plain"));
         key(&mut page, "ctrl-end enter ctrl-v");
         assert!(blocks(&page, 0).len() > 4, "{name}");
-        key(&mut page, "ctrl-s");
+        page.save();
         let saved = page.saved("a.md").expect("the file");
         let again = estel_core::SceneDoc::parse(&saved).expect("a scene file");
         assert_eq!(again.to_markdown().expect("written"), saved, "{name}");

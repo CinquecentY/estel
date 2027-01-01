@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use estel_ui::prose::flow::{SceneLayout, layout_scene};
 use estel_ui::prose::layout::{LayoutContext, layout_block};
-use estel_ui::prose::typography::{ParagraphStyle, Typography};
+use estel_ui::prose::typography::ParagraphStyle;
 use estel_ui::theme::{Theme, ThemeName};
 
 use super::common::{blocks_of, text_system};
@@ -41,8 +41,7 @@ fn scene_followed(
     let theme = Theme::new(ThemeName::SlateDark);
     let ctx = LayoutContext {
         text: &system,
-        typography: &Typography::STANDARD,
-        style,
+        look: &estel_ui::prose::look::ProseLook::standard(style),
         theme: &theme,
         column,
         notes: estel_ui::prose::notes::Notes::OFF,

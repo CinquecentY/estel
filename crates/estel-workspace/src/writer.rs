@@ -9,9 +9,9 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
+#[cfg(feature = "driver")]
 use std::time::Duration;
 
 use estel_core::SceneDoc;
@@ -19,6 +19,7 @@ use estel_io::gate::{GateError, WriteGate};
 use estel_io::journal::{self, Entry};
 
 use crate::document_store::{DocId, text_of};
+use crate::reply::{Answer, Reply, pair};
 
 /// What a mirror of one scene needs: a copy of its document as it is now.
 #[derive(Debug, Clone)]
@@ -33,6 +34,18 @@ pub struct Snapshot {
     pub base_hash: String,
     pub doc: SceneDoc,
     pub stamp: Option<String>,
+}
+
+/// What the journal holds, as the writer's thread leaves it after each
+/// mirror: the window reads it to tell whether crash recovery works.
+#[derive(Debug, Default)]
+pub struct JournalReport {
+    /// The highest revision of each scene written to its live entry.
+    pub written: HashMap<String, u64>,
+    /// The scenes whose last mirror could not be written.
+    pub failing: HashSet<String>,
+    /// The thread has ended: nothing more is written.
+    pub ended: bool,
 }
 
 /// What a save of one scene gives back.
@@ -53,7 +66,7 @@ enum Job {
         attempt: u64,
         path: PathBuf,
         text: String,
-        reply: Sender<SaveReply>,
+        reply: Answer<SaveReply>,
     },
     /// Write the newest waiting snapshot of the scene.
     Mirror(String),
@@ -69,9 +82,9 @@ enum Job {
         scene: Option<String>,
         revision: u64,
         file: PathBuf,
-        reply: Option<Sender<bool>>,
+        reply: Option<Answer<bool>>,
     },
-    Barrier(Sender<()>),
+    Barrier(Answer<()>),
     /// Ends the thread at once. For tests.
     #[cfg(feature = "driver")]
     Halt,
@@ -98,13 +111,14 @@ fn queue_of(shared: &Shared) -> std::sync::MutexGuard<'_, Queue> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Marks the queue ended when the thread ends, also by a panic, and drops
-/// the jobs left in it, so that no one waits for an answer that never
-/// comes.
-struct Ending<'a>(&'a Shared);
+/// Marks the queue and the report ended when the thread ends, also by a
+/// panic, and drops the jobs left in it, so that no one waits for an answer
+/// that never comes.
+struct Ending<'a>(&'a Shared, &'a Report);
 
 impl Drop for Ending<'_> {
     fn drop(&mut self) {
+        report_of(self.1).ended = true;
         let mut queue = queue_of(self.0);
         queue.ended = true;
         queue.jobs.clear();
@@ -113,12 +127,53 @@ impl Drop for Ending<'_> {
 }
 
 type Shared = Arc<(Mutex<Queue>, Condvar)>;
+type Report = Arc<Mutex<JournalReport>>;
+
+/// Locks the report, also after a thread that held it ended in a panic.
+fn report_of(report: &Report) -> std::sync::MutexGuard<'_, JournalReport> {
+    report
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// What holds writes back, as a slow disk or a write that hangs would.
+/// Only in builds for tests and the driver.
+#[cfg(feature = "driver")]
+#[derive(Default)]
+struct Holds {
+    /// Every scene save waits this long first.
+    slow_saves: Option<Duration>,
+    /// Scene saves wait while it is set.
+    saves: bool,
+    /// Journal writes wait while it is set.
+    journal: bool,
+}
+
+#[cfg(feature = "driver")]
+type Hold = Arc<(Mutex<Holds>, Condvar)>;
+
+/// Waits while `held` says so.
+#[cfg(feature = "driver")]
+fn wait_while(hold: &Hold, held: impl Fn(&Holds) -> bool) {
+    let (lock, wake) = &**hold;
+    let mut holds = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    while held(&holds) {
+        holds = wake
+            .wait(holds)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    }
+}
 
 pub struct Writer {
     shared: Shared,
     thread: Option<JoinHandle<()>>,
     /// How many failed mirrors were logged.
     logged: Arc<AtomicUsize>,
+    report: Report,
+    #[cfg(feature = "driver")]
+    hold: Hold,
     root: PathBuf,
 }
 
@@ -130,20 +185,20 @@ impl std::fmt::Debug for Writer {
 
 impl Writer {
     /// Starts the writer of the project in `root`.
-    pub fn start(root: &Path, gate: WriteGate, slow_saves: Option<Duration>) -> Self {
+    pub fn start(root: &Path, gate: WriteGate) -> Self {
         let shared: Shared = Arc::default();
         let logged = Arc::new(AtomicUsize::new(0));
-        #[cfg(not(feature = "driver"))]
-        let _ = slow_saves;
+        let report = Report::default();
+        #[cfg(feature = "driver")]
+        let hold = Hold::default();
         let work = Work {
             logged: logged.clone(),
+            report: report.clone(),
             root: root.to_path_buf(),
             gate,
             #[cfg(feature = "driver")]
-            slow_saves,
+            hold: hold.clone(),
             live: HashMap::new(),
-            safe: HashMap::new(),
-            failing: HashSet::new(),
         };
         let thread = {
             let shared = shared.clone();
@@ -156,8 +211,51 @@ impl Writer {
             shared,
             thread: Some(thread),
             logged,
+            report,
+            #[cfg(feature = "driver")]
+            hold,
             root: root.to_path_buf(),
         }
+    }
+
+    /// Reads what the journal holds now.
+    pub fn with_report<T>(&self, read: impl FnOnce(&JournalReport) -> T) -> T {
+        read(&report_of(&self.report))
+    }
+
+    /// Holds every scene save back from now on, as a write that hangs
+    /// would, until `held` is false again. For tests.
+    #[cfg(feature = "driver")]
+    #[doc(hidden)]
+    pub fn hold_saves(&self, held: bool) {
+        self.change_holds(|holds| holds.saves = held);
+    }
+
+    /// Holds every journal write back from now on, as a write that hangs
+    /// would, until `held` is false again. For tests.
+    #[cfg(feature = "driver")]
+    #[doc(hidden)]
+    pub fn hold_journal(&self, held: bool) {
+        self.change_holds(|holds| holds.journal = held);
+    }
+
+    /// Makes every scene save wait `delay` first, as a slow disk would.
+    /// For tests and the driver.
+    #[cfg(feature = "driver")]
+    #[doc(hidden)]
+    pub fn slow_saves(&self, delay: Option<Duration>) {
+        self.change_holds(|holds| holds.slow_saves = delay);
+    }
+
+    #[cfg(feature = "driver")]
+    fn change_holds(&self, change: impl FnOnce(&mut Holds)) {
+        let (lock, wake) = &*self.hold;
+        change(
+            &mut lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        wake.notify_all();
     }
 
     /// How many failed mirrors were logged since the writer started.
@@ -185,8 +283,8 @@ impl Writer {
         attempt: u64,
         path: PathBuf,
         text: String,
-    ) -> Receiver<SaveReply> {
-        let (reply, answer) = channel();
+    ) -> Reply<SaveReply> {
+        let (reply, answer) = pair();
         self.push(Job::Save {
             doc,
             revision,
@@ -241,13 +339,8 @@ impl Writer {
 
     /// Queues the removal of a pending entry, made only once the scene's
     /// text at `revision` is safe; the answer says whether it was removed.
-    pub fn remove_after(
-        &self,
-        scene: Option<String>,
-        revision: u64,
-        file: PathBuf,
-    ) -> Receiver<bool> {
-        let (reply, answer) = channel();
+    pub fn remove_after(&self, scene: Option<String>, revision: u64, file: PathBuf) -> Reply<bool> {
+        let (reply, answer) = pair();
         self.push(Job::RemoveAfter {
             scene,
             revision,
@@ -259,7 +352,7 @@ impl Writer {
 
     /// Waits until everything queued so far is done.
     pub fn wait(&self) {
-        let (reply, answer) = channel();
+        let (reply, answer) = pair();
         self.push(Job::Barrier(reply));
         let _ = answer.recv();
     }
@@ -277,6 +370,12 @@ impl Writer {
     }
 
     fn stop(&mut self, now: bool) {
+        // A test that fails while a write is held must not wait for ever.
+        #[cfg(feature = "driver")]
+        self.change_holds(|holds| {
+            holds.saves = false;
+            holds.journal = false;
+        });
         {
             let mut queue = queue_of(&self.shared);
             if now {
@@ -303,24 +402,23 @@ impl Drop for Writer {
 /// What the thread keeps between jobs.
 struct Work {
     logged: Arc<AtomicUsize>,
+    /// What the journal holds. A pending entry is removed after a Restore
+    /// only once the scene's written revision reaches the restored one; a
+    /// failing scene is logged once until a mirror of it works.
+    report: Report,
     root: PathBuf,
     gate: WriteGate,
     /// Only in builds for tests and the driver: never in the program.
     #[cfg(feature = "driver")]
-    slow_saves: Option<Duration>,
+    hold: Hold,
     /// The revision each scene's live entry holds.
     live: HashMap<String, u64>,
-    /// The highest revision of each scene written to its live entry. A
-    /// pending entry is removed after a Restore only once this reaches the
-    /// restored revision.
-    safe: HashMap<String, u64>,
-    /// Scenes whose last mirror failed: logged once until one works.
-    failing: HashSet<String>,
 }
 
 impl Work {
     fn run(mut self, shared: &Shared) {
-        let _ending = Ending(shared);
+        let report = self.report.clone();
+        let _ending = Ending(shared, &report);
         let wake = &shared.1;
         loop {
             let (job, snapshot) = {
@@ -360,11 +458,15 @@ impl Work {
                 reply,
             } => {
                 #[cfg(feature = "driver")]
-                if let Some(delay) = self.slow_saves {
-                    std::thread::sleep(delay);
+                {
+                    let slow = self.hold.0.lock().map_or(None, |holds| holds.slow_saves);
+                    if let Some(delay) = slow {
+                        std::thread::sleep(delay);
+                    }
+                    wait_while(&self.hold, |holds| holds.saves);
                 }
                 let result = self.gate.write(&path, &text);
-                let _ = reply.send(SaveReply {
+                reply.send(SaveReply {
                     doc,
                     revision,
                     attempt,
@@ -389,18 +491,19 @@ impl Work {
                 file,
                 reply,
             } => {
-                let safe = scene
-                    .as_ref()
-                    .is_none_or(|scene| self.safe.get(scene).is_some_and(|safe| *safe >= revision));
+                let safe = scene.as_ref().is_none_or(|scene| {
+                    report_of(&self.report)
+                        .written
+                        .get(scene)
+                        .is_some_and(|safe| *safe >= revision)
+                });
                 let removed =
                     safe && journal::remove_pending(&self.root, &self.gate, &file).is_ok();
                 if let Some(reply) = reply {
-                    let _ = reply.send(removed);
+                    reply.send(removed);
                 }
             }
-            Job::Barrier(reply) => {
-                let _ = reply.send(());
-            }
+            Job::Barrier(reply) => reply.send(()),
             #[cfg(feature = "driver")]
             Job::Halt => {}
         }
@@ -416,6 +519,16 @@ impl Work {
             mut doc,
             stamp,
         } = snapshot;
+        #[cfg(feature = "driver")]
+        wait_while(&self.hold, |holds| holds.journal);
+        // An older text never replaces a newer one in the journal.
+        let older = report_of(&self.report)
+            .written
+            .get(&scene)
+            .is_some_and(|written| *written > revision);
+        if older {
+            return;
+        }
         let written = text_of(&mut doc, stamp.as_deref(), &file)
             .map_err(|error| error.to_string())
             .and_then(|text| {
@@ -425,12 +538,13 @@ impl Work {
         match written {
             Ok(()) => {
                 self.live.insert(scene.clone(), revision);
-                let safe = self.safe.entry(scene.clone()).or_default();
+                let mut report = report_of(&self.report);
+                let safe = report.written.entry(scene.clone()).or_default();
                 *safe = (*safe).max(revision);
-                self.failing.remove(&scene);
+                report.failing.remove(&scene);
             }
             Err(_) => {
-                if self.failing.insert(scene.clone()) {
+                if report_of(&self.report).failing.insert(scene.clone()) {
                     self.logged.fetch_add(1, Ordering::SeqCst);
                     let file = journal::live_file(&self.root, &scene);
                     let shown = file.strip_prefix(&self.root).unwrap_or(&file);

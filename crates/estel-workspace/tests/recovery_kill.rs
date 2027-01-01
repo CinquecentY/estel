@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
 
-use common::{project, type_at_end};
+use common::{project, settle_saves, type_at_end};
 use estel_io::journal::{CORRUPT, PENDING, recovery_dir};
 use estel_workspace::{MIRROR_EVERY, PageState, WorkspaceSession};
 use gpui_kit::{AppContext, Entity, TestAppContext};
@@ -118,6 +118,50 @@ async fn a_stop_during_a_save_that_clears_keeps_every_word(cx: &mut TestAppConte
         let texts = fresh_start(dir.path(), cx);
         for scene in ["Alpha. typed", "Bravo. typed"] {
             assert!(holds(&texts, scene), "{scene} after {stop}: {texts:?}");
+        }
+    }
+}
+
+#[gpui_kit::test]
+async fn a_stop_between_any_two_writes_of_saves_in_the_background_keeps_the_newest_text(
+    cx: &mut TestAppContext,
+) {
+    for stop in 0..STOPS {
+        let (dir, session) = project(&FILES);
+        let ids = session.store().ids().to_vec();
+        let session = cx.new(|_| session);
+        for doc in &ids {
+            type_at_end(&session, *doc, " first", cx);
+        }
+        settle(&session, cx);
+        stop_after(&session, cx, stop);
+        // `Ctrl+S`, more typing while it runs, its mirror, then autosave.
+        session.update(cx, |s, cx| s.save_dirty_in_background(cx));
+        for doc in &ids {
+            type_at_end(&session, *doc, " second", cx);
+        }
+        settle(&session, cx);
+        session.update(cx, |s, cx| s.save_dirty_in_background(cx));
+        settle_saves(&session, cx);
+        session.update(cx, |s, _| s.abandon());
+        for (name, _) in FILES {
+            let file =
+                std::fs::read_to_string(dir.path().join("manuscript/Chapter").join(name)).unwrap();
+            let body = file.rsplit("\n\n").next().unwrap();
+            assert!(
+                ["Alpha.\n", "Alpha. first\n", "Alpha. first second\n"].contains(&body)
+                    || ["Bravo.\n", "Bravo. first\n", "Bravo. first second\n"].contains(&body),
+                "{name} after {stop}: {file:?}"
+            );
+        }
+        let texts = fresh_start(dir.path(), cx);
+        // What was in the journal before the stop is kept; with no stop
+        // at all, the newest text is.
+        let newest = stop == STOPS - 1;
+        for scene in ["Alpha. first", "Bravo. first"] {
+            assert!(holds(&texts, scene), "{scene} after {stop}: {texts:?}");
+            let second = format!("{scene} second");
+            assert!(!newest || holds(&texts, &second), "{second}: {texts:?}");
         }
     }
 }

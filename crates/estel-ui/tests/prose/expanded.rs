@@ -983,7 +983,7 @@ fn the_notes_of_a_block_that_lost_its_pin_are_let_go() {
 use estel_ui::prose::layout::{BlockLayout, LayoutContext, PinPlace, RowKind, layout_block_with};
 use estel_ui::prose::notes::{HEAD_LEFT, HEAD_RIGHT, Notes};
 use estel_ui::prose::pins::BAR_LEFT;
-use estel_ui::prose::typography::{ParagraphStyle, Typography};
+use estel_ui::prose::typography::ParagraphStyle;
 use estel_ui::theme::{Theme, ThemeName};
 
 fn lay(markdown: &str, column: f32) -> BlockLayout {
@@ -994,8 +994,7 @@ fn lay(markdown: &str, column: f32) -> BlockLayout {
         &blocks[0],
         &LayoutContext {
             text: &system,
-            typography: &Typography::STANDARD,
-            style: ParagraphStyle::WebSerialBlock,
+            look: &estel_ui::prose::look::ProseLook::standard(ParagraphStyle::WebSerialBlock),
             theme: &theme,
             column,
             notes: Notes {

@@ -194,7 +194,7 @@ fn ten_enters_on_an_empty_paragraph_change_nothing_in_the_file() {
     }
     assert_eq!(blocks(&page, 0), ["p:One.", "p:"]);
     assert_eq!(version(&page, 0), version_then);
-    key(&mut page, "ctrl-s");
+    page.save();
     let saved = page.saved("a.md").unwrap();
     assert_eq!(saved, "One.\n");
 }
@@ -252,7 +252,7 @@ fn bold_toggled_with_no_selection_marks_the_next_letters_and_survives_a_save() {
     activate(&mut page);
     key(&mut page, "ctrl-b");
     type_text(&mut page, "Bold");
-    key(&mut page, "ctrl-s");
+    page.save();
     let saved = page.saved("a.md").unwrap();
     assert!(
         saved.starts_with("**Bold**First paragraph here."),
@@ -315,7 +315,7 @@ fn an_empty_scene_has_a_place_and_the_first_letter_makes_its_first_paragraph() {
     assert_eq!(blocks(&page, 1), ["p:Hello"]);
     assert_eq!(head(&page), (1, 0, 5));
     // The scene after it was never touched: its file is not written.
-    key(&mut page, "ctrl-s");
+    page.save();
     assert_eq!(version(&page, 2), 0);
     assert_eq!(page.saved("c.md").unwrap(), "");
     assert_eq!(page.saved("b.md").unwrap(), "Hello\n");
@@ -454,18 +454,21 @@ fn bold_over_a_selection_toggles_and_one_undo_takes_it_back() {
         &mut page,
         "shift-right shift-right shift-right shift-right shift-right",
     );
-    key(&mut page, "ctrl-b ctrl-s");
+    key(&mut page, "ctrl-b");
+    page.save();
     let saved = page.saved("a.md").unwrap();
     assert!(saved.starts_with("**First** paragraph here."), "{saved:?}");
-    key(&mut page, "ctrl-b ctrl-s");
+    key(&mut page, "ctrl-b");
+    page.save();
     let saved = page.saved("a.md").unwrap();
     assert!(saved.starts_with("First paragraph here."), "{saved:?}");
-    key(&mut page, "ctrl-z ctrl-s");
+    key(&mut page, "ctrl-z");
+    page.save();
     let saved = page.saved("a.md").unwrap();
     assert!(saved.starts_with("**First** paragraph here."), "{saved:?}");
 }
 
-fn second_view(page: &mut Page) -> gpui_kit::Entity<ProseView> {
+pub fn second_view(page: &mut Page) -> gpui_kit::Entity<ProseView> {
     use gpui_kit::AppContext;
     let session = page
         .view
@@ -476,7 +479,12 @@ fn second_view(page: &mut Page) -> gpui_kit::Entity<ProseView> {
     page.cx.new(|cx| ProseView::new(cx, session, style))
 }
 
-fn place_in(page: &Page, scene: usize, block: usize, byte: usize) -> estel_ui::prose::place::Place {
+pub fn place_in(
+    page: &Page,
+    scene: usize,
+    block: usize,
+    byte: usize,
+) -> estel_ui::prose::place::Place {
     page.view.read_with(&page.cx, |window, cx| {
         let slots = window.prose().read(cx).page().slots();
         let doc = slots[scene].doc;
@@ -625,14 +633,14 @@ fn a_save_that_cannot_write_leaves_the_text_in_the_window_and_still_changed() {
     assert!(any_dirty(&page));
     let path = block_the_file(&page);
     let before = names(&page.scene_file(""));
-    key(&mut page, "ctrl-s");
+    page.save();
     assert!(any_dirty(&page), "the scene is still changed");
     assert_eq!(blocks(&page, 0), typed, "the text is still in the window");
     assert_eq!(names(&page.scene_file("")), before, "no half-written file");
     assert!(path.is_dir());
     // The way is cleared: the next save writes it.
     std::fs::remove_dir(&path).unwrap();
-    key(&mut page, "ctrl-s");
+    page.save();
     assert!(!any_dirty(&page));
     assert_eq!(
         super::page::without_stamp(std::fs::read_to_string(&path).unwrap()),

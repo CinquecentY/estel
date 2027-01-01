@@ -2,6 +2,7 @@
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use thiserror::Error;
 
@@ -29,8 +30,10 @@ pub fn read_text(path: &Path) -> Result<String, FileError> {
 }
 
 /// Replaces `path` in one step: the text goes to a temporary file in the same
-/// folder, is flushed to disk, and is then renamed over the target. If any
-/// step fails the target is as it was and the temporary file is removed.
+/// folder, is flushed to disk, and is then renamed over the target. A rename
+/// refused while another program holds the target is tried again for about
+/// a second. If any step fails the target is as it was and the temporary
+/// file is removed.
 pub fn write_atomic(path: &Path, contents: impl AsRef<[u8]>) -> Result<(), FileError> {
     let fail = |source| FileError::Write {
         path: path.to_path_buf(),
@@ -52,14 +55,77 @@ pub fn write_atomic(path: &Path, contents: impl AsRef<[u8]>) -> Result<(), FileE
         .and_then(|()| temporary.as_file().sync_all())
         .map_err(fail)?;
     // The temporary file starts private; give the file its old permissions.
+    let mut read_only = false;
     if let Ok(existing) = std::fs::metadata(path) {
+        read_only = existing.permissions().readonly();
         temporary
             .as_file()
             .set_permissions(existing.permissions())
             .map_err(fail)?;
     }
-    temporary.persist(path).map_err(|error| fail(error.error))?;
-    Ok(())
+    // Only the replace is tried again, with the same finished file: the
+    // target is always either all old or all new.
+    let mut tries = 0;
+    loop {
+        let refused = match temporary.persist(path) {
+            Ok(_) => return Ok(()),
+            Err(refused) => refused,
+        };
+        match again(refusal_of(&refused.error), read_only, tries) {
+            Some(pause) => std::thread::sleep(pause),
+            // Dropping the file given back removes it.
+            None => return Err(fail(refused.error)),
+        }
+        temporary = refused.file;
+        tries += 1;
+    }
+}
+
+/// Why the system refused to put a finished file in place of another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refusal {
+    /// Another program has the file open without sharing it.
+    Sharing,
+    /// Another program holds a lock on part of the file.
+    Lock,
+    /// Access denied: a read-only file, or one another program holds open.
+    Denied,
+    Other,
+}
+
+/// The pauses between tries of a refused replace, about a second in all.
+const PAUSES: [Duration; 5] = [
+    Duration::from_millis(50),
+    Duration::from_millis(100),
+    Duration::from_millis(150),
+    Duration::from_millis(250),
+    Duration::from_millis(450),
+];
+
+/// What `error` means; only Windows refuses to replace a file another
+/// program holds, so elsewhere every refusal is [`Refusal::Other`].
+fn refusal_of(error: &io::Error) -> Refusal {
+    if !cfg!(windows) {
+        return Refusal::Other;
+    }
+    match error.raw_os_error() {
+        Some(32) => Refusal::Sharing,
+        Some(33) => Refusal::Lock,
+        Some(5) => Refusal::Denied,
+        _ => Refusal::Other,
+    }
+}
+
+/// After `tries` refused tries, the pause before the next one; `None` to
+/// report the refusal. Only a refusal that can pass by itself is tried
+/// again: never a read-only target.
+fn again(refusal: Refusal, read_only: bool, tries: usize) -> Option<Duration> {
+    let passes = match refusal {
+        Refusal::Sharing | Refusal::Lock => true,
+        Refusal::Denied => !read_only,
+        Refusal::Other => false,
+    };
+    PAUSES.get(tries).copied().filter(|_| passes)
 }
 
 /// Writes a new file at `path` in one step, as [`write_atomic`] does, but
@@ -226,6 +292,25 @@ pub fn new_temp_folder(prefix: &str) -> Result<PathBuf, FileError> {
         })
 }
 
+/// Whether `a` and `b` name the same folder, however each is spelled: each
+/// as [`resolved`] gives it.
+pub fn same_folder(a: &Path, b: &Path) -> bool {
+    resolved(a) == resolved(b)
+}
+
+/// `path` as the system resolves it. A path that is not there yet is the
+/// nearest folder above it that is, resolved, with the rest as written; a
+/// path with no such folder is as given.
+pub fn resolved(path: &Path) -> PathBuf {
+    if let Ok(full) = std::fs::canonicalize(path) {
+        return full;
+    }
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) if !parent.as_os_str().is_empty() => resolved(parent).join(name),
+        _ => path.to_path_buf(),
+    }
+}
+
 /// Makes `at` a link to the folder `to` for a test: a symbolic link on
 /// Unix, a junction on Windows, which needs no privilege. Panics when the
 /// link cannot be made, so that no test passes without it.
@@ -247,8 +332,61 @@ pub(crate) fn link_for_test(at: &Path, to: &Path) {
 }
 
 #[cfg(test)]
+mod retry_tests;
+
+#[cfg(test)]
 mod tests {
-    use super::{FileError, is_leftover_temp, new_temp_folder, read_text, write_atomic};
+    use super::{
+        FileError, is_leftover_temp, new_temp_folder, read_text, same_folder, write_atomic,
+    };
+
+    /// One folder by other spellings is the same folder; letters of another
+    /// case are the same folder only where the system does not tell them
+    /// apart; a folder that is not there is the nearest folder that is,
+    /// resolved, and the rest as written.
+    #[test]
+    fn a_folder_is_the_same_by_any_spelling_the_system_resolves() {
+        let root = tempfile::tempdir().unwrap();
+        let story = root.path().join("Story");
+        std::fs::create_dir(&story).unwrap();
+        std::fs::create_dir(root.path().join("Other")).unwrap();
+        let gone = root.path().join("Gone");
+        let cases = [
+            (story.clone(), true),
+            (root.path().join("Story").join("..").join("Story"), true),
+            (root.path().join(".").join("Story"), true),
+            (root.path().join("story"), cfg!(windows)),
+            (root.path().join("STORY"), cfg!(windows)),
+            (root.path().join("Other"), false),
+            (gone.clone(), false),
+        ];
+        for (other, same) in cases {
+            assert_eq!(same_folder(&story, &other), same, "{}", other.display());
+            assert_eq!(same_folder(&other, &story), same, "{}", other.display());
+        }
+        assert!(same_folder(&gone, &gone));
+        assert!(!same_folder(&gone, &root.path().join("Elsewhere")));
+        // A folder not made yet is the same through any spelling of the
+        // nearest folder that is there; another name under it is not.
+        let later = story.join("Later");
+        for (other, same) in [
+            (
+                root.path()
+                    .join("Story")
+                    .join("..")
+                    .join("Story")
+                    .join("Later"),
+                true,
+            ),
+            (root.path().join(".").join("Story").join("Later"), true),
+            (story.join("Later").join("Inside"), false),
+            (story.join("Sooner"), false),
+            (root.path().join("Other").join("Later"), false),
+        ] {
+            assert_eq!(same_folder(&later, &other), same, "{}", other.display());
+            assert_eq!(same_folder(&other, &later), same, "{}", other.display());
+        }
+    }
 
     fn names(folder: &std::path::Path) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(folder)
