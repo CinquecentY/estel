@@ -74,8 +74,16 @@ pub(crate) fn emptied(cx: &App) -> u64 {
 
 /// Takes what later starts hand over, one at a time, on the window
 /// thread, which never waits for the channel; or says, once, why later
-/// starts run on their own.
-pub(crate) fn listen(channel: Result<Inbox, String>, config: Option<&Path>, cx: &mut App) {
+/// starts run on their own. Nothing is taken before `first`, the opening
+/// of the program's first window, has ended: a start that comes while the
+/// program starts waits, as for a busy one, and is not told "not taken" as
+/// by one that is ending. Gives back what `first` gave.
+pub(crate) fn listen<T: 'static>(
+    channel: Result<Inbox, String>,
+    config: Option<&Path>,
+    first: Task<T>,
+    cx: &mut App,
+) -> Task<T> {
     let inbox = match channel {
         Ok(inbox) => inbox,
         Err(why) => {
@@ -84,22 +92,27 @@ pub(crate) fn listen(channel: Result<Inbox, String>, config: Option<&Path>, cx: 
             if let Some(config) = config {
                 estel_io::log::line(config, &line);
             }
-            return;
+            return first;
         }
     };
     cx.spawn(async move |cx| {
-        loop {
-            let handed = inbox.next().await;
-            let (folder, received) = (handed.folder.clone(), handed.received);
-            // One at a time: the next waits until this one's window holds
-            // its folder, so it finds that window.
-            let opening = cx.update(|cx| take(folder, received, |taken| handed.answer(taken), cx));
-            if let Some(opening) = opening {
-                opening.await;
+        let opened = first.await;
+        cx.spawn(async move |cx| {
+            loop {
+                let handed = inbox.next().await;
+                let (folder, received) = (handed.folder.clone(), handed.received);
+                // One at a time: the next waits until this one's window holds
+                // its folder, so it finds that window.
+                let opening =
+                    cx.update(|cx| take(folder, received, |taken| handed.answer(taken), cx));
+                if let Some(opening) = opening {
+                    opening.await;
+                }
             }
-        }
+        })
+        .detach();
+        opened
     })
-    .detach();
 }
 
 /// The main window used last.
@@ -340,6 +353,9 @@ fn notify(target: AnyWindowHandle, text: String, cx: &mut App) {
 
 #[cfg(test)]
 mod answer_tests;
+
+#[cfg(test)]
+mod starting_tests;
 
 #[cfg(test)]
 mod tests {

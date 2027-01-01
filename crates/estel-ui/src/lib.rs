@@ -911,7 +911,7 @@ pub fn run() {
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx| {
             prepare_app(cx);
-            second_launch::listen(channel, config.as_deref(), cx);
+            let settings_folder = config.clone();
             cx.set_global(launcher::Hands::system());
             match SystemClipboard::new() {
                 Ok(clipboard) => cx.set_global(ClipboardGlobal(Rc::new(clipboard))),
@@ -927,7 +927,9 @@ pub fn run() {
                 Some(Err(notice)) => (WorkspaceSession::empty(), Some(notice)),
                 None => (WorkspaceSession::empty(), None),
             };
-            windows::open_window_of(cx, options.switches(), session, notice, config, documents)
+            let first =
+                windows::open_window_of(cx, options.switches(), session, notice, config, documents);
+            second_launch::listen(channel, settings_folder.as_deref(), first, cx)
                 .detach_and_log_err(cx);
         });
 }
