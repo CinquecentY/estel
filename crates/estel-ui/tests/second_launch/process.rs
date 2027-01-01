@@ -191,13 +191,25 @@ fn a_second_program_ends_and_the_first_keeps_the_only_lock() {
     .unwrap();
     let first = Started::spawn(estel(config.path()).arg(&story));
     // The channel is made before any project opens, so a lock on the
-    // project means the first program listens.
+    // project means the first program holds it.
     let lock = story.join(".story/.lock");
     let ready = (0..BOUND.as_millis() / 50).any(|_| {
         std::thread::sleep(Duration::from_millis(50));
         lock.exists()
     });
     assert!(ready, "the first program opens the project in time");
+    // It answers only once its first window is open, which a loaded
+    // machine may take longer for than a start waits: ask until it does.
+    let began = std::time::Instant::now();
+    let answers = loop {
+        match single_instance::hand_over_or_listen(&Channel::of(config.path()), None) {
+            Start::HandedOver => break true,
+            Start::Alone(_) if began.elapsed() < BOUND => {}
+            Start::Alone(_) => break false,
+            Start::Listening(_) => panic!("the first program holds the channel"),
+        }
+    };
+    assert!(answers, "the first program answers in time");
     let mut second = Started::spawn(estel(config.path()).arg(&story));
     let status = second.ended();
     let lock_kept = lock.exists();
